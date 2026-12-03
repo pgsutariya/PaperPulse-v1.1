@@ -8,12 +8,19 @@ import com.example.domain.model.MarketSegment
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -54,28 +61,58 @@ data class GroundedNewsParseResult(
 class WatchlistNewsGroundingEngine @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    private val groundedSystemInstruction = content {
+        text(
+            """
+            You are PaperPulse Market News Desk, a real-time financial news analyst with live Google Search access.
+            Your job is to search the web for the latest market-moving news strictly relevant to the user's watchlist symbols (Indian NSE/BSE equities & indices, MCX commodities, and Crypto pairs).
+            Strict rules:
+            - Always ground every headline in live Google Search results from the current market cycle.
+            - Only report real, verifiable news events (earnings, RBI/Fed/SEBI/OPEC updates, analyst calls, price breakouts, regulatory news, macro catalysts). Never fabricate news.
+            - Tag every story with the exact matching watchlist symbol(s) from the provided list.
+            - Output clean JSON only (no extra prose outside JSON).
+            """.trimIndent()
+        )
+    }
+
     // Lazily created upon first inference per Firebase AI Logic guidelines.
     private val groundedNewsModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = DEFAULT_GROUNDED_MODEL,
             generationConfig = generationConfig {
                 temperature = 0.2f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
             },
             tools = listOf(Tool.googleSearch()),
-            systemInstruction = content {
-                text(
-                    """
-                    You are PaperPulse Market News Desk, a real-time financial news analyst with live Google Search access.
-                    Your job is to search the web for the latest market-moving news strictly relevant to the user's watchlist symbols (Indian NSE/BSE equities & indices, MCX commodities, and Crypto pairs).
-                    Strict rules:
-                    - Always ground every headline in live Google Search results from the current market cycle.
-                    - Only report real, verifiable news events (earnings, RBI/Fed/SEBI/OPEC updates, analyst calls, price breakouts, regulatory news, macro catalysts). Never fabricate news.
-                    - Tag every story with the exact matching watchlist symbol(s) from the provided list.
-                    - Output clean JSON only (no extra prose outside JSON).
-                    """.trimIndent()
-                )
-            }
+            systemInstruction = groundedSystemInstruction
         )
+    }
+
+    private val fallbackGroundedNewsModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_GROUNDED_MODEL,
+            generationConfig = generationConfig {
+                temperature = 0.2f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+            tools = listOf(Tool.googleSearch()),
+            systemInstruction = groundedSystemInstruction
+        )
+    }
+
+    private fun isTransientFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase(Locale.US)
+            if ("app check" in msg || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) return false
+            return TRANSIENT_HTTP_REGEX.containsMatchIn(msg) ||
+                TRANSIENT_PHRASES.any { it in msg }
+        }
+        return false
     }
 
     suspend fun fetchSearchGroundedNews(
@@ -95,8 +132,24 @@ class WatchlistNewsGroundingEngine @Inject constructor(
 
         val prompt = buildGroundingPrompt(targetInstruments, focusSymbol)
         return try {
-            val response = withTimeout(GROUNDING_TIMEOUT_MS) {
-                groundedNewsModel.generateContent(prompt)
+            val response = try {
+                withTimeout(PRIMARY_GROUNDING_TIMEOUT_MS) {
+                    groundedNewsModel.generateContent(prompt)
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Primary grounded news model timed out; falling back to $FALLBACK_GROUNDED_MODEL", e)
+                withTimeout(FALLBACK_GROUNDING_TIMEOUT_MS) {
+                    fallbackGroundedNewsModel.generateContent(prompt)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isTransientFailure(e)) throw e
+                Log.w(TAG, "Primary grounded news model hit transient failure; falling back to $FALLBACK_GROUNDED_MODEL", e)
+                withTimeout(FALLBACK_GROUNDING_TIMEOUT_MS) {
+                    fallbackGroundedNewsModel.generateContent(prompt)
+                }
             }
 
             val groundingMeta = response.candidates.firstOrNull()?.groundingMetadata
@@ -229,9 +282,24 @@ class WatchlistNewsGroundingEngine @Inject constructor(
 
     companion object {
         private const val TAG = "WatchlistNewsGrounding"
-        const val DEFAULT_GROUNDED_MODEL = "gemini-3.8-flash"
-        private const val GROUNDING_TIMEOUT_MS = 60_000L
+        const val DEFAULT_GROUNDED_MODEL = "gemini-4-hydrogen"
+        private const val FALLBACK_GROUNDED_MODEL = "gemini-3.5-flash-lite"
+        private const val PRIMARY_GROUNDING_TIMEOUT_MS = 25_000L
+        private const val FALLBACK_GROUNDING_TIMEOUT_MS = 35_000L
         private const val MAX_PROMPT_SYMBOLS = 12
+        private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val TRANSIENT_PHRASES = listOf(
+            "unavailable",
+            "overloaded",
+            "high demand",
+            "resource exhausted",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "too many requests",
+            "deadline exceeded"
+        )
 
         private val knownAliases: Map<String, List<String>> = mapOf(
             "RELIANCE" to listOf("reliance", "reliance industries", "jio", "ril"),

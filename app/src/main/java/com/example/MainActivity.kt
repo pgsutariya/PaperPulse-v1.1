@@ -412,6 +412,16 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.hasExtra("FIREBASE_APPCHECK_DEBUG_TOKEN")) {
             configureAppCheck(this, intent)
+            val cfg = aiMarketRepository.activeConfig.value
+            val status = aiMarketRepository.connectionStatus.value.state
+            if (cfg.provider == com.example.data.ai.AiProvider.FIREBASE_AI_LOGIC &&
+                cfg.autoConnect &&
+                (status == com.example.data.ai.AiConnectionState.ERROR || status == com.example.data.ai.AiConnectionState.IDLE)
+            ) {
+                lifecycleScope.launch {
+                    aiMarketRepository.autoConnectAndFetchModels(cfg)
+                }
+            }
         }
         handleBrokerDeepLink(intent)
     }

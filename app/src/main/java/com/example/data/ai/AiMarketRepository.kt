@@ -22,13 +22,20 @@ import com.example.domain.signal.TradeSignal
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -222,6 +229,50 @@ class FirebaseAiMarketRepository @Inject constructor(
         }
     }
 
+    private fun thinkingLevelForModel(modelName: String): ThinkingLevel {
+        return if (modelName.contains("flash-lite", ignoreCase = true)) {
+            ThinkingLevel.MINIMAL
+        } else {
+            ThinkingLevel.LOW
+        }
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_REGEX.containsMatchIn(message) ||
+                TRANSIENT_ERROR_PHRASES.any { it in message }
+        }
+        return false
+    }
+
+    private suspend fun <T> runFirebaseWithFallback(
+        primaryModelName: String,
+        modelFactory: (String) -> GenerativeModel,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        val resolvedPrimary = resolveFirebaseModelName(primaryModelName)
+        if (resolvedPrimary.equals(FALLBACK_MODEL_NAME, ignoreCase = true)) {
+            return withTimeout(TIMEOUT_MS) { block(modelFactory(resolvedPrimary)) }
+        }
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(modelFactory(resolvedPrimary)) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary Firebase AI model ($resolvedPrimary) timed out; falling back to $FALLBACK_MODEL_NAME", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) throw e
+            Log.w(TAG, "Primary Firebase AI model ($resolvedPrimary) hit transient error; falling back to $FALLBACK_MODEL_NAME", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(modelFactory(FALLBACK_MODEL_NAME)) }
+    }
+
     private fun getStructuredModel(modelName: String): GenerativeModel {
         val resolved = resolveFirebaseModelName(modelName)
         return structuredModels.getOrPut(resolved) {
@@ -230,7 +281,11 @@ class FirebaseAiMarketRepository @Inject constructor(
                 generationConfig = generationConfig {
                     responseMimeType = "application/json"
                     responseSchema = secondOpinionSchema
+                    maxOutputTokens = 4096
                     temperature = 0.25f
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = thinkingLevelForModel(resolved)
+                    }
                 },
                 systemInstruction = content { text(systemPrompt) }
             )
@@ -244,6 +299,9 @@ class FirebaseAiMarketRepository @Inject constructor(
                 modelName = resolved,
                 generationConfig = generationConfig {
                     temperature = 0.4f
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = thinkingLevelForModel(resolved)
+                    }
                 },
                 systemInstruction = content { text(systemPrompt) }
             )
@@ -257,6 +315,9 @@ class FirebaseAiMarketRepository @Inject constructor(
                 modelName = resolved,
                 generationConfig = generationConfig {
                     temperature = 0.0f
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = thinkingLevelForModel(resolved)
+                    }
                 }
             )
         }
@@ -326,8 +387,11 @@ class FirebaseAiMarketRepository @Inject constructor(
                             message = FIREBASE_NOT_INITIALIZED_MSG
                         )
                     } else {
-                        val pingReply = withTimeout(55_000L) {
-                            getPingModel(cfg.effectiveModel).generateContent("Reply with OK").text
+                        val pingReply = runFirebaseWithFallback(
+                            primaryModelName = cfg.effectiveModel,
+                            modelFactory = ::getPingModel
+                        ) { model ->
+                            model.generateContent("Reply with OK").text
                         }
                         val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                         AiConnectionStatus(
@@ -683,21 +747,26 @@ class FirebaseAiMarketRepository @Inject constructor(
             emit(AiUiState.Error(FIREBASE_NOT_INITIALIZED_MSG))
             return@flow
         }
-        val acc = StringBuilder()
         val startMs = System.currentTimeMillis()
         try {
-            withTimeout(TIMEOUT_MS) {
-                getCoachModel(cfg.effectiveModel).generateContentStream(prompt).collect { chunk ->
+            val fullText = runFirebaseWithFallback(
+                primaryModelName = cfg.effectiveModel,
+                modelFactory = ::getCoachModel
+            ) { model ->
+                emit(AiUiState.Loading)
+                val acc = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
                     val piece = chunk.text.orEmpty()
                     if (piece.isNotEmpty()) {
                         acc.append(piece)
                         emit(AiUiState.Streaming(acc.toString()))
                     }
                 }
+                acc.toString()
             }
-            if (acc.isNotBlank()) {
+            if (fullText.isNotBlank()) {
                 markConnected(cfg, System.currentTimeMillis() - startMs)
-                emit(AiUiState.Success(acc.toString()))
+                emit(AiUiState.Success(fullText))
             } else {
                 emit(AiUiState.Error("Gemini returned an empty response."))
             }
@@ -762,21 +831,26 @@ class FirebaseAiMarketRepository @Inject constructor(
             return@flow
         }
 
-        val acc = StringBuilder()
         val startMs = System.currentTimeMillis()
         try {
-            withTimeout(TIMEOUT_MS) {
-                getCoachModel(cfg.effectiveModel).generateContentStream(prompt).collect { chunk ->
+            val fullText = runFirebaseWithFallback(
+                primaryModelName = cfg.effectiveModel,
+                modelFactory = ::getCoachModel
+            ) { model ->
+                emit(AiUiState.Loading)
+                val acc = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
                     val piece = chunk.text.orEmpty()
                     if (piece.isNotEmpty()) {
                         acc.append(piece)
                         emit(AiUiState.Streaming(acc.toString()))
                     }
                 }
+                acc.toString()
             }
-            if (acc.isNotBlank()) {
+            if (fullText.isNotBlank()) {
                 markConnected(cfg, System.currentTimeMillis() - startMs)
-                emit(AiUiState.Success(acc.toString()))
+                emit(AiUiState.Success(fullText))
             } else {
                 emit(AiUiState.Error("Gemini returned an empty coaching response."))
             }
@@ -824,13 +898,21 @@ class FirebaseAiMarketRepository @Inject constructor(
             return Result.failure(IllegalStateException(FIREBASE_NOT_INITIALIZED_MSG))
         }
         return try {
-            val response = withTimeout(TIMEOUT_MS) {
-                getStructuredModel(cfg.effectiveModel).generateContent(prompt)
+            val rawJson = runFirebaseWithFallback(
+                primaryModelName = cfg.effectiveModel,
+                modelFactory = ::getStructuredModel
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
             }
-            val rawJson = response.text
-                ?: return Result.failure(IllegalStateException("Gemini returned an empty response."))
+            if (rawJson.isBlank()) {
+                return Result.failure(IllegalStateException("Gemini returned an empty response."))
+            }
             val parsed = parseSecondOpinionJson(
-                rawJson = extractJsonObject(rawJson),
+                rawJson = rawJson.trim(),
                 referenceId = referenceId,
                 symbol = symbol
             )
@@ -1142,8 +1224,24 @@ class FirebaseAiMarketRepository @Inject constructor(
 
     companion object {
         private const val TAG = "FirebaseAiMarketRepo"
-        const val MODEL_NAME = "gemini-3.8-flash"
+        const val MODEL_NAME = "gemini-4-hydrogen"
+        private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
+        private const val PRIMARY_TIMEOUT_MS = 25_000L
+        private const val FALLBACK_TIMEOUT_MS = 35_000L
         private const val TIMEOUT_MS = 60_000L
+        private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val TRANSIENT_ERROR_PHRASES = listOf(
+            "unavailable",
+            "overloaded",
+            "high demand",
+            "resource exhausted",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "too many requests",
+            "deadline exceeded"
+        )
         private const val FIREBASE_NOT_INITIALIZED_MSG =
             "Firebase is not configured in this APK build. Tap Configure AI API to auto-connect Gemini API, Claude, DeepSeek, or OpenAI."
 

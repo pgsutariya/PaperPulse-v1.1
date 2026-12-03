@@ -171,6 +171,7 @@
     underlyingKey: "NIFTY",
     selectedExpiry: null,
     strikeRadius: 5,
+    viewMode: "oi", // "oi" | "greeks"
     isLoading: false,
     requestSeq: 0,
     snapshot: null,
@@ -2680,6 +2681,10 @@
     return 0.5 * (1 + sign * y);
   }
 
+  function normalPdf(x) {
+    return Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
+  }
+
   function blackScholesPrice(spot, strike, tYears, ivPct, isCall) {
     const S = Math.max(0.05, spot);
     const K = Math.max(0.05, strike);
@@ -2693,6 +2698,35 @@
       return Math.max(0.05, S * normalCdf(d1) - K * Math.exp(-r * T) * normalCdf(d2));
     }
     return Math.max(0.05, K * Math.exp(-r * T) * normalCdf(-d2) - S * normalCdf(-d1));
+  }
+
+  function blackScholesGreeks(spot, strike, tYears, ivPct, isCall) {
+    const S = Math.max(0.05, spot);
+    const K = Math.max(0.05, strike);
+    const r = 0.068;
+    const sigma = Math.max(0.06, (Number(ivPct) > 0 ? Number(ivPct) : 16) / 100);
+    const T = Math.max(1 / (365 * 24), tYears);
+    const sqrtT = Math.sqrt(T);
+    const d1 = (Math.log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * sqrtT);
+    const d2 = d1 - sigma * sqrtT;
+    const nd1 = normalPdf(d1);
+    const expRT = Math.exp(-r * T);
+
+    const delta = isCall ? normalCdf(d1) : normalCdf(d1) - 1;
+    const gamma = nd1 / (S * sigma * sqrtT);
+    const thetaAnnual = isCall
+      ? (-(S * nd1 * sigma) / (2 * sqrtT) - r * K * expRT * normalCdf(d2))
+      : (-(S * nd1 * sigma) / (2 * sqrtT) + r * K * expRT * normalCdf(-d2));
+    const theta = thetaAnnual / 365; // daily time decay
+    const vega = (S * nd1 * sqrtT) / 100; // per 1% IV change
+
+    return { delta, theta, gamma, vega };
+  }
+
+  function fmtGreekGamma(g) {
+    const val = Number(g) || 0;
+    if (val >= 0.001) return val.toFixed(4);
+    return val.toFixed(5);
   }
 
   function hashSeed(str) {
@@ -2716,6 +2750,7 @@
     const spotPrice = Number(records.underlyingValue) || (cfg.marketSym && market.get(cfg.marketSym)?.ltp) || cfg.fallbackSpot;
     if (!Number.isFinite(spotPrice) || spotPrice <= 0) return null;
 
+    const tYears = daysUntilExpiry(activeExpiry) / 365;
     const byStrike = new Map();
     records.data.forEach((row) => {
       if (row.expiryDate !== activeExpiry) return;
@@ -2723,6 +2758,8 @@
       if (!Number.isFinite(strike) || strike <= 0) return;
       const ce = row.CE || null;
       const pe = row.PE || null;
+      const ceIv = ce ? (Number(ce.impliedVolatility) || 0) : 0;
+      const peIv = pe ? (Number(pe.impliedVolatility) || 0) : 0;
       byStrike.set(strike, {
         strike,
         call: ce ? {
@@ -2730,14 +2767,16 @@
           oi: Number(ce.openInterest) || 0,
           chgOi: Number(ce.changeinOpenInterest) || 0,
           volume: Number(ce.totalTradedVolume) || 0,
-          iv: Number(ce.impliedVolatility) || 0,
+          iv: ceIv,
+          greeks: blackScholesGreeks(spotPrice, strike, tYears, ceIv > 0 ? ceIv : cfg.baseIv, true),
         } : null,
         put: pe ? {
           ltp: Number(pe.lastPrice) || 0,
           oi: Number(pe.openInterest) || 0,
           chgOi: Number(pe.changeinOpenInterest) || 0,
           volume: Number(pe.totalTradedVolume) || 0,
-          iv: Number(pe.impliedVolatility) || 0,
+          iv: peIv,
+          greeks: blackScholesGreeks(spotPrice, strike, tYears, peIv > 0 ? peIv : cfg.baseIv, false),
         } : null,
       });
     });
@@ -2804,10 +2843,13 @@
       const callVol = Math.round(callOi * (1.2 + hashSeed(`${cfg.key}_${strike}_CVOL`) * 2.8));
       const putVol = Math.round(putOi * (1.2 + hashSeed(`${cfg.key}_${strike}_PVOL`) * 2.8));
 
+      const callGreeks = blackScholesGreeks(spotPrice, strike, tYears, callIv, true);
+      const putGreeks = blackScholesGreeks(spotPrice, strike, tYears, putIv, false);
+
       rows.push({
         strike,
-        call: { ltp: callLtp, oi: callOi, chgOi: callChgOi, volume: callVol, iv: Number(callIv.toFixed(1)) },
-        put: { ltp: putLtp, oi: putOi, chgOi: putChgOi, volume: putVol, iv: Number(putIv.toFixed(1)) },
+        call: { ltp: callLtp, oi: callOi, chgOi: callChgOi, volume: callVol, iv: Number(callIv.toFixed(1)), greeks: callGreeks },
+        put: { ltp: putLtp, oi: putOi, chgOi: putChgOi, volume: putVol, iv: Number(putIv.toFixed(1)), greeks: putGreeks },
       });
     }
 
@@ -2990,6 +3032,20 @@
     biasEl.className = `oc-stat-val ${biasCls}`;
     document.getElementById("ocUpdatedHint").textContent = `Updated: ${fmtIstTime(snap.updatedAt)} IST`;
 
+    // Render Top 5 Call OI vs Top 5 Put OI D3.js horizontal multi-bar chart
+    renderOptionChainOiChart(snap);
+
+    // Sync table header with active column mode (Volume/OI vs Greeks)
+    const isGreeks = ocState.viewMode === "greeks";
+    renderOptionChainTableHeader(isGreeks);
+
+    const hintEl = document.getElementById("ocHintText");
+    if (hintEl) {
+      hintEl.textContent = isGreeks
+        ? "Black-Scholes Greeks: Δ (Delta), Θ (Daily Decay), Γ (Gamma), ν (Vega per 1% IV). Click CE/PE LTP to trade."
+        : "Click any Call (CE) or Put (PE) LTP to open the paper order ticket for that strike.";
+    }
+
     // Render Call / Strike / Put table rows
     const tbody = document.getElementById("optionChainBody");
     if (ntmRows.length === 0) {
@@ -2997,12 +3053,42 @@
       return;
     }
 
+    const tYearsFallback = daysUntilExpiry(snap.expiry) / 365;
+
     tbody.innerHTML = ntmRows.map((r) => {
       const isAtm = r.strike === snap.atmStrike;
       const callItm = r.strike < snap.spotPrice;
       const putItm = r.strike > snap.spotPrice;
       const c = r.call;
       const p = r.put;
+
+      if (isGreeks) {
+        const cg = c ? (c.greeks || blackScholesGreeks(snap.spotPrice, r.strike, tYearsFallback, c.iv || cfg.baseIv, true)) : null;
+        const pg = p ? (p.greeks || blackScholesGreeks(snap.spotPrice, r.strike, tYearsFallback, p.iv || cfg.baseIv, false)) : null;
+
+        return `
+          <tr class="${isAtm ? "oc-atm-row" : ""}">
+            <td class="num mono hide-sm oc-greek-vega ${callItm ? "oc-itm-call" : ""}">${cg ? cg.vega.toFixed(2) : "--"}</td>
+            <td class="num mono hide-sm oc-greek-gamma ${callItm ? "oc-itm-call" : ""}">${cg ? fmtGreekGamma(cg.gamma) : "--"}</td>
+            <td class="num mono oc-greek-theta ${callItm ? "oc-itm-call" : ""}">${cg ? cg.theta.toFixed(2) : "--"}</td>
+            <td class="num mono oc-greek-delta-call ${callItm ? "oc-itm-call" : ""}">${cg ? cg.delta.toFixed(2) : "--"}</td>
+            <td class="num ${callItm ? "oc-itm-call" : ""}">
+              ${c ? `<button class="oc-ltp-btn call" data-action="oc-trade-leg" data-strike="${r.strike}" data-opt-type="CE" title="Paper trade ${esc(snap.nseSym)} ${r.strike} CE">${c.ltp.toFixed(2)}</button>` : "--"}
+            </td>
+            <td class="mono oc-strike-cell">
+              ${r.strike.toLocaleString("en-IN")}${isAtm ? `<span class="oc-atm-badge">ATM</span>` : ""}
+            </td>
+            <td class="num ${putItm ? "oc-itm-put" : ""}">
+              ${p ? `<button class="oc-ltp-btn put" data-action="oc-trade-leg" data-strike="${r.strike}" data-opt-type="PE" title="Paper trade ${esc(snap.nseSym)} ${r.strike} PE">${p.ltp.toFixed(2)}</button>` : "--"}
+            </td>
+            <td class="num mono oc-greek-delta-put ${putItm ? "oc-itm-put" : ""}">${pg ? pg.delta.toFixed(2) : "--"}</td>
+            <td class="num mono oc-greek-theta ${putItm ? "oc-itm-put" : ""}">${pg ? pg.theta.toFixed(2) : "--"}</td>
+            <td class="num mono hide-sm oc-greek-gamma ${putItm ? "oc-itm-put" : ""}">${pg ? fmtGreekGamma(pg.gamma) : "--"}</td>
+            <td class="num mono hide-sm oc-greek-vega ${putItm ? "oc-itm-put" : ""}">${pg ? pg.vega.toFixed(2) : "--"}</td>
+          </tr>
+        `;
+      }
+
       const callOiPct = c ? Math.min(100, Math.round((c.oi / maxRowOi) * 100)) : 0;
       const putOiPct = p ? Math.min(100, Math.round((p.oi / maxRowOi) * 100)) : 0;
       const cChgCls = c && c.chgOi > 0 ? "text-pos" : c && c.chgOi < 0 ? "text-neg" : "text-muted";
@@ -3036,6 +3122,269 @@
         </tr>
       `;
     }).join("");
+  }
+
+  function renderOptionChainTableHeader(isGreeks) {
+    const thead = document.getElementById("optionChainHead");
+    if (!thead) return;
+    if (isGreeks) {
+      thead.innerHTML = `
+        <tr class="oc-group-row">
+          <th colspan="5" class="oc-group-call">CALLS (CE) — GREEKS</th>
+          <th class="oc-group-strike">STRIKE</th>
+          <th colspan="5" class="oc-group-put">PUTS (PE) — GREEKS</th>
+        </tr>
+        <tr>
+          <th class="num hide-sm">Vega (&nu;)</th>
+          <th class="num hide-sm">Gamma (&Gamma;)</th>
+          <th class="num">Theta (&Theta;)</th>
+          <th class="num">Delta (&Delta;)</th>
+          <th class="num">CE LTP</th>
+          <th class="oc-strike-head">Strike Price</th>
+          <th class="num">PE LTP</th>
+          <th class="num">Delta (&Delta;)</th>
+          <th class="num">Theta (&Theta;)</th>
+          <th class="num hide-sm">Gamma (&Gamma;)</th>
+          <th class="num hide-sm">Vega (&nu;)</th>
+        </tr>
+      `;
+    } else {
+      thead.innerHTML = `
+        <tr class="oc-group-row">
+          <th colspan="5" class="oc-group-call">CALLS (CE)</th>
+          <th class="oc-group-strike">STRIKE</th>
+          <th colspan="5" class="oc-group-put">PUTS (PE)</th>
+        </tr>
+        <tr>
+          <th class="num">OI</th>
+          <th class="num hide-sm">Chg OI</th>
+          <th class="num">Volume</th>
+          <th class="num hide-sm">IV %</th>
+          <th class="num">CE LTP</th>
+          <th class="oc-strike-head">Strike Price</th>
+          <th class="num">PE LTP</th>
+          <th class="num hide-sm">IV %</th>
+          <th class="num">Volume</th>
+          <th class="num hide-sm">Chg OI</th>
+          <th class="num">OI</th>
+        </tr>
+      `;
+    }
+  }
+
+  // D3.js Horizontal Multi-Bar Chart comparing Top 5 Call OI vs Top 5 Put OI strikes
+  function renderOptionChainOiChart(snap) {
+    const container = document.getElementById("ocOiChartContainer");
+    if (!container) return;
+
+    const rows = (snap && Array.isArray(snap.rows)) ? snap.rows : [];
+    if (rows.length === 0) {
+      container.innerHTML = `<div class="empty-state" style="padding:18px;">No Open Interest data available to chart.</div>`;
+      return;
+    }
+
+    // Select Top 5 Call OI strikes (Resistance) and Top 5 Put OI strikes (Support)
+    const top5Call = [...rows]
+      .filter((r) => (r.call?.oi || 0) > 0)
+      .sort((a, b) => (b.call?.oi || 0) - (a.call?.oi || 0))
+      .slice(0, 5);
+    const top5Put = [...rows]
+      .filter((r) => (r.put?.oi || 0) > 0)
+      .sort((a, b) => (b.put?.oi || 0) - (a.put?.oi || 0))
+      .slice(0, 5);
+
+    const topCallSet = new Set(top5Call.map((r) => r.strike));
+    const topPutSet = new Set(top5Put.map((r) => r.strike));
+    const strikeUnion = new Map();
+    top5Call.forEach((r) => strikeUnion.set(r.strike, r));
+    top5Put.forEach((r) => strikeUnion.set(r.strike, r));
+
+    // Sort descending by strike price so upper resistance strikes sit at top & lower support at bottom
+    const chartData = Array.from(strikeUnion.values())
+      .sort((a, b) => b.strike - a.strike)
+      .map((r) => ({
+        strike: r.strike,
+        strikeLabel: `${r.strike.toLocaleString("en-IN")}${r.strike === snap.atmStrike ? " ★" : ""}`,
+        isAtm: r.strike === snap.atmStrike,
+        isTopCall: topCallSet.has(r.strike),
+        isTopPut: topPutSet.has(r.strike),
+        callOi: r.call?.oi || 0,
+        putOi: r.put?.oi || 0,
+        callChgOi: r.call?.chgOi || 0,
+        putChgOi: r.put?.chgOi || 0,
+      }));
+
+    const subEl = document.getElementById("ocOiChartSub");
+    if (subEl) {
+      const topRes = top5Call[0];
+      const topSup = top5Put[0];
+      subEl.textContent =
+        `Top 5 Call vs Top 5 Put OI (${chartData.length} key strikes)` +
+        (topRes ? ` • Peak Res: ${topRes.strike.toLocaleString("en-IN")} (${fmtCompactInt(topRes.call.oi)})` : "") +
+        (topSup ? ` • Peak Sup: ${topSup.strike.toLocaleString("en-IN")} (${fmtCompactInt(topSup.put.oi)})` : "");
+    }
+
+    if (typeof window.d3 === "undefined") {
+      container.innerHTML = `<div class="empty-state" style="padding:18px;">D3.js is loading or unavailable offline.</div>`;
+      return;
+    }
+
+    const d3 = window.d3;
+    const rootStyle = getComputedStyle(document.documentElement);
+    const callColor = rootStyle.getPropertyValue("--sell").trim() || "#dc2626";
+    const putColor = rootStyle.getPropertyValue("--buy").trim() || "#16a34a";
+    const primaryColor = rootStyle.getPropertyValue("--info-text").trim() || "#60a5fa";
+
+    const containerWidth = Math.max(320, Math.floor(container.clientWidth || 720));
+    const rowHeight = 30;
+    const margin = { top: 8, right: 64, bottom: 26, left: 78 };
+    const innerWidth = Math.max(160, containerWidth - margin.left - margin.right);
+    const innerHeight = Math.max(145, chartData.length * rowHeight);
+    const totalHeight = innerHeight + margin.top + margin.bottom;
+
+    container.innerHTML = "";
+
+    const tooltip = d3.select(container)
+      .append("div")
+      .attr("class", "oc-d3-tooltip");
+
+    const svg = d3.select(container)
+      .append("svg")
+      .attr("viewBox", `0 0 ${containerWidth} ${totalHeight}`)
+      .attr("height", totalHeight)
+      .attr("preserveAspectRatio", "xMidYMid meet");
+
+    const g = svg.append("g")
+      .attr("transform", `translate(${margin.left},${margin.top})`);
+
+    const maxOi = Math.max(
+      1,
+      d3.max(chartData, (d) => Math.max(d.callOi, d.putOi)) || 1
+    );
+
+    const x = d3.scaleLinear()
+      .domain([0, maxOi * 1.12])
+      .nice()
+      .range([0, innerWidth]);
+
+    const y0 = d3.scaleBand()
+      .domain(chartData.map((d) => d.strikeLabel))
+      .range([0, innerHeight])
+      .paddingInner(0.24)
+      .paddingOuter(0.12);
+
+    const y1 = d3.scaleBand()
+      .domain(["CALL", "PUT"])
+      .range([0, y0.bandwidth()])
+      .padding(0.12);
+
+    // Vertical gridlines
+    g.append("g")
+      .attr("class", "oc-d3-grid")
+      .call(
+        d3.axisBottom(x)
+          .ticks(5)
+          .tickSize(innerHeight)
+          .tickFormat("")
+      );
+
+    // X Axis (Open Interest)
+    g.append("g")
+      .attr("class", "oc-d3-axis")
+      .attr("transform", `translate(0,${innerHeight})`)
+      .call(
+        d3.axisBottom(x)
+          .ticks(5)
+          .tickFormat((v) => fmtCompactInt(v))
+      );
+
+    // Y Axis (Strike Prices)
+    const yAxis = g.append("g")
+      .attr("class", "oc-d3-axis")
+      .call(d3.axisLeft(y0).tickSizeOuter(0));
+
+    yAxis.selectAll("text")
+      .style("font-weight", (label) => (String(label).includes("★") ? "800" : "600"))
+      .style("fill", (label) => (String(label).includes("★") ? primaryColor : null));
+
+    const showTip = (event, d) => {
+      const role = d.callOi >= d.putOi ? "Resistance Zone (Call Heavy)" : "Support Zone (Put Heavy)";
+      const [mx, my] = d3.pointer(event, container);
+      tooltip
+        .html(
+          `<strong>Strike ${d.strike.toLocaleString("en-IN")}${d.isAtm ? " (ATM)" : ""}</strong><br/>` +
+          `<span class="text-neg">Call OI:</span> <span class="mono">${fmtCompactInt(d.callOi)}</span> (${fmtSignedCompact(d.callChgOi)})<br/>` +
+          `<span class="text-pos">Put OI:</span> <span class="mono">${fmtCompactInt(d.putOi)}</span> (${fmtSignedCompact(d.putChgOi)})<br/>` +
+          `<span class="text-muted">${role}</span>`
+        )
+        .style("opacity", "1")
+        .style("left", `${Math.min(containerWidth - 210, Math.max(8, mx + 12))}px`)
+        .style("top", `${Math.max(4, my - 22)}px`);
+    };
+
+    const hideTip = () => {
+      tooltip.style("opacity", "0");
+    };
+
+    // Grouped multi-bar rows
+    const strikeGroups = g.selectAll("g.oc-strike-group")
+      .data(chartData)
+      .join("g")
+      .attr("class", "oc-strike-group")
+      .attr("transform", (d) => `translate(0,${y0(d.strikeLabel)})`)
+      .on("mousemove", showTip)
+      .on("mouseleave", hideTip);
+
+    // Highlight ATM row softly behind bars
+    strikeGroups
+      .filter((d) => d.isAtm)
+      .append("rect")
+      .attr("x", 0)
+      .attr("y", -2)
+      .attr("width", innerWidth)
+      .attr("height", y0.bandwidth() + 4)
+      .attr("rx", 4)
+      .attr("fill", primaryColor)
+      .attr("fill-opacity", 0.08);
+
+    // Call OI bar (Top bar in pair — Resistance)
+    strikeGroups.append("rect")
+      .attr("y", y1("CALL"))
+      .attr("x", 0)
+      .attr("height", Math.max(4, y1.bandwidth()))
+      .attr("rx", 3)
+      .attr("fill", callColor)
+      .attr("fill-opacity", (d) => (d.isTopCall ? 0.9 : 0.42))
+      .attr("width", 0)
+      .transition()
+      .duration(260)
+      .attr("width", (d) => Math.max(d.callOi > 0 ? 2 : 0, x(d.callOi)));
+
+    // Put OI bar (Bottom bar in pair — Support)
+    strikeGroups.append("rect")
+      .attr("y", y1("PUT"))
+      .attr("x", 0)
+      .attr("height", Math.max(4, y1.bandwidth()))
+      .attr("rx", 3)
+      .attr("fill", putColor)
+      .attr("fill-opacity", (d) => (d.isTopPut ? 0.9 : 0.42))
+      .attr("width", 0)
+      .transition()
+      .duration(260)
+      .attr("width", (d) => Math.max(d.putOi > 0 ? 2 : 0, x(d.putOi)));
+
+    // Value labels at end of Call OI & Put OI bars
+    strikeGroups.append("text")
+      .attr("class", "oc-d3-bar-label")
+      .attr("x", (d) => x(d.callOi) + 5)
+      .attr("y", y1("CALL") + y1.bandwidth() / 2 + 3.5)
+      .text((d) => (d.callOi > 0 ? fmtCompactInt(d.callOi) : ""));
+
+    strikeGroups.append("text")
+      .attr("class", "oc-d3-bar-label")
+      .attr("x", (d) => x(d.putOi) + 5)
+      .attr("y", y1("PUT") + y1.bandwidth() / 2 + 3.5)
+      .text((d) => (d.putOi > 0 ? fmtCompactInt(d.putOi) : ""));
   }
 
   function openOptionChainModal(symbolOrKey = null) {
@@ -3211,6 +3560,7 @@
       applyTheme(state.theme);
       saveState();
       if (currentTab === "chart") drawChart();
+      if (ocState.isOpen && ocState.snapshot) renderOptionChainOiChart(ocState.snapshot);
     });
 
     document.getElementById("toggleNotifBtn").addEventListener("click", async () => {
@@ -3661,6 +4011,19 @@
     document.getElementById("ocExpirySelect").addEventListener("change", (e) => {
       fetchOptionChainData(ocState.underlyingKey, e.target.value);
     });
+    document.querySelectorAll("#ocViewModeToggle [data-oc-view]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextView = btn.dataset.ocView === "greeks" ? "greeks" : "oi";
+        if (ocState.viewMode === nextView) return;
+        ocState.viewMode = nextView;
+        document.querySelectorAll("#ocViewModeToggle [data-oc-view]").forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        renderOptionChainModal();
+      });
+    });
     document.getElementById("ocRangeSelect").addEventListener("change", (e) => {
       ocState.strikeRadius = Number(e.target.value) || 5;
       renderOptionChainModal();
@@ -3679,6 +4042,9 @@
       } else {
         showToast(`${cfg.label} spot chart is tracked via NSE option chain spot price.`, "info");
       }
+    });
+    window.addEventListener("resize", () => {
+      if (ocState.isOpen && ocState.snapshot) renderOptionChainOiChart(ocState.snapshot);
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && ocState.isOpen) closeOptionChainModal();

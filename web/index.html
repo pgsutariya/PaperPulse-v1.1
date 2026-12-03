@@ -918,7 +918,26 @@
           </div>
         </div>
 
+        <!-- D3.js Horizontal Multi-Bar Chart: Top 5 Call OI vs Top 5 Put OI -->
+        <div class="oc-oi-chart-card" id="ocOiChartCard">
+          <div class="oc-oi-chart-head">
+            <div>
+              <div class="oc-oi-chart-title">Top 5 Call OI vs Top 5 Put OI — Resistance &amp; Support</div>
+              <div class="hint-text" id="ocOiChartSub">Grouped horizontal comparison of highest Call (resistance) and Put (support) Open Interest strikes</div>
+            </div>
+            <div class="oc-oi-legend">
+              <span class="oc-legend-item"><span class="oc-legend-dot call"></span>Call OI (Resistance)</span>
+              <span class="oc-legend-item"><span class="oc-legend-dot put"></span>Put OI (Support)</span>
+            </div>
+          </div>
+          <div class="oc-oi-chart-box" id="ocOiChartContainer" role="img" aria-label="Horizontal multi-bar chart comparing Top 5 Call OI versus Top 5 Put OI strikes"></div>
+        </div>
+
         <div class="oc-status-row">
+          <div class="subtab-bar oc-view-toggle" id="ocViewModeToggle" role="tablist" aria-label="Option Chain Column Mode">
+            <button class="subtab-btn active" data-oc-view="oi" role="tab" aria-selected="true">Volume / OI</button>
+            <button class="subtab-btn" data-oc-view="greeks" role="tab" aria-selected="false">Greeks (&Delta; &Theta; &Gamma; &nu;)</button>
+          </div>
           <span class="hint-text" id="ocHintText">Click any Call (CE) or Put (PE) LTP to open the paper order ticket for that strike.</span>
           <span class="hint-text mono" id="ocUpdatedHint">Updated: --</span>
         </div>
@@ -926,7 +945,7 @@
         <!-- Call & Put Option Chain Table -->
         <div class="table-wrap oc-table-wrap">
           <table class="data-table oc-table" aria-label="Near-the-Money Option Chain Table">
-            <thead>
+            <thead id="optionChainHead">
               <tr class="oc-group-row">
                 <th colspan="5" class="oc-group-call">CALLS (CE)</th>
                 <th class="oc-group-strike">STRIKE</th>
@@ -968,6 +987,7 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
   <script src="./strategy.js"></script>
   <script src="./app.js"></script>
 </body>
