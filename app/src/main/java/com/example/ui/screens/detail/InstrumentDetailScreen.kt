@@ -7,29 +7,35 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
@@ -37,8 +43,11 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import com.example.domain.strategy.OrderTicketRiskEvaluator
+import com.example.domain.strategy.OrderTicketRiskSummary
 import com.example.domain.strategy.PreTradeRiskGate
 import com.example.domain.model.MarketSegment
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -81,6 +90,8 @@ import com.example.domain.model.ProductType
 import com.example.domain.model.RiskInputMode
 import com.example.domain.model.TrailMode
 import com.example.domain.model.ValidityType
+import com.example.domain.chart.ChartIndicator
+import com.example.domain.options.OptionChainEligibility
 import com.example.domain.signal.SignalDirection
 import com.example.ui.components.AiSecondOpinionCard
 import com.example.ui.components.FeedHealthBadge
@@ -88,9 +99,14 @@ import com.example.ui.components.FeedLostWarningBanner
 import com.example.ui.components.InstrumentTypeBadge
 import com.example.ui.components.MarketDepthCard
 import com.example.ui.components.SegmentBadge
-import com.example.ui.components.SparklineChart
 import com.example.ui.components.guardGlobalHotkeysOnFocus
 import com.example.ui.components.rememberKeyboardAwareModalLock
+import com.example.ui.screens.chart.ChartIndicatorSettingsSheet
+import com.example.ui.screens.chart.ChartOhlcHeaderRow
+import com.example.ui.screens.chart.ChartPriceLineSpec
+import com.example.ui.screens.chart.LightweightChartWebView
+import com.example.ui.screens.chart.rememberPaperPulseBridge
+import com.example.ui.screens.signals.PatternZoneChartMapper
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceLarge
 import com.example.ui.theme.MonoPriceMedium
@@ -105,6 +121,7 @@ fun InstrumentDetailScreen(
     onOrderPlacedNavigate: (message: String, goToOrdersTab: Boolean) -> Unit,
     onOpenOptionChain: (String) -> Unit = {},
     onOpenChart: (String) -> Unit = {},
+    onOpenSpreadChart: (String) -> Unit = {},
     onOpenFeedSettings: () -> Unit = {},
     viewModel: InstrumentDetailViewModel = hiltViewModel()
 ) {
@@ -112,8 +129,16 @@ fun InstrumentDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val tradingColors = LocalTradingColors.current
     var showGtdDatePicker by remember { mutableStateOf(false) }
+    var showIndicatorSettings by remember { mutableStateOf(false) }
+    var showOrderConfirmDialog by remember { mutableStateOf(false) }
+    var fitContentSignal by remember { mutableStateOf(0) }
     // Keyboard-aware lock keeps user inside Order Ticket while typing custom prices / SL / Target
     rememberKeyboardAwareModalLock(isOpen = true)
+
+    val chartBridge = rememberPaperPulseBridge(
+        onLastPriceLabelTapped = viewModel::onLastPriceLabelTapped
+    )
+    val crosshair by chartBridge.crosshairState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
@@ -128,10 +153,66 @@ fun InstrumentDetailScreen(
 
     val inst = state.instrument
     val draft = state.draft
+    val ticketRiskSummary = remember(inst, draft, state.accountState) {
+        if (inst == null) null
+        else {
+            val isCrypto = inst.segment == MarketSegment.CRYPTO
+            val equity = state.accountState?.let {
+                if (isCrypto) it.cryptoVirtualCapital.add(it.cryptoRealisedPnl)
+                else it.virtualCapital.add(it.realisedPnl)
+            } ?: BigDecimal("1000000.00")
+            val entry = when (draft.orderType) {
+                OrderType.LIMIT, OrderType.SL_L, OrderType.TGT_L ->
+                    draft.limitPriceText.toBigDecimalOrNull() ?: inst.ltp
+                OrderType.SL_M, OrderType.TGT_M ->
+                    draft.triggerPriceText.toBigDecimalOrNull() ?: inst.ltp
+                OrderType.MARKET, OrderType.BRACKET -> inst.ltp
+            }
+            val qty = draft.quantityText.toBigDecimalOrNull() ?: BigDecimal.ONE
+            OrderTicketRiskEvaluator.evaluate(
+                side = draft.side,
+                entryPrice = entry,
+                quantity = qty,
+                slEnabled = draft.slEnabled,
+                slMode = draft.slMode,
+                slValue = draft.slValueText.toBigDecimalOrNull(),
+                targetEnabled = draft.targetEnabled,
+                targetMode = draft.targetMode,
+                targetValue = draft.targetValueText.toBigDecimalOrNull(),
+                accountEquity = equity
+            )
+        }
+    }
+
+    if (showOrderConfirmDialog && inst != null && ticketRiskSummary != null) {
+        OrderConfirmationModal(
+            symbol = inst.symbol,
+            currencySymbol = if (inst.segment == MarketSegment.CRYPTO) "$" else "₹",
+            draft = draft,
+            riskSummary = ticketRiskSummary,
+            onConfirm = {
+                showOrderConfirmDialog = false
+                viewModel.placeOrder()
+            },
+            onDismiss = { showOrderConfirmDialog = false }
+        )
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            if (inst != null) {
+                DetailOrderActionFooter(
+                    draft = draft,
+                    priceAwarePlan = state.priceAwarePlan,
+                    riskSummary = ticketRiskSummary,
+                    isSubmitting = state.isSubmitting,
+                    onSelectSide = viewModel::setSide,
+                    onPlaceOrder = { showOrderConfirmDialog = true }
+                )
+            }
+        },
         topBar = {
             TopAppBar(
                 title = {
@@ -156,24 +237,27 @@ fun InstrumentDetailScreen(
                 actions = {
                     if (inst != null) {
                         IconButton(
+                            onClick = { onOpenSpreadChart(inst.symbol) },
+                            modifier = Modifier.testTag("detail_open_spread_chart_button")
+                        ) {
+                            Icon(Icons.Rounded.CompareArrows, contentDescription = "Spread & Ratio Chart")
+                        }
+                        IconButton(
                             onClick = { onOpenChart(inst.symbol) },
                             modifier = Modifier.testTag("detail_open_chart_button")
                         ) {
                             Icon(Icons.Rounded.Analytics, contentDescription = "Chart & Analysis")
                         }
                     }
-                    if (inst != null && inst.segment != com.example.domain.model.MarketSegment.CRYPTO) {
-                        val chainUnderlying = remember(inst.symbol) {
-                            inst.symbol
-                                .removePrefix("BSE:")
-                                .replace(Regex("\\d{2}[A-Z]{3}.*$"), "")
-                                .ifBlank { "NIFTY" }
-                        }
+                    val chainUnderlying = remember(inst?.symbol, inst?.segment, inst?.type) {
+                        inst?.let { OptionChainEligibility.resolveUnderlying(it) }
+                    }
+                    if (chainUnderlying != null) {
                         IconButton(
                             onClick = { onOpenOptionChain(chainUnderlying) },
                             modifier = Modifier.testTag("detail_option_chain_button")
                         ) {
-                            Icon(Icons.Rounded.GridOn, contentDescription = "Open Option Chain")
+                            Icon(Icons.Rounded.GridOn, contentDescription = "Open Option Chain ($chainUnderlying)")
                         }
                     }
                 },
@@ -193,115 +277,211 @@ fun InstrumentDetailScreen(
         val isPositive = inst.changePercent >= BigDecimal.ZERO
         val changeColor = if (isPositive) tradingColors.bullish else tradingColors.bearish
 
+        val showSma20 = ChartIndicator.SMA_20 in state.activeIndicators
+        val showVolume = ChartIndicator.VOLUME in state.activeIndicators
+        val showRenko = ChartIndicator.AI_RENKO_ST in state.activeIndicators
+        val showPatterns = ChartIndicator.AI_PATTERNS in state.activeIndicators
+
+        val chartPriceLines = remember(state.chartAnalysis, showPatterns) {
+            if (!showPatterns) emptyList()
+            else state.chartAnalysis?.chartPatterns?.take(2)?.flatMap { pat ->
+                val colorHex = if (pat.isBullish) "#00E5A3" else "#FF5C7C"
+                listOf(
+                    ChartPriceLineSpec(
+                        id = "${pat.id}_bo",
+                        price = pat.breakoutLevel,
+                        colorHex = "#F59E0B",
+                        title = "BO ${pat.type.shortBadge}"
+                    ),
+                    ChartPriceLineSpec(
+                        id = "${pat.id}_tgt",
+                        price = pat.targetPrice,
+                        colorHex = colorHex,
+                        title = "Tgt ${pat.type.shortBadge}"
+                    )
+                )
+            } ?: emptyList()
+        }
+
+        val latestCandleEpochMs = state.chartCandles.lastOrNull()?.timestamp?.toEpochMilli() ?: 0L
+        val chartZoneBoxes = remember(state.patternZones, state.chartTimeframe, latestCandleEpochMs, showPatterns) {
+            if (!showPatterns) emptyList()
+            else PatternZoneChartMapper.toZoneBoxSpecs(
+                zones = state.patternZones,
+                activeTimeframe = state.chartTimeframe,
+                latestCandleEpochMillis = latestCandleEpochMs
+            )
+        }
+
+        // Fixed-height TradingView Lightweight Charts WebView above a separate LazyColumn.
+        // Zero Compose overlays sit on top of the WebView touch surface, preventing gesture dead zones.
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (state.riskControlsSuspended) {
-                FeedLostWarningBanner(
-                    detail = state.liveStatusMessage,
-                    onReconnect = viewModel::reconnectFeed,
-                    onSwitchToSimulated = viewModel::switchToSimulatedFeed
-                )
-            }
+            // OHLC readout, interval toolbar, exotic chart-type strip, and Bar Replay toggle live ABOVE the chart.
+            ChartOhlcHeaderRow(
+                crosshair = crosshair,
+                fallbackCandle = state.chartCandles.lastOrNull(),
+                selectedTimeframe = state.chartTimeframe,
+                onSelectTimeframe = viewModel::setChartTimeframe,
+                onFitContent = { fitContentSignal++ },
+                onOpenIndicatorSettings = { showIndicatorSettings = true },
+                hasUnsavedPresetChanges = state.hasUnsavedPresetChanges,
+                segment = inst.segment,
+                selectedChartType = state.exoticChartType,
+                onSelectChartType = viewModel::setExoticChartType,
+                isReplayActive = state.barReplay.isActive,
+                onToggleReplay = viewModel::toggleBarReplay
+            )
 
-            // 1. Live Price Header + Chart Card
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, tradingColors.border)
+            // Fixed-height chart WebView (360.dp) — NOT inside a verticalScroll container.
+            LightweightChartWebView(
+                candles = state.chartCandles,
+                sma20 = state.chartSma20,
+                showSma20 = showSma20,
+                showVolume = showVolume,
+                showRenkoTrail = showRenko && !state.barReplay.isActive,
+                renkoBullLine = state.chartAnalysis?.renkoSupertrend?.bullLine ?: emptyList(),
+                renkoBearLine = state.chartAnalysis?.renkoSupertrend?.bearLine ?: emptyList(),
+                priceLines = chartPriceLines,
+                zoneBoxes = chartZoneBoxes,
+                fitContentSignal = fitContentSignal,
+                bridge = chartBridge,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(360.dp)
+                    .testTag("detail_lightweight_chart_webview")
+            )
+
+            HorizontalDivider(color = tradingColors.border)
+
+            // Independently scrollable content BELOW the chart.
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .imePadding()
+                    .testTag("detail_content_lazy_column"),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = inst.displayName,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = RiskMath.formatPrice(inst.ltp, inst.segment),
-                                style = MonoPriceLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            val sign = if (isPositive) "+" else ""
-                            Text(
-                                text = "${RiskMath.formatSignedCurrency(inst.change, inst.segment)} ($sign${inst.changePercent}%)",
-                                style = MonoPriceSmall,
-                                color = changeColor
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text("H: ${RiskMath.formatPrice(inst.dayHigh, inst.segment)}", style = MonoPriceSmall, color = tradingColors.bullish)
-                            Text("L: ${RiskMath.formatPrice(inst.dayLow, inst.segment)}", style = MonoPriceSmall, color = tradingColors.bearish)
-                            Text("Lot: ${inst.lotSize} • Tick: ${inst.tickSize}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                text = "Session: ${MarketClock.sessionWindowLabel(inst.segment, inst.type)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                if (state.barReplay.isActive) {
+                    item(key = "detail_bar_replay_card") {
+                        BarReplayControlsCard(
+                            replayState = state.barReplay,
+                            segment = inst.segment,
+                            onSelectDate = viewModel::setReplayDate,
+                            onStepBackward = viewModel::stepReplayBackward,
+                            onTogglePlayPause = viewModel::toggleReplayPlayPause,
+                            onStepForward = viewModel::stepReplayForward,
+                            onCycleSpeed = viewModel::cycleReplaySpeed,
+                            onExitReplay = viewModel::exitBarReplay
+                        )
                     }
+                }
+                if (state.riskControlsSuspended) {
+                    item(key = "detail_feed_lost_banner") {
+                        FeedLostWarningBanner(
+                            detail = state.liveStatusMessage,
+                            onReconnect = viewModel::reconnectFeed,
+                            onSwitchToSimulated = viewModel::switchToSimulatedFeed
+                        )
+                    }
+                }
 
-                    Spacer(Modifier.height(12.dp))
-                    SparklineChart(
-                        points = inst.sparkline,
-                        isPositive = isPositive,
-                        modifier = Modifier.fillMaxWidth().height(90.dp),
-                        strokeWidthDp = 2.6f
-                    )
-
-                    Spacer(Modifier.height(10.dp))
-                    // Quick price shock buttons for testing SL/TSL/Trailing Target in paper mode
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                // 1. Live Price Summary + Paper Sim Nudge Card
+                item(key = "detail_live_price_card") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, tradingColors.border)
                     ) {
-                        Text("Sim Nudge:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        listOf("-2%" to BigDecimal("-2"), "-0.5%" to BigDecimal("-0.5"), "+0.5%" to BigDecimal("0.5"), "+2%" to BigDecimal("2")).forEach { (label, delta) ->
-                            val isUp = delta > BigDecimal.ZERO
-                            Surface(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { viewModel.nudgePrice(delta) },
-                                color = if (isUp) tradingColors.bullishContainer else tradingColors.bearishContainer,
-                                shape = RoundedCornerShape(8.dp)
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
                             ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isUp) tradingColors.bullish else tradingColors.bearish,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = inst.displayName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = RiskMath.formatPrice(inst.ltp, inst.segment),
+                                        style = MonoPriceLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    val sign = if (isPositive) "+" else ""
+                                    Text(
+                                        text = "${RiskMath.formatSignedCurrency(inst.change, inst.segment)} ($sign${inst.changePercent}%)",
+                                        style = MonoPriceSmall,
+                                        color = changeColor
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("H: ${RiskMath.formatPrice(inst.dayHigh, inst.segment)}", style = MonoPriceSmall, color = tradingColors.bullish)
+                                    Text("L: ${RiskMath.formatPrice(inst.dayLow, inst.segment)}", style = MonoPriceSmall, color = tradingColors.bearish)
+                                    Text("Lot: ${inst.lotSize} • Tick: ${inst.tickSize}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = "Session: ${MarketClock.sessionWindowLabel(inst.segment, inst.type)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+                            // Quick price shock buttons for testing SL/TSL/Trailing Target in paper mode
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Sim Nudge:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                listOf("-2%" to BigDecimal("-2"), "-0.5%" to BigDecimal("-0.5"), "+0.5%" to BigDecimal("0.5"), "+2%" to BigDecimal("2")).forEach { (label, delta) ->
+                                    val isUp = delta > BigDecimal.ZERO
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { viewModel.nudgePrice(delta) },
+                                        color = if (isUp) tradingColors.bullishContainer else tradingColors.bearishContainer,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isUp) tradingColors.bullish else tradingColors.bearish,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            state.priceAwarePlan?.let { plan ->
-                PriceAwareExecutionCard(
-                    plan = plan,
-                    segment = inst.segment,
-                    hasSignalTarget = draft.signalTargetEntryPrice != null,
-                    guardEnabled = draft.priceAwareGuardEnabled,
-                    slippageTolerancePercent = draft.slippageTolerancePercent,
-                    onToggleGuard = viewModel::togglePriceAwareGuard,
-                    onSlippageToleranceChange = viewModel::updateSlippageTolerance,
-                    onClearSignalEntry = viewModel::clearSignalTargetEntry
-                )
-            }
+                state.priceAwarePlan?.let { plan ->
+                    item(key = "detail_price_aware_card") {
+                        PriceAwareExecutionCard(
+                            plan = plan,
+                            segment = inst.segment,
+                            hasSignalTarget = draft.signalTargetEntryPrice != null,
+                            guardEnabled = draft.priceAwareGuardEnabled,
+                            slippageTolerancePercent = draft.slippageTolerancePercent,
+                            onToggleGuard = viewModel::togglePriceAwareGuard,
+                            onSlippageToleranceChange = viewModel::updateSlippageTolerance,
+                            onClearSignalEntry = viewModel::clearSignalTargetEntry
+                        )
+                    }
+                }
+
+                item(key = "detail_order_ticket_body") {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
 
             if (state.symbolSignals.isNotEmpty()) {
                 Surface(
@@ -820,39 +1000,30 @@ fun InstrumentDetailScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    val effectiveCtaType = state.priceAwarePlan?.takeIf {
-                        draft.priceAwareGuardEnabled && draft.signalTargetEntryPrice != null
-                    }?.effectiveOrderType ?: draft.orderType
-                    val ctaProtectionTag = when (state.priceAwarePlan?.takeIf { draft.priceAwareGuardEnabled && draft.signalTargetEntryPrice != null }?.decision) {
-                        PriceAwareExecutionDecision.PROTECTED_LIMIT_AT_ENTRY -> " (LIMIT @ ENTRY)"
-                        PriceAwareExecutionDecision.PROTECTED_STOP_LIMIT_ENTRY -> " (SL-L @ ENTRY)"
-                        else -> ""
-                    }
-                    Button(
-                        onClick = viewModel::placeOrder,
-                        enabled = !state.isSubmitting,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("place_paper_order_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (draft.side == OrderSide.BUY) tradingColors.bullish else tradingColors.bearish,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Text(
-                            text = if (state.isSubmitting) "EXECUTING..." else "PLACE PAPER ${draft.side.name} • ${effectiveCtaType.label.uppercase()}$ctaProtectionTag",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
                 }
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(12.dp))
+                    }
+                }
+            }
         }
+    }
+
+    if (showIndicatorSettings) {
+        ChartIndicatorSettingsSheet(
+            activeIndicators = state.activeIndicators,
+            savedDefaultPreset = state.savedDefaultPreset,
+            hasUnsavedChanges = state.hasUnsavedPresetChanges,
+            presetSavedFeedback = state.presetSavedFeedback,
+            onToggleIndicator = viewModel::toggleChartIndicator,
+            onSaveAsDefault = viewModel::saveChartIndicatorsAsDefault,
+            onResetToDefaults = viewModel::resetChartIndicatorsToDefault,
+            onDismiss = {
+                viewModel.dismissChartPresetFeedback()
+                showIndicatorSettings = false
+            }
+        )
     }
 
     if (showGtdDatePicker) {
@@ -1216,3 +1387,293 @@ private fun RiskCheckPanel(
         }
     }
 }
+
+@Composable
+private fun DetailOrderActionFooter(
+    draft: OrderTicketDraft,
+    priceAwarePlan: PriceAwareExecutionPlan?,
+    riskSummary: OrderTicketRiskSummary?,
+    isSubmitting: Boolean,
+    onSelectSide: (OrderSide) -> Unit,
+    onPlaceOrder: () -> Unit
+) {
+    val tradingColors = LocalTradingColors.current
+    val effectiveCtaType = priceAwarePlan?.takeIf {
+        draft.priceAwareGuardEnabled && draft.signalTargetEntryPrice != null
+    }?.effectiveOrderType ?: draft.orderType
+    val ctaProtectionTag = when (
+        priceAwarePlan?.takeIf { draft.priceAwareGuardEnabled && draft.signalTargetEntryPrice != null }?.decision
+    ) {
+        PriceAwareExecutionDecision.PROTECTED_LIMIT_AT_ENTRY -> " (LIMIT)"
+        PriceAwareExecutionDecision.PROTECTED_STOP_LIMIT_ENTRY -> " (SL-L)"
+        else -> ""
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("detail_order_action_footer")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+        ) {
+            HorizontalDivider(color = tradingColors.border)
+            if (riskSummary != null && (riskSummary.plannedRiskReward != null || riskSummary.positionRiskPercent != null)) {
+                val warnColor = if (riskSummary.isBelowMinimumRr || riskSummary.isHighPositionRisk) {
+                    tradingColors.amber
+                } else {
+                    tradingColors.bullish
+                }
+                Surface(
+                    color = if (riskSummary.isBelowMinimumRr || riskSummary.isHighPositionRisk) {
+                        tradingColors.amberContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("order_ticket_rr_preview_bar")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (riskSummary.isBelowMinimumRr) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Warning,
+                                    contentDescription = "Low Risk/Reward Warning",
+                                    tint = tradingColors.amber,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            val rrLabel = riskSummary.plannedRiskReward?.let {
+                                String.format(java.util.Locale.US, "Planned R:R 1:%.2f", it) +
+                                    if (riskSummary.isBelowMinimumRr) " (< 1:1.5!)" else ""
+                            } ?: "Set SL & Target for R:R"
+                            Text(
+                                text = rrLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = warnColor
+                            )
+                        }
+                        riskSummary.positionRiskPercent?.let { riskPct ->
+                            Text(
+                                text = String.format(java.util.Locale.US, "Risk: %.2f%% eq", riskPct),
+                                style = MonoPriceSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (riskSummary.isHighPositionRisk) tradingColors.bearish else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { onSelectSide(OrderSide.BUY) },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        width = if (draft.side == OrderSide.BUY) 1.5.dp else 1.dp,
+                        color = if (draft.side == OrderSide.BUY) tradingColors.bullish else tradingColors.border
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (draft.side == OrderSide.BUY) tradingColors.bullishContainer else Color.Transparent,
+                        contentColor = if (draft.side == OrderSide.BUY) tradingColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("footer_side_buy_button")
+                ) {
+                    Text("BUY", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { onSelectSide(OrderSide.SELL) },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        width = if (draft.side == OrderSide.SELL) 1.5.dp else 1.dp,
+                        color = if (draft.side == OrderSide.SELL) tradingColors.bearish else tradingColors.border
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (draft.side == OrderSide.SELL) tradingColors.bearishContainer else Color.Transparent,
+                        contentColor = if (draft.side == OrderSide.SELL) tradingColors.bearish else MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("footer_side_sell_button")
+                ) {
+                    Text("SELL", fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = onPlaceOrder,
+                    enabled = !isSubmitting,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (draft.side == OrderSide.BUY) tradingColors.bullish else tradingColors.bearish,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("place_paper_order_button")
+                ) {
+                    Text(
+                        text = if (isSubmitting) "EXECUTING..." else "${draft.side.name} • ${effectiveCtaType.label.uppercase()}$ctaProtectionTag",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrderConfirmationModal(
+    symbol: String,
+    currencySymbol: String,
+    draft: OrderTicketDraft,
+    riskSummary: OrderTicketRiskSummary,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tradingColors = LocalTradingColors.current
+    val isBuy = draft.side == OrderSide.BUY
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Confirm ${draft.side.name} • $symbol",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "${draft.orderType.label} • ${draft.productType.label} • Qty ${draft.quantityText.ifBlank { "1" }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                HorizontalDivider(color = tradingColors.border)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Planned Entry", style = MaterialTheme.typography.labelMedium)
+                    Text("$currencySymbol${riskSummary.plannedEntryPrice}", style = MonoPriceSmall, fontWeight = FontWeight.Bold)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Stop-Loss", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = riskSummary.stopLossPrice?.let { "$currencySymbol$it" } ?: "Not Set",
+                        style = MonoPriceSmall,
+                        color = if (riskSummary.stopLossPrice != null) tradingColors.bearish else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Target", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = riskSummary.targetPrice?.let { "$currencySymbol$it" } ?: "Not Set",
+                        style = MonoPriceSmall,
+                        color = if (riskSummary.targetPrice != null) tradingColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Planned Risk / Reward", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = riskSummary.plannedRiskReward?.let {
+                            String.format(java.util.Locale.US, "1 : %.2f", it)
+                        } ?: "—",
+                        style = MonoPriceSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (riskSummary.isBelowMinimumRr) tradingColors.amber else tradingColors.bullish
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("order_confirm_position_risk_row"),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Position Risk % of Equity", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = riskSummary.positionRiskPercent?.let { pct ->
+                            val amt = riskSummary.riskAmount?.let { " ($currencySymbol$it)" }.orEmpty()
+                            String.format(java.util.Locale.US, "%.2f%%%s", pct, amt)
+                        } ?: "No SL set",
+                        style = MonoPriceSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (riskSummary.isHighPositionRisk) tradingColors.bearish else MaterialTheme.colorScheme.primary
+                    )
+                }
+                riskSummary.warningMessage?.let { warn ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = tradingColors.amberContainer,
+                        border = BorderStroke(1.dp, tradingColors.amber.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("order_confirm_rr_warning_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = tradingColors.amber,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = warn,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isBuy) tradingColors.bullish else tradingColors.bearish,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier.testTag("confirm_paper_order_modal_button")
+            ) {
+                Text("Confirm ${draft.side.name}")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_paper_order_modal_button")
+            ) {
+                Text("Review Ticket")
+            }
+        }
+    )
+}
+
+

@@ -296,7 +296,7 @@ fun PriceChartCanvas(
         }
 
         // Translucent TradingView bottom volume bars (bottom 16% of plot area)
-        if (maxVol > 0.0) {
+        if (overlays.volume && maxVol > 0.0) {
             val volAreaH = plotH * 0.16f
             val volBarW = (barW * 0.68f).coerceAtLeast(1f)
             for (i in window.start until window.end) {
@@ -427,13 +427,33 @@ fun PriceChartCanvas(
             drawRect(col, Offset(cx - bodyW / 2f, top), Size(bodyW, (bottom - top).coerceAtLeast(1f)))
         }
 
-        // EMAs
-        if (overlays.ema921) {
+        // 20-period SMA (enabled in default chart preset)
+        if (overlays.sma20 && analysis.sma20.isNotEmpty()) {
+            drawPath(seriesPath(analysis.sma20, window, xOf, yOf), Color(0xFFFACC15), style = Stroke(1.8f))
+        }
+
+        // Bollinger Bands (20, 2σ)
+        if (overlays.bollinger && analysis.bollingerBands.isNotEmpty()) {
+            val bbDash = Stroke(1.1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f)))
+            drawPath(seriesPath(analysis.bollingerBands.map { it?.upper }, window, xOf, yOf), palette.cyan.copy(alpha = 0.7f), style = bbDash)
+            drawPath(seriesPath(analysis.bollingerBands.map { it?.middle }, window, xOf, yOf), palette.cyan.copy(alpha = 0.45f), style = Stroke(1f))
+            drawPath(seriesPath(analysis.bollingerBands.map { it?.lower }, window, xOf, yOf), palette.cyan.copy(alpha = 0.7f), style = bbDash)
+        }
+
+        // EMAs (support both individual toggles from indicator settings and combined shortcuts)
+        if (overlays.ema9 || overlays.ema921) {
             drawPath(seriesPath(analysis.ema9, window, xOf, yOf), palette.cyan, style = Stroke(1.6f))
-            drawPath(seriesPath(analysis.ema21, window, xOf, yOf), palette.amber, style = Stroke(1.6f))
+        }
+        if (overlays.ema20 && analysis.ema20.isNotEmpty()) {
+            drawPath(seriesPath(analysis.ema20, window, xOf, yOf), palette.amber, style = Stroke(1.8f))
+        }
+        if (overlays.ema21 || overlays.ema921) {
+            drawPath(seriesPath(analysis.ema21, window, xOf, yOf), palette.amber.copy(alpha = if (overlays.ema20) 0.65f else 1f), style = Stroke(1.6f))
+        }
+        if (overlays.ema50 || overlays.ema50200) {
+            drawPath(seriesPath(analysis.ema50, window, xOf, yOf), palette.violet, style = Stroke(1.8f))
         }
         if (overlays.ema50200) {
-            drawPath(seriesPath(analysis.ema50, window, xOf, yOf), palette.violet, style = Stroke(1.8f))
             drawPath(seriesPath(analysis.ema200, window, xOf, yOf), palette.text.copy(alpha = 0.8f), style = Stroke(2f))
         }
 
@@ -1043,6 +1063,43 @@ fun LowerPaneCanvas(
                 safeText(
                     tm,
                     if (analysis.orderFlow.usesTrueDelta) "Delta (aggressor) • CVD" else "Delta (estimated from bar) • CVD",
+                    4f, 2f, palette.muted
+                )
+            }
+            LowerPane.MACD -> {
+                val macdVals = analysis.macd.map { it?.macd }
+                val sigVals = analysis.macd.map { it?.signal }
+                val histVals = analysis.macd.map { it?.histogram }
+                val combined = analysis.macd.map { pt ->
+                    pt?.let { max(abs(it.macd), max(abs(it.signal), abs(it.histogram))) }
+                }
+                val range = scaleOf(combined, symmetric = true) ?: return@Canvas
+                val y = yFor(range)
+                val zero = y(0.0)
+                hLine(zero, 0f, chartW, palette.grid, 0.9f)
+                val bodyW = (barW * 0.65f).coerceAtLeast(1f)
+                for (i in window.start until window.end) {
+                    val h = histVals.getOrNull(i) ?: continue
+                    val yy = y(h)
+                    val col = if (h >= 0.0) palette.bull else palette.bear
+                    drawRect(col.copy(alpha = 0.65f), Offset(xOf(i) - bodyW / 2f, min(yy, zero)), Size(bodyW, abs(zero - yy).coerceAtLeast(1f)))
+                }
+                drawPath(seriesPath(macdVals, window, xOf, y), palette.cyan, style = Stroke(1.5f))
+                drawPath(seriesPath(sigVals, window, xOf, y), palette.amber, style = Stroke(1.4f))
+                val last = analysis.macd.getOrNull(window.end - 1)
+                safeText(tm, "MACD ${last?.let { String.format(Locale.US, "%.2f", it.macd) } ?: "--"}", 4f, 2f, palette.muted)
+            }
+            LowerPane.STOCHASTIC -> {
+                val range = 0.0 to 100.0
+                val y = yFor(range)
+                hLine(y(80.0), 0f, chartW, palette.bear.copy(alpha = 0.6f), 1f, dashed = true)
+                hLine(y(20.0), 0f, chartW, palette.bull.copy(alpha = 0.6f), 1f, dashed = true)
+                drawPath(seriesPath(analysis.stochastic.map { it?.k }, window, xOf, y), palette.cyan, style = Stroke(1.5f))
+                drawPath(seriesPath(analysis.stochastic.map { it?.d }, window, xOf, y), palette.amber, style = Stroke(1.4f))
+                val last = analysis.stochastic.getOrNull(window.end - 1)
+                safeText(
+                    tm,
+                    "Stoch %K ${last?.let { String.format(Locale.US, "%.1f", it.k) } ?: "--"} • %D ${last?.let { String.format(Locale.US, "%.1f", it.d) } ?: "--"}",
                     4f, 2f, palette.muted
                 )
             }

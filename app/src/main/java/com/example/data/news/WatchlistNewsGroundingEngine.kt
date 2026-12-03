@@ -391,6 +391,7 @@ class WatchlistNewsGroundingEngine @Inject constructor(
                 MarketSegment.CRYPTO -> MarketNewsCategory.CRYPTO
                 MarketSegment.MCX -> MarketNewsCategory.COMMODITIES
                 MarketSegment.NSE, MarketSegment.BSE -> MarketNewsCategory.INDIA_MARKETS
+                MarketSegment.US_STOCK, MarketSegment.FOREX -> MarketNewsCategory.ALL
                 null -> when {
                     root.endsWith("USDT") -> MarketNewsCategory.CRYPTO
                     root in setOf("GOLD", "SILVER", "CRUDEOIL", "NATURALGAS", "COPPER") -> MarketNewsCategory.COMMODITIES

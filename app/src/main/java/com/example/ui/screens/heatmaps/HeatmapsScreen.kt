@@ -26,17 +26,23 @@ import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -53,8 +59,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.market.HeatmapAssetNode
@@ -482,9 +486,9 @@ fun HeatmapsScreen(
         Spacer(Modifier.height(8.dp))
     }
 
-    // Tapped Treemap Tile Detail Dialog
+    // Tapped Treemap Tile Detail ModalBottomSheet with sticky action footer
     state.selectedNode?.let { node ->
-        HeatmapNodeDetailDialog(
+        HeatmapNodeDetailSheet(
             node = node,
             onOpenFundamentals = if (!node.isCrypto) {
                 { viewModel.openFundamentals(node.symbol) }
@@ -567,175 +571,242 @@ private fun ExtremeMoverTile(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HeatmapNodeDetailDialog(
+fun HeatmapNodeDetailSheet(
     node: HeatmapAssetNode,
     onOpenFundamentals: (() -> Unit)?,
     onOpenChart: () -> Unit,
     onTradeNow: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.testTag("heatmap_node_sheet_${node.symbol}")
+    ) {
+        HeatmapNodeDetailSheetContent(
+            node = node,
+            onOpenFundamentals = onOpenFundamentals,
+            onOpenChart = onOpenChart,
+            onTradeNow = onTradeNow,
+            onDismiss = onDismiss,
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.70f)
+        )
+    }
+}
+
+@Composable
+fun HeatmapNodeDetailSheetContent(
+    node: HeatmapAssetNode,
+    onOpenFundamentals: (() -> Unit)?,
+    onOpenChart: () -> Unit,
+    onTradeNow: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val tradingColors = LocalTradingColors.current
     val isUp = node.changePercent >= 0.0
     val chgColor = if (isUp) tradingColors.bullish else tradingColors.bearish
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
+    Scaffold(
+        modifier = modifier.testTag("heatmap_node_dialog_${node.symbol}"),
+        containerColor = MaterialTheme.colorScheme.surface,
+        bottomBar = {
+            HeatmapActionFooter(
+                symbolLabel = node.displaySymbol,
+                chartTestTag = "heatmap_open_chart_${node.symbol}",
+                tradeTestTag = "heatmap_trade_now_${node.symbol}",
+                onOpenChart = onOpenChart,
+                onTradeNow = onTradeNow
+            )
+        }
+    ) { innerPadding ->
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .testTag("heatmap_node_dialog_${node.symbol}"),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, tradingColors.border)
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .testTag("heatmap_sheet_scroll_body")
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = node.displaySymbol,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (node.isCrypto) tradingColors.violetContainer else MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Text(
-                                text = node.displaySymbol,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
+                                text = if (node.isCrypto) "CRYPTO" else "NSE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (node.isCrypto) tradingColors.violet else MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (node.isCrypto) tradingColors.violetContainer else MaterialTheme.colorScheme.primaryContainer
-                            ) {
-                                Text(
-                                    text = if (node.isCrypto) "CRYPTO" else "NSE",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (node.isCrypto) tradingColors.violet else MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh
-                            ) {
-                                Text(
-                                    text = node.groupLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
                         }
-                        Text(
-                            text = node.name,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                text = node.groupLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("close_heatmap_node_dialog")
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close Details")
-                    }
+                    Text(
+                        text = node.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_heatmap_node_dialog")
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close Details")
+                }
+            }
 
-                // Price + Change Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            // Price + Change Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = node.priceFormatted,
+                    style = MonoPriceMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isUp) tradingColors.bullishContainer else tradingColors.bearishContainer
                 ) {
                     Text(
-                        text = node.priceFormatted,
+                        text = String.format(Locale.US, "%+.2f%%", node.changePercent),
                         style = MonoPriceMedium,
-                        fontWeight = FontWeight.Bold
+                        color = chgColor,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isUp) tradingColors.bullishContainer else tradingColors.bearishContainer
-                    ) {
-                        Text(
-                            text = String.format(Locale.US, "%+.2f%%", node.changePercent),
-                            style = MonoPriceMedium,
-                            color = chgColor,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
                 }
+            }
 
-                // Market Cap & Volume Metrics
+            // Market Cap & Volume Metrics
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NodeStatChip("Market Cap", node.marketCapLabel, Modifier.weight(1f))
+                NodeStatChip("24h / Day Vol", node.volumeLabel, Modifier.weight(1f))
+            }
+
+            // Technical Snapshot (for NSE stocks)
+            if (node.rsi14 != null && node.maSignal != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    NodeStatChip("Market Cap", node.marketCapLabel, Modifier.weight(1f))
-                    NodeStatChip("24h / Day Vol", node.volumeLabel, Modifier.weight(1f))
+                    NodeStatChip("RSI (14)", String.format(Locale.US, "%.1f", node.rsi14), Modifier.weight(1f))
+                    NodeStatChip("MA Signal", node.maSignal.shortLabel, Modifier.weight(1f))
                 }
+            }
 
-                // Technical Snapshot (for NSE stocks)
-                if (node.rsi14 != null && node.maSignal != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        NodeStatChip("RSI (14)", String.format(Locale.US, "%.1f", node.rsi14), Modifier.weight(1f))
-                        NodeStatChip("MA Signal", node.maSignal.shortLabel, Modifier.weight(1f))
-                    }
-                }
-
+            if (onOpenFundamentals != null) {
                 HorizontalDivider(color = tradingColors.border)
-
-                if (onOpenFundamentals != null) {
-                    OutlinedButton(
-                        onClick = onOpenFundamentals,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("heatmap_open_fundamentals_${node.symbol}"),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Rounded.Insights, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Fundamental Scorecard & Ratios")
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                OutlinedButton(
+                    onClick = onOpenFundamentals,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("heatmap_open_fundamentals_${node.symbol}"),
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = onOpenChart,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("heatmap_open_chart_${node.symbol}"),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Rounded.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Chart")
-                    }
-                    Button(
-                        onClick = onTradeNow,
-                        modifier = Modifier
-                            .weight(1.2f)
-                            .testTag("heatmap_trade_now_${node.symbol}"),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Trade ${node.displaySymbol}", fontWeight = FontWeight.Bold)
-                    }
+                    Icon(Icons.Rounded.Insights, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Fundamental Scorecard & Ratios")
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+fun HeatmapActionFooter(
+    symbolLabel: String,
+    chartTestTag: String,
+    tradeTestTag: String,
+    onOpenChart: () -> Unit,
+    onTradeNow: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tradingColors = LocalTradingColors.current
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("heatmap_action_footer"),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp
+    ) {
+        Column(modifier = Modifier.navigationBarsPadding()) {
+            HorizontalDivider(color = tradingColors.border)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onOpenChart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag(chartTestTag),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open Chart", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Button(
+                    onClick = onTradeNow,
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .heightIn(min = 48.dp)
+                        .testTag(tradeTestTag),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = "Trade $symbolLabel",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

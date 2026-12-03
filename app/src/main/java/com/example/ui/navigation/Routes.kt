@@ -40,12 +40,28 @@ data object FeedSettingsRoute
 @Serializable
 data class ChartRoute(
     val symbol: String,
-    val timeframe: String? = null
+    val timeframe: String? = null,
+    val analyticalMode: Boolean = false,
+    val showOptionChainModal: Boolean = false
+)
+
+/** Synthetic spread or ratio candlestick chart (e.g. RELIANCE / NIFTY) powered by Lightweight Charts. */
+@Serializable
+data class SpreadChartRoute(
+    val symbolA: String = "RELIANCE",
+    val symbolB: String = "NIFTY"
+)
+
+/** Phase 6.3 Multi-Chart layout (up to 4 concurrent Lightweight Charts WebView cells, configurable). */
+@Serializable
+data class MultiChartRoute(
+    val workspaceId: String? = null
 )
 
 @Serializable
 data class OptionChainRoute(
-    val initialUnderlying: String = "NIFTY"
+    val initialUnderlying: String = "NIFTY",
+    val initialTab: Int = 0
 )
 
 @Serializable
@@ -62,3 +78,29 @@ data object StrategyCoachesRoute
 /** Setup scanner, outcome simulator, tax lots, rebalancer and screener. */
 @Serializable
 data object StrategyWorkbenchRoute
+
+/** Lipi-style scripting studio, 32+ indicators, Indicator-on-Indicator composer, and chart drawing tools. */
+@Serializable
+data class LipiScriptRoute(
+    val symbol: String = "RELIANCE"
+)
+
+/** Dedicated GoCharting Open-Source Charting Library screen (coexists alongside Lightweight Charts). */
+@Serializable
+data class GoChartingRoute(
+    val symbol: String = "RELIANCE"
+)
+
+/** Dedicated Global Market instrument analytical view + interactive chart. */
+@Serializable
+data class GlobalInstrumentDetailRoute(
+    val symbol: String
+)
+
+/** Quant & Growthvista Desk: Growthvista SOP, 3-Continuation 1:2, Option Ratio Spreads & Margin, Pair Z-Score. */
+@Serializable
+data class QuantDeskRoute(
+    val initialTab: Int = 0,
+    val symbol: String = "RELIANCE"
+)
+

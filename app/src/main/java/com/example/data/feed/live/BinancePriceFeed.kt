@@ -1,6 +1,7 @@
 package com.example.data.feed.live
 
 import com.example.data.feed.PriceFeed
+import com.example.domain.depth.DepthCapability
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.FeedConnectionState
 import com.example.domain.model.FeedSourceType
@@ -54,6 +55,12 @@ class BinancePriceFeed @Inject constructor(
 
     private val _statusDetail = MutableStateFlow("Disconnected")
     val statusDetail: StateFlow<String> = _statusDetail.asStateFlow()
+
+    /**
+     * Crypto depth is delivered concurrently via [com.example.data.depth.BinanceDepthStreamClient]
+     * (`@depth20@100ms`), giving Crypto genuine Level 2 market depth.
+     */
+    override val depthCapability: DepthCapability = DepthCapability.L2
 
     private val universe = ConcurrentHashMap<String, Instrument>()
     private val endpointCursor = AtomicInteger(0)

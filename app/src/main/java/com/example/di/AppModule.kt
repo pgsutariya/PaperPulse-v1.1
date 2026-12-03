@@ -64,9 +64,11 @@ object AppModule {
             .addMigrations(
                 PaperPulseDatabase.MIGRATION_3_4,
                 PaperPulseDatabase.MIGRATION_4_5,
-                PaperPulseDatabase.MIGRATION_5_6
+                PaperPulseDatabase.MIGRATION_5_6,
+                PaperPulseDatabase.MIGRATION_6_7,
+                PaperPulseDatabase.MIGRATION_7_8,
+                PaperPulseDatabase.MIGRATION_8_9
             )
-            .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
     }
 
@@ -82,6 +84,18 @@ object AppModule {
     @Provides fun provideSavedSignalDao(db: PaperPulseDatabase): com.example.data.local.SavedSignalDao = db.savedSignalDao()
     @Provides fun provideSignalRecordDao(db: PaperPulseDatabase): com.example.data.local.SignalRecordDao = db.signalRecordDao()
     @Provides fun providePriceAlertDao(db: PaperPulseDatabase): com.example.data.local.PriceAlertDao = db.priceAlertDao()
+    @Provides fun providePatternZoneDao(db: PaperPulseDatabase): com.example.data.local.PatternZoneDao = db.patternZoneDao()
+    @Provides fun providePatternSignalDao(db: PaperPulseDatabase): com.example.data.local.PatternSignalDao = db.patternSignalDao()
+    @Provides fun provideAlertRuleDao(db: PaperPulseDatabase): com.example.data.local.AlertRuleDao = db.alertRuleDao()
+    @Provides fun provideAlertEventDao(db: PaperPulseDatabase): com.example.data.local.AlertEventDao = db.alertEventDao()
+    @Provides fun provideWatchlistDao(db: PaperPulseDatabase): com.example.data.local.WatchlistDao = db.watchlistDao()
+    @Provides fun provideWorkspaceDao(db: PaperPulseDatabase): com.example.data.local.WorkspaceDao = db.workspaceDao()
+
+    @Provides
+    @Singleton
+    fun providePatternSignalStore(
+        roomStore: com.example.data.pattern.RoomPatternSignalStore
+    ): com.example.domain.pattern.PatternSignalStore = roomStore
 }
 
 @Module
@@ -110,4 +124,28 @@ abstract class RepositoryBindingModule {
     abstract fun bindAiMarketRepository(
         impl: com.example.data.ai.FirebaseAiMarketRepository
     ): com.example.data.ai.AiMarketRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindMarketDepthRepository(
+        impl: com.example.data.depth.MarketDepthRepositoryImpl
+    ): com.example.domain.depth.MarketDepthRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindOrderflowTapeRepository(
+        impl: com.example.data.orderflow.OrderflowTapeRepositoryImpl
+    ): com.example.domain.orderflow.OrderflowTapeRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindAlertRepository(
+        impl: com.example.data.alerts.RoomAlertRepository
+    ): com.example.domain.alerts.AlertRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindAlertWebhookDispatcher(
+        impl: com.example.data.alerts.OkHttpAlertWebhookDispatcher
+    ): com.example.domain.alerts.AlertWebhookDispatcher
 }

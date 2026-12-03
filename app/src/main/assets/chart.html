@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>PaperPulse Lightweight Chart</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0B0E11;
+      color: #D1D4DC;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-user-select: none;
+      user-select: none;
+      touch-action: none;
+    }
+    #chart-root {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0B0E11;
+    }
+    #chart-container {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    /* Synced non-interactive overlay canvas solely for pattern/order-block zone boxes.
+       pointer-events: none guarantees zero gesture interception. */
+    #zone-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 5;
+    }
+    /* Interactive tap + vertical-drag hit target aligned dynamically to the right-axis
+       last-price label rendered inside Lightweight Charts' own canvas. */
+    #last-price-hit {
+      position: absolute;
+      right: 0;
+      top: 0;
+      width: 72px;
+      height: 28px;
+      background: transparent;
+      cursor: pointer;
+      z-index: 20;
+      touch-action: none;
+      display: none;
+    }
+  </style>
+  <!-- Load bundled TradingView Lightweight Charts (Apache-2.0) via relative URL first. -->
+  <script src="lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+  <div id="chart-root">
+    <div id="chart-container"></div>
+    <canvas id="zone-canvas"></canvas>
+    <div id="last-price-hit" aria-label="Last price label"></div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const bridge = window.PaperPulseBridge || null;
+      const rootEl = document.getElementById("chart-root");
+      const containerEl = document.getElementById("chart-container");
+      const zoneCanvas = document.getElementById("zone-canvas");
+      const zoneCtx = zoneCanvas.getContext("2d");
+      const lastPriceHitEl = document.getElementById("last-price-hit");
+
+      let chart = null;
+      let candleSeries = null;
+      let volumeSeries = null;
+      let sma20Series = null;
+      let renkoBullSeries = null;
+      let renkoBearSeries = null;
+
+      let candleList = [];
+      let candleByTime = new Map();
+      let lastCandle = null;
+
+      const priceLinesById = new Map();
+      const zoneBoxesById = new Map();
+      const pendingCalls = [];
+
+      // Right price scale vertical drag rescaling state.
+      // Implementation note: Lightweight Charts supports dynamically adjusting price-axis
+      // scaleMargins via chart.priceScale('right').applyOptions({ autoScale: false, scaleMargins }).
+      // Dragging #last-price-hit up/down adjusts top/bottom margins (compressing or expanding the
+      // visible price range smoothly) and forwards raw dy to PaperPulseBridge.onLastPriceLabelDragged(dy).
+      let currentScaleTop = 0.08;
+      let currentScaleBottom = 0.24;
+
+      function safeBridge(method, ...args) {
+        try {
+          if (bridge && typeof bridge[method] === "function") {
+            bridge[method](...args);
+          }
+        } catch (_) {
+          // Ignore JS bridge errors in standalone browser previews
+        }
+      }
+
+      function parseJsonArg(arg, fallback) {
+        if (arg == null) return fallback;
+        if (typeof arg !== "string") return arg;
+        try {
+          return JSON.parse(arg);
+        } catch (_) {
+          return fallback;
+        }
+      }
+
+      function createSeries(kind, options) {
+        const LWC = window.LightweightCharts;
+        if (!chart || !LWC) return null;
+        // Support both Lightweight Charts v5 (addSeries(SeriesType, opts)) and v4 (addXxxSeries(opts))
+        if (typeof chart.addSeries === "function") {
+          if (kind === "candlestick" && LWC.CandlestickSeries) {
+            return chart.addSeries(LWC.CandlestickSeries, options);
+          }
+          if (kind === "histogram" && LWC.HistogramSeries) {
+            return chart.addSeries(LWC.HistogramSeries, options);
+          }
+          if (kind === "line" && LWC.LineSeries) {
+            return chart.addSeries(LWC.LineSeries, options);
+          }
+        }
+        if (kind === "candlestick" && typeof chart.addCandlestickSeries === "function") {
+          return chart.addCandlestickSeries(options);
+        }
+        if (kind === "histogram" && typeof chart.addHistogramSeries === "function") {
+          return chart.addHistogramSeries(options);
+        }
+        if (kind === "line" && typeof chart.addLineSeries === "function") {
+          return chart.addLineSeries(options);
+        }
+        return null;
+      }
+
+      function updateLastPriceHitPosition() {
+        if (!candleSeries || !lastCandle || !Number.isFinite(lastCandle.close)) {
+          lastPriceHitEl.style.display = "none";
+          return;
+        }
+        try {
+          const coord = candleSeries.priceToCoordinate(lastCandle.close);
+          if (coord == null || !Number.isFinite(coord)) {
+            lastPriceHitEl.style.display = "none";
+            return;
+          }
+          const h = containerEl.clientHeight || 360;
+          const hitHeight = 28;
+          const clampedTop = Math.max(0, Math.min(h - hitHeight, coord - hitHeight / 2));
+          lastPriceHitEl.style.top = clampedTop.toFixed(1) + "px";
+          lastPriceHitEl.style.height = hitHeight + "px";
+          lastPriceHitEl.style.display = "block";
+        } catch (_) {
+          lastPriceHitEl.style.display = "none";
+        }
+      }
+
+      function resizeZoneCanvas() {
+        const dpr = window.devicePixelRatio || 1;
+        const w = Math.max(1, containerEl.clientWidth);
+        const h = Math.max(1, containerEl.clientHeight);
+        if (zoneCanvas.width !== Math.round(w * dpr) || zoneCanvas.height !== Math.round(h * dpr)) {
+          zoneCanvas.width = Math.round(w * dpr);
+          zoneCanvas.height = Math.round(h * dpr);
+        }
+        zoneCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      function drawZoneBoxes() {
+        if (!zoneCtx || !chart || !candleSeries) return;
+        resizeZoneCanvas();
+        const w = containerEl.clientWidth || 1;
+        const h = containerEl.clientHeight || 1;
+        zoneCtx.clearRect(0, 0, w, h);
+        if (zoneBoxesById.size === 0) return;
+
+        const rightAxisWidth = 68;
+        const plotW = Math.max(1, w - rightAxisWidth);
+        const timeScale = chart.timeScale();
+
+        zoneBoxesById.forEach((box) => {
+          const yHigh = candleSeries.priceToCoordinate(box.high);
+          const yLow = candleSeries.priceToCoordinate(box.low);
+          if (yHigh == null || yLow == null || !Number.isFinite(yHigh) || !Number.isFinite(yLow)) {
+            return;
+          }
+          let x1 = timeScale.timeToCoordinate(box.startTime);
+          let x2 = box.endTime != null ? timeScale.timeToCoordinate(box.endTime) : plotW;
+          if (x1 == null) x1 = 0;
+          if (x2 == null) x2 = plotW;
+
+          const left = Math.max(0, Math.min(x1, x2));
+          const right = Math.min(plotW, Math.max(x1, x2));
+          if (right <= left + 1) return;
+
+          const top = Math.min(yHigh, yLow);
+          const height = Math.max(2, Math.abs(yLow - yHigh));
+
+          zoneCtx.save();
+          zoneCtx.beginPath();
+          zoneCtx.rect(0, 0, plotW, h);
+          zoneCtx.clip();
+
+          zoneCtx.fillStyle = box.fillColor;
+          zoneCtx.fillRect(left, top, right - left, height);
+
+          zoneCtx.strokeStyle = box.borderColor;
+          zoneCtx.lineWidth = 1.25;
+          zoneCtx.strokeRect(left + 0.5, top + 0.5, Math.max(1, right - left - 1), Math.max(1, height - 1));
+
+          if (box.label) {
+            zoneCtx.font = "600 10px -apple-system, BlinkMacSystemFont, sans-serif";
+            zoneCtx.fillStyle = box.borderColor;
+            zoneCtx.fillText(box.label, left + 5, Math.max(12, top + 12));
+          }
+          zoneCtx.restore();
+        });
+      }
+
+      function hexToRgba(colour, alpha) {
+        if (!colour || typeof colour !== "string") return "rgba(41, 98, 255, " + alpha + ")";
+        if (colour.startsWith("rgba(") || colour.startsWith("rgb(")) return colour;
+        let hex = colour.replace("#", "").trim();
+        if (hex.length === 3) {
+          hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+        }
+        if (hex.length !== 6) return "rgba(41, 98, 255, " + alpha + ")";
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        return "rgba(" + r + "," + g + "," + b + "," + alpha + ")";
+      }
+
+      function bindLastPriceHitGestures() {
+        let pointerActive = false;
+        let startY = 0;
+        let lastY = 0;
+        let dragged = false;
+        let lastTapMs = 0;
+
+        lastPriceHitEl.addEventListener("pointerdown", function (e) {
+          pointerActive = true;
+          startY = e.clientY;
+          lastY = e.clientY;
+          dragged = false;
+          try {
+            lastPriceHitEl.setPointerCapture(e.pointerId);
+          } catch (_) {}
+          e.stopPropagation();
+          e.preventDefault();
+        });
+
+        lastPriceHitEl.addEventListener("pointermove", function (e) {
+          if (!pointerActive) return;
+          const totalDy = e.clientY - startY;
+          const stepDy = e.clientY - lastY;
+          lastY = e.clientY;
+
+          if (!dragged && Math.abs(totalDy) >= 6) {
+            dragged = true;
+          }
+          if (dragged && chart) {
+            // Rescale right price axis margins smoothly with drag delta
+            const h = Math.max(120, containerEl.clientHeight || 360);
+            const deltaMargin = (stepDy / h) * 0.45;
+            currentScaleTop = Math.max(0.02, Math.min(0.42, currentScaleTop + deltaMargin));
+            currentScaleBottom = Math.max(0.14, Math.min(0.48, currentScaleBottom + deltaMargin));
+            try {
+              chart.priceScale("right").applyOptions({
+                autoScale: false,
+                scaleMargins: {
+                  top: currentScaleTop,
+                  bottom: currentScaleBottom
+                }
+              });
+            } catch (_) {}
+            safeBridge("onLastPriceLabelDragged", stepDy);
+            updateLastPriceHitPosition();
+            drawZoneBoxes();
+          }
+          e.stopPropagation();
+          e.preventDefault();
+        });
+
+        function finishPointer(e) {
+          if (!pointerActive) return;
+          pointerActive = false;
+          try {
+            lastPriceHitEl.releasePointerCapture(e.pointerId);
+          } catch (_) {}
+
+          if (!dragged && lastCandle && Number.isFinite(lastCandle.close)) {
+            const now = Date.now();
+            if (now - lastTapMs < 320 && chart) {
+              // Double-tap resets autoScale on the right price axis
+              currentScaleTop = 0.08;
+              currentScaleBottom = 0.24;
+              try {
+                chart.priceScale("right").applyOptions({
+                  autoScale: true,
+                  scaleMargins: { top: currentScaleTop, bottom: currentScaleBottom }
+                });
+              } catch (_) {}
+            }
+            lastTapMs = now;
+            safeBridge("onLastPriceLabelTapped", lastCandle.close);
+          }
+          e.stopPropagation();
+          e.preventDefault();
+        }
+
+        lastPriceHitEl.addEventListener("pointerup", finishPointer);
+        lastPriceHitEl.addEventListener("pointercancel", finishPointer);
+      }
+
+      function initChart() {
+        const LWC = window.LightweightCharts;
+        if (!LWC || typeof LWC.createChart !== "function") return false;
+        if (chart) return true;
+
+        chart = LWC.createChart(containerEl, {
+          width: containerEl.clientWidth || window.innerWidth || 360,
+          height: containerEl.clientHeight || window.innerHeight || 360
+        });
+
+        chart.applyOptions({
+          layout: {
+            background: { color: "#0B0E11" },
+            textColor: "#D1D4DC"
+          },
+          crosshair: { mode: 0 },
+          grid: {
+            vertLines: { visible: false },
+            horzLines: { visible: false }
+          },
+          rightPriceScale: {
+            borderColor: "#2A2E39",
+            scaleMargins: { top: currentScaleTop, bottom: currentScaleBottom }
+          },
+          timeScale: {
+            borderColor: "#2A2E39",
+            timeVisible: true,
+            secondsVisible: false,
+            rightOffset: 6
+          },
+          handleScale: {
+            axisPressedMouseMove: { time: true, price: true },
+            mouseWheel: true,
+            pinch: true
+          },
+          handleScroll: {
+            mouseWheel: true,
+            pressedMouseMove: true,
+            horzTouchDrag: true,
+            vertTouchDrag: true
+          }
+        });
+
+        candleSeries = createSeries("candlestick", {
+          upColor: "#26A69A",
+          downColor: "#EF5350",
+          borderUpColor: "#26A69A",
+          borderDownColor: "#EF5350",
+          wickUpColor: "#26A69A",
+          wickDownColor: "#EF5350",
+          lastValueVisible: true,
+          priceLineVisible: true
+        });
+
+        volumeSeries = createSeries("histogram", {
+          priceFormat: { type: "volume" },
+          priceScaleId: "volume",
+          lastValueVisible: false,
+          priceLineVisible: false
+        });
+        try {
+          chart.priceScale("volume").applyOptions({
+            scaleMargins: { top: 0.78, bottom: 0.0 },
+            visible: false
+          });
+        } catch (_) {}
+
+        sma20Series = createSeries("line", {
+          color: "#FACC15",
+          lineWidth: 2,
+          lastValueVisible: false,
+          priceLineVisible: false,
+          crosshairMarkerVisible: false
+        });
+
+        renkoBullSeries = createSeries("line", {
+          color: "#00E676",
+          lineWidth: 2,
+          lastValueVisible: false,
+          priceLineVisible: false,
+          crosshairMarkerVisible: false
+        });
+
+        renkoBearSeries = createSeries("line", {
+          color: "#FF5252",
+          lineWidth: 2,
+          lastValueVisible: false,
+          priceLineVisible: false,
+          crosshairMarkerVisible: false
+        });
+
+        chart.subscribeCrosshairMove(function (param) {
+          updateLastPriceHitPosition();
+          drawZoneBoxes();
+          if (!param || !param.time || !param.point) {
+            if (lastCandle) {
+              safeBridge(
+                "onCrosshairMove",
+                lastCandle.time,
+                lastCandle.open,
+                lastCandle.high,
+                lastCandle.low,
+                lastCandle.close,
+                lastCandle.volume || 0,
+                false
+              );
+            }
+            return;
+          }
+          const t = typeof param.time === "number" ? param.time : Number(param.time);
+          const bar = candleByTime.get(t);
+          if (bar) {
+            safeBridge(
+              "onCrosshairMove",
+              bar.time,
+              bar.open,
+              bar.high,
+              bar.low,
+              bar.close,
+              bar.volume || 0,
+              true
+            );
+          }
+        });
+
+        chart.subscribeClick(function (param) {
+          if (!param || !param.point) return;
+          const x = param.point.x || 0;
+          const y = param.point.y || 0;
+          let price = 0;
+          try {
+            const p = candleSeries.coordinateToPrice(y);
+            if (p != null && Number.isFinite(p)) price = p;
+          } catch (_) {}
+          const t = typeof param.time === "number" ? param.time : (lastCandle ? lastCandle.time : 0);
+          safeBridge("onChartClick", x, y, price, t);
+        });
+
+        chart.timeScale().subscribeVisibleLogicalRangeChange(function (logicalRange) {
+          if (logicalRange && Number.isFinite(logicalRange.from) && Number.isFinite(logicalRange.to)) {
+            safeBridge("onVisibleRangeChanged", logicalRange.from, logicalRange.to);
+          }
+          updateLastPriceHitPosition();
+          drawZoneBoxes();
+        });
+
+        const handleResize = function () {
+          if (!chart) return;
+          const w = containerEl.clientWidth || window.innerWidth || 360;
+          const h = containerEl.clientHeight || window.innerHeight || 360;
+          chart.applyOptions({ width: w, height: h });
+          updateLastPriceHitPosition();
+          drawZoneBoxes();
+        };
+
+        if (typeof ResizeObserver !== "undefined") {
+          new ResizeObserver(handleResize).observe(rootEl);
+        }
+        window.addEventListener("resize", handleResize);
+
+        bindLastPriceHitGestures();
+        flushPending();
+        safeBridge("onChartReady");
+        return true;
+      }
+
+      function enqueueOrRun(fn) {
+        if (chart) {
+          fn();
+        } else {
+          pendingCalls.push(fn);
+        }
+      }
+
+      function flushPending() {
+        while (pendingCalls.length > 0 && chart) {
+          const fn = pendingCalls.shift();
+          try { fn(); } catch (_) {}
+        }
+      }
+
+      // Public JS interface invoked from Android WebView.evaluateJavascript
+      window.PaperPulse = {
+        setCandles: function (candlesJSON) {
+          enqueueOrRun(function () {
+            const items = parseJsonArg(candlesJSON, []);
+            if (!Array.isArray(items) || !candleSeries) return;
+            candleList = items.filter((c) =>
+              c && Number.isFinite(c.time) && Number.isFinite(c.open) &&
+              Number.isFinite(c.high) && Number.isFinite(c.low) && Number.isFinite(c.close)
+            );
+            candleByTime.clear();
+            for (let i = 0; i < candleList.length; i++) {
+              candleByTime.set(candleList[i].time, candleList[i]);
+            }
+            lastCandle = candleList.length > 0 ? candleList[candleList.length - 1] : null;
+            candleSeries.setData(candleList);
+            if (lastCandle) {
+              safeBridge(
+                "onCrosshairMove",
+                lastCandle.time,
+                lastCandle.open,
+                lastCandle.high,
+                lastCandle.low,
+                lastCandle.close,
+                lastCandle.volume || 0,
+                false
+              );
+            }
+            requestAnimationFrame(function () {
+              updateLastPriceHitPosition();
+              drawZoneBoxes();
+            });
+          });
+        },
+
+        setSMA20: function (valuesJSON) {
+          enqueueOrRun(function () {
+            if (!sma20Series) return;
+            const pts = parseJsonArg(valuesJSON, []);
+            if (!Array.isArray(pts)) return;
+            sma20Series.setData(pts.filter((p) => p && Number.isFinite(p.time) && Number.isFinite(p.value)));
+          });
+        },
+
+        setVolume: function (valuesJSON) {
+          enqueueOrRun(function () {
+            if (!volumeSeries) return;
+            const pts = parseJsonArg(valuesJSON, []);
+            if (!Array.isArray(pts)) return;
+            volumeSeries.setData(pts.filter((p) => p && Number.isFinite(p.time) && Number.isFinite(p.value)));
+          });
+        },
+
+        setRenkoTrail: function (bullJSON, bearJSON) {
+          enqueueOrRun(function () {
+            const bull = parseJsonArg(bullJSON, []);
+            const bear = parseJsonArg(bearJSON, []);
+            if (renkoBullSeries && Array.isArray(bull)) {
+              renkoBullSeries.setData(bull.filter((p) => p && Number.isFinite(p.time) && Number.isFinite(p.value)));
+            }
+            if (renkoBearSeries && Array.isArray(bear)) {
+              renkoBearSeries.setData(bear.filter((p) => p && Number.isFinite(p.time) && Number.isFinite(p.value)));
+            }
+          });
+        },
+
+        setSeriesVisibility: function (optionsJSON) {
+          enqueueOrRun(function () {
+            const opts = parseJsonArg(optionsJSON, {});
+            if (sma20Series && typeof opts.sma20 === "boolean") {
+              sma20Series.applyOptions({ visible: opts.sma20 });
+            }
+            if (volumeSeries && typeof opts.volume === "boolean") {
+              volumeSeries.applyOptions({ visible: opts.volume });
+            }
+            if (typeof opts.renko === "boolean") {
+              if (renkoBullSeries) renkoBullSeries.applyOptions({ visible: opts.renko });
+              if (renkoBearSeries) renkoBearSeries.applyOptions({ visible: opts.renko });
+            }
+          });
+        },
+
+        addPriceLine: function (id, price, colour, title) {
+          enqueueOrRun(function () {
+            if (!candleSeries || !Number.isFinite(price)) return;
+            if (priceLinesById.has(id)) {
+              try { candleSeries.removePriceLine(priceLinesById.get(id)); } catch (_) {}
+              priceLinesById.delete(id);
+            }
+            const line = candleSeries.createPriceLine({
+              price: price,
+              color: colour || "#F59E0B",
+              lineWidth: 1,
+              lineStyle: 2,
+              axisLabelVisible: true,
+              title: title || String(id || "")
+            });
+            priceLinesById.set(id, line);
+          });
+        },
+
+        addZoneBox: function (id, high, low, startTime, endTime, colour, label) {
+          enqueueOrRun(function () {
+            if (!Number.isFinite(high) || !Number.isFinite(low) || !Number.isFinite(startTime)) return;
+            const baseColour = colour || "#2962FF";
+            zoneBoxesById.set(String(id), {
+              id: String(id),
+              high: high,
+              low: low,
+              startTime: startTime,
+              endTime: Number.isFinite(endTime) && endTime > 0 ? endTime : null,
+              borderColor: baseColour,
+              fillColor: hexToRgba(baseColour, 0.16),
+              label: label || ""
+            });
+            drawZoneBoxes();
+          });
+        },
+
+        clearOverlays: function () {
+          enqueueOrRun(function () {
+            if (candleSeries) {
+              priceLinesById.forEach((line) => {
+                try { candleSeries.removePriceLine(line); } catch (_) {}
+              });
+            }
+            priceLinesById.clear();
+            zoneBoxesById.clear();
+            drawZoneBoxes();
+          });
+        },
+
+        fitContent: function () {
+          enqueueOrRun(function () {
+            if (!chart) return;
+            chart.timeScale().fitContent();
+            requestAnimationFrame(function () {
+              updateLastPriceHitPosition();
+              drawZoneBoxes();
+            });
+          });
+        },
+
+        setVisibleRange: function (from, to) {
+          enqueueOrRun(function () {
+            if (!chart || !Number.isFinite(from) || !Number.isFinite(to) || to <= from) return;
+            try {
+              chart.timeScale().setVisibleRange({ from: from, to: to });
+            } catch (_) {
+              try {
+                chart.timeScale().setVisibleLogicalRange({ from: from, to: to });
+              } catch (__) {}
+            }
+            requestAnimationFrame(function () {
+              updateLastPriceHitPosition();
+              drawZoneBoxes();
+            });
+          });
+        }
+      };
+
+      // Boot: use locally bundled lightweight-charts.standalone.production.js first;
+      // fall back to official Apache-2.0 CDN bundles only if the local asset isn't present yet.
+      function loadFallbackCdn(urls, index) {
+        if (index >= urls.length) return;
+        const script = document.createElement("script");
+        script.src = urls[index];
+        script.async = true;
+        script.onload = function () {
+          if (!initChart()) {
+            loadFallbackCdn(urls, index + 1);
+          }
+        };
+        script.onerror = function () {
+          loadFallbackCdn(urls, index + 1);
+        };
+        document.head.appendChild(script);
+      }
+
+      if (!initChart()) {
+        loadFallbackCdn([
+          "https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js",
+          "https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"
+        ], 0);
+      }
+    })();
+  </script>
+</body>
+</html>

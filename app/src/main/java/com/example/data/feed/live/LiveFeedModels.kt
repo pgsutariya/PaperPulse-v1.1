@@ -1,36 +1,65 @@
 package com.example.data.feed.live
 
+import com.example.domain.depth.DepthCapability
 import com.example.domain.model.MarketSegment
 
 enum class FeedType(
     val label: String,
     val description: String,
-    val coveredSegments: Set<MarketSegment>
+    val coveredSegments: Set<MarketSegment>,
+    val defaultDepthCapability: DepthCapability = DepthCapability.NONE,
+    val isDelayedByDefault: Boolean = false
 ) {
     SIMULATED(
         label = "Simulated Feed",
         description = "Built-in 1s offline GBM simulator (Default)",
-        coveredSegments = setOf(MarketSegment.NSE, MarketSegment.BSE, MarketSegment.CRYPTO, MarketSegment.MCX)
+        coveredSegments = setOf(
+            MarketSegment.NSE,
+            MarketSegment.BSE,
+            MarketSegment.CRYPTO,
+            MarketSegment.MCX,
+            MarketSegment.US_STOCK,
+            MarketSegment.FOREX
+        ),
+        defaultDepthCapability = DepthCapability.NONE
     ),
     BINANCE_LIVE(
         label = "Binance Live",
-        description = "Public WebSocket trade stream (Crypto — no API key)",
-        coveredSegments = setOf(MarketSegment.CRYPTO)
+        description = "Public WebSocket trade + L2 depth20@100ms stream (Crypto — no API key)",
+        coveredSegments = setOf(MarketSegment.CRYPTO),
+        defaultDepthCapability = DepthCapability.L2
     ),
     ANGEL_ONE_LIVE(
         label = "Angel One SmartAPI",
-        description = "Authenticated SmartStream WS (NSE, BSE, MCX)",
-        coveredSegments = setOf(MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX)
+        description = "Authenticated SmartStream WS LTP mode (NSE, BSE, MCX — L1 only)",
+        coveredSegments = setOf(MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX),
+        defaultDepthCapability = DepthCapability.L1_ONLY
     ),
     UPSTOX_LIVE(
         label = "Upstox V3 Live",
-        description = "Authenticated Market Data Feed V3 (Protobuf)",
-        coveredSegments = setOf(MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX)
+        description = "Authenticated Market Data Feed V3 (Protobuf — L1 LTP)",
+        coveredSegments = setOf(MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX),
+        defaultDepthCapability = DepthCapability.L1_ONLY
     ),
     KITE_STUB(
         label = "Zerodha Kite (Stub)",
         description = "Optional KiteTicker WebSocket adapter stub",
-        coveredSegments = setOf(MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX)
+        coveredSegments = setOf(MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX),
+        defaultDepthCapability = DepthCapability.L1_ONLY
+    ),
+    US_STOCKS_LIVE(
+        label = "US Stocks (CBOE / Delayed Public)",
+        description = "CBOE WS when configured; otherwise honest delayed public US equity quotes",
+        coveredSegments = setOf(MarketSegment.US_STOCK),
+        defaultDepthCapability = DepthCapability.NONE,
+        isDelayedByDefault = true
+    ),
+    FOREX_LIVE(
+        label = "Forex (FX / Delayed Public)",
+        description = "FX WS when configured; otherwise honest delayed public FX quotes",
+        coveredSegments = setOf(MarketSegment.FOREX),
+        defaultDepthCapability = DepthCapability.NONE,
+        isDelayedByDefault = true
     );
 
     fun supportsSegment(segment: MarketSegment): Boolean = segment in coveredSegments
@@ -66,7 +95,8 @@ data class SegmentFeedStatus(
     val detail: String = "",
     val activeFeedType: FeedType = FeedType.SIMULATED,
     val connectionStatus: LiveConnectionStatus = LiveConnectionStatus.DISCONNECTED,
-    val isEnabled: Boolean = true
+    val isEnabled: Boolean = true,
+    val depthCapability: DepthCapability = DepthCapability.NONE
 )
 
 data class BrokerFeedSettings(
@@ -99,7 +129,9 @@ data class BrokerFeedSettings(
                 MarketSegment.NSE to SegmentFeedConfig(MarketSegment.NSE, indianFeed, true),
                 MarketSegment.BSE to SegmentFeedConfig(MarketSegment.BSE, indianFeed, true),
                 MarketSegment.MCX to SegmentFeedConfig(MarketSegment.MCX, indianFeed, true),
-                MarketSegment.CRYPTO to SegmentFeedConfig(MarketSegment.CRYPTO, FeedType.BINANCE_LIVE, true)
+                MarketSegment.CRYPTO to SegmentFeedConfig(MarketSegment.CRYPTO, FeedType.BINANCE_LIVE, true),
+                MarketSegment.US_STOCK to SegmentFeedConfig(MarketSegment.US_STOCK, FeedType.US_STOCKS_LIVE, true),
+                MarketSegment.FOREX to SegmentFeedConfig(MarketSegment.FOREX, FeedType.FOREX_LIVE, true)
             )
         }
     }

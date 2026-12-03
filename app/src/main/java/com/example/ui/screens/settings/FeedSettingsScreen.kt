@@ -89,7 +89,9 @@ import com.example.data.feed.live.FeedType
 import com.example.data.feed.live.LiveConnectionStatus
 import com.example.data.feed.live.SegmentBadgeMode
 import com.example.data.feed.live.SegmentFeedConfig
+import com.example.domain.depth.DepthCapability
 import com.example.domain.model.MarketSegment
+import com.example.ui.components.DepthCapabilityBadge
 import com.example.ui.components.FeedHealthBadge
 import com.example.ui.components.FeedLostWarningBanner
 import com.example.ui.components.SegmentBadge
@@ -676,7 +678,7 @@ fun FeedSettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("SEGMENT FEED MATRIX (CONCURRENT)", style = MaterialTheme.typography.labelLarge)
                             Text(
-                                text = "Each market runs its own WebSocket & fallback rules independently.",
+                                text = "Each market runs its own feed & fallback independently. Crypto streams live L2 depth (@depth20@100ms); NSE/BSE/MCX are L1 LTP until Angel One Full mode is enabled; US/FX mark DELAYED when using public quotes.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -726,6 +728,7 @@ fun FeedSettingsScreen(
                         val segStatus = state.segmentStatuses[segment]
                         val badge = segStatus?.badge ?: SegmentBadgeMode.SIMULATED
                         val connStatus = segStatus?.connectionStatus ?: LiveConnectionStatus.DISCONNECTED
+                        val depthCap = segStatus?.depthCapability ?: cfg.feedType.defaultDepthCapability
                         val tsText = segStatus?.lastTickMillis?.let { formatIstTime(it) } ?: "Waiting..."
 
                         Surface(
@@ -747,16 +750,22 @@ fun FeedSettingsScreen(
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
                                     ) {
                                         SegmentBadge(segment = segment)
                                         FeedHealthBadge(badge = badge)
+                                        DepthCapabilityBadge(
+                                            capability = depthCap,
+                                            modifier = Modifier.testTag("depth_cap_${segment.name.lowercase()}")
+                                        )
                                         StatusPill(status = connStatus)
                                     }
                                     Text(
                                         text = tsText,
                                         style = MonoPriceSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 6.dp)
                                     )
                                 }
 

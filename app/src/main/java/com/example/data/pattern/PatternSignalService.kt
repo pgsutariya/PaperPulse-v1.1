@@ -1,0 +1,104 @@
+package com.example.data.pattern
+
+import com.example.data.feed.live.SegmentBadgeMode
+import com.example.data.repository.MarketDataRepository
+import com.example.data.signal.CandleAggregator
+import com.example.domain.model.MarketSegment
+import com.example.domain.pattern.ClosedCandleBatch
+import com.example.domain.pattern.PatternBatchOutcome
+import com.example.domain.pattern.PatternFeedHealth
+import com.example.domain.pattern.PatternSignal
+import com.example.domain.pattern.PatternSignalEngine
+import com.example.domain.pattern.PatternSignalStore
+import com.example.domain.pattern.PatternZone
+import com.example.domain.signal.Timeframe
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.mapNotNull
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Application-scoped Hilt service bridging [CandleAggregator.completedCandles] (strictly closed
+ * candles) and [MarketDataRepository.segmentStatuses] into [PatternSignalEngine].
+ *
+ * Strictly advisory: never submits or mutates orders.
+ */
+@Singleton
+class PatternSignalService @Inject constructor(
+    private val candleAggregator: CandleAggregator,
+    private val marketDataRepository: MarketDataRepository,
+    private val store: PatternSignalStore,
+    private val appScope: CoroutineScope
+) {
+    private val engine = PatternSignalEngine(
+        store = store,
+        feedHealthProvider = { segment -> resolveFeedHealth(segment) }
+    )
+
+    private val subscriptionJob: Job
+
+    val signals: Flow<List<PatternSignal>> = engine.signals
+    val zones: Flow<List<PatternZone>> = engine.zones
+    val lastSkippedReason: StateFlow<String?> = engine.lastSkippedReason
+
+    init {
+        val closedStream = candleAggregator.completedCandles.mapNotNull { event ->
+            val closed = candleAggregator
+                .getCandles(event.symbol, includeInProgress = false)[event.timeframe]
+                .orEmpty()
+            if (closed.isEmpty()) return@mapNotNull null
+            val segment = candleAggregator.segmentOf(event.symbol) ?: MarketSegment.NSE
+            ClosedCandleBatch(
+                symbol = event.symbol,
+                segment = segment,
+                timeframe = event.timeframe,
+                closedCandles = closed,
+                closedBarTimestampMillis = event.candle.timestamp.toEpochMilli()
+            )
+        }
+        subscriptionJob = engine.start(appScope, closedStream)
+    }
+
+    fun observeZones(symbol: String, timeframe: Timeframe? = null): Flow<List<PatternZone>> =
+        engine.observeZones(symbol, timeframe)
+
+    /**
+     * Evaluates the current closed candle history for a specific symbol & timeframe on demand
+     * (strictly closed candles, gated by segment feed health).
+     */
+    suspend fun evaluateClosedHistory(
+        symbol: String,
+        segment: MarketSegment,
+        timeframe: Timeframe
+    ): PatternBatchOutcome {
+        val closed = candleAggregator
+            .getCandles(symbol, includeInProgress = false)[timeframe]
+            .orEmpty()
+        return engine.processClosedBatch(
+            ClosedCandleBatch(
+                symbol = symbol,
+                segment = segment,
+                timeframe = timeframe,
+                closedCandles = closed
+            )
+        )
+    }
+
+    fun resolveFeedHealth(segment: MarketSegment): PatternFeedHealth {
+        val badge = marketDataRepository.segmentStatuses.value[segment]?.badge
+            ?: return PatternFeedHealth.SIMULATED
+        return mapBadgeToHealth(badge)
+    }
+
+    companion object {
+        fun mapBadgeToHealth(badge: SegmentBadgeMode): PatternFeedHealth = when (badge) {
+            SegmentBadgeMode.LIVE -> PatternFeedHealth.LIVE
+            SegmentBadgeMode.SIMULATED -> PatternFeedHealth.SIMULATED
+            SegmentBadgeMode.DELAYED -> PatternFeedHealth.DELAYED
+            SegmentBadgeMode.SUSPENDED -> PatternFeedHealth.FEED_LOST
+        }
+    }
+}

@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.feed.live.FeedType
 import com.example.data.feed.live.LiveConnectionStatus
 import com.example.data.feed.live.SegmentBadgeMode
+import com.example.domain.depth.DepthCapability
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.AccountState
 import com.example.domain.model.FeedConnectionState
@@ -72,6 +73,8 @@ fun SegmentBadge(segment: MarketSegment, modifier: Modifier = Modifier) {
         MarketSegment.BSE -> tradingColors.violetContainer to tradingColors.violet
         MarketSegment.CRYPTO -> tradingColors.cryptoCyan.copy(alpha = 0.16f) to tradingColors.cryptoCyan
         MarketSegment.MCX -> tradingColors.amberContainer to tradingColors.amber
+        MarketSegment.US_STOCK -> tradingColors.bullishContainer to tradingColors.bullish
+        MarketSegment.FOREX -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary
     }
     Surface(
         modifier = modifier,
@@ -83,6 +86,35 @@ fun SegmentBadge(segment: MarketSegment, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.labelSmall,
             color = fg,
             fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+/**
+ * Displays the truthful order-book [DepthCapability] advertised by a segment's active feed adapter.
+ */
+@Composable
+fun DepthCapabilityBadge(capability: DepthCapability, modifier: Modifier = Modifier) {
+    val tradingColors = LocalTradingColors.current
+    val (bg, fg) = when (capability) {
+        DepthCapability.L2, DepthCapability.L3 ->
+            tradingColors.bullishContainer to tradingColors.bullish
+        DepthCapability.L1_ONLY ->
+            tradingColors.amberContainer to tradingColors.amber
+        DepthCapability.NONE ->
+            MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = bg
+    ) {
+        Text(
+            text = capability.shortLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = fg,
+            fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
     }

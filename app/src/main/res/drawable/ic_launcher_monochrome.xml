@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left Candlestick -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M41,28h4v9h5v34h-5v9h-4v-9h-5V37h5V28zM39,40v28h8V40H39z" />
+    <!-- Right Candlestick -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M62,22h4v10h5v36h-5v9h-4v-9h-5V32h5V22zM60,35v30h8V35H60z" />
+    <!-- Pulse Arrow -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M27,63l15,-16l7,9l7,-17l7,11l14,-14l-5,-1l13,-4l-4,13l-1,-5L61,58l-6,-10l-6,16l-8,-10l-10,11z" />
+</vector>

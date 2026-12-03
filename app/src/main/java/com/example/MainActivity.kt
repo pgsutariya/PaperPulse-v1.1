@@ -10,12 +10,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
@@ -29,17 +35,24 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.CandlestickChart
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ViewQuilt
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,8 +82,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,29 +123,41 @@ import com.example.ui.components.VoiceOrderExecutionFeedback
 import com.example.ui.components.observeGlobalImeVisibility
 import com.example.ui.navigation.ChartRoute
 import com.example.ui.navigation.FeedSettingsRoute
+import com.example.ui.navigation.GlobalInstrumentDetailRoute
+import com.example.ui.navigation.GoChartingRoute
 import com.example.ui.navigation.HeatmapsRoute
 import com.example.ui.navigation.InstrumentDetailRoute
 import com.example.ui.navigation.JournalRoute
+import com.example.ui.navigation.LipiScriptRoute
 import com.example.ui.navigation.MarketPulseRoute
+import com.example.ui.navigation.MultiChartRoute
 import com.example.ui.navigation.NewsRoute
 import com.example.ui.navigation.OptionChainRoute
 import com.example.ui.navigation.OrdersRoute
 import com.example.ui.navigation.PositionsRoute
+import com.example.ui.navigation.QuantDeskRoute
 import com.example.ui.navigation.SignalsRoute
+import com.example.ui.navigation.SpreadChartRoute
 import com.example.ui.navigation.StrategyCoachesRoute
 import com.example.ui.navigation.StrategyWorkbenchRoute
 import com.example.ui.navigation.WatchlistRoute
 import com.example.ui.screens.chart.ChartScreen
+import com.example.ui.screens.chart.GoChartingScreen
+import com.example.ui.screens.chart.LipiScriptStudioScreen
+import com.example.ui.screens.chart.MultiChartScreen
+import com.example.ui.screens.chart.SpreadChartScreen
 import com.example.ui.screens.coach.AiStrategyCoachesScreen
 import com.example.ui.screens.strategy.StrategyWorkbenchScreen
 import com.example.ui.screens.detail.InstrumentDetailScreen
 import com.example.ui.screens.heatmaps.HeatmapsScreen
 import com.example.ui.screens.journal.JournalScreen
+import com.example.ui.screens.market.GlobalInstrumentDetailScreen
 import com.example.ui.screens.market.MarketPulseScreen
 import com.example.ui.screens.news.MarketNewsScreen
 import com.example.ui.screens.optionchain.OptionChainScreen
 import com.example.ui.screens.orders.OrdersScreen
 import com.example.ui.screens.positions.PositionsScreen
+import com.example.ui.screens.quant.QuantDeskScreen
 import com.example.ui.screens.settings.FeedSettingsScreen
 import com.example.ui.screens.signals.SignalsScreen
 import com.example.ui.screens.watchlist.WatchlistScreen
@@ -382,6 +410,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.hasExtra("FIREBASE_APPCHECK_DEBUG_TOKEN")) {
+            configureAppCheck(this, intent)
+        }
         handleBrokerDeepLink(intent)
     }
 
@@ -605,9 +636,20 @@ fun PaperPulseApp(
             topBar = {
                 if (showTopLevelChrome) {
                     Column {
+                        var showTopOverflowMenu by remember { mutableStateOf(false) }
                         TopAppBar(
                             title = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.paperpulse_logo),
+                                        contentDescription = "PaperPulse App Logo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .testTag("topbar_app_logo")
+                                    )
+                                    Spacer(Modifier.width(8.dp))
                                     Text(
                                         text = "PaperPulse",
                                         style = MaterialTheme.typography.titleLarge,
@@ -644,50 +686,49 @@ fun PaperPulseApp(
                                         contentDescription = "Voice Command Order"
                                     )
                                 }
-                                IconButton(
-                                    onClick = { showHotkeysDialog = true },
-                                    modifier = Modifier.testTag("topbar_hotkeys_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Keyboard,
-                                        contentDescription = "Trading Keyboard Shortcuts"
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { navController.navigate(StrategyCoachesRoute) },
-                                    modifier = Modifier.testTag("topbar_ai_coaches_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Psychology,
-                                        contentDescription = "AI Strategy Coaches"
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { navController.navigate(StrategyWorkbenchRoute) },
-                                    modifier = Modifier.testTag("topbar_strategy_workbench_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Science,
-                                        contentDescription = "Strategy Workbench: scanner, simulator, tax lots, rebalancer, screener"
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { navController.navigate(MarketPulseRoute(initialTab = 0)) },
-                                    modifier = Modifier.testTag("topbar_market_pulse_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Insights,
-                                        contentDescription = "Market Movers, Market Flow, Global & Screener"
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { navController.navigate(OptionChainRoute("NIFTY")) },
-                                    modifier = Modifier.testTag("topbar_option_chain_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.GridOn,
-                                        contentDescription = "Live Option Chain"
-                                    )
+                                if (useRail) {
+                                    IconButton(
+                                        onClick = { showHotkeysDialog = true },
+                                        modifier = Modifier.testTag("topbar_hotkeys_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Keyboard, contentDescription = "Trading Keyboard Shortcuts")
+                                    }
+                                    IconButton(
+                                        onClick = { navController.navigate(StrategyCoachesRoute) },
+                                        modifier = Modifier.testTag("topbar_ai_coaches_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Psychology, contentDescription = "AI Strategy Coaches")
+                                    }
+                                    IconButton(
+                                        onClick = { navController.navigate(StrategyWorkbenchRoute) },
+                                        modifier = Modifier.testTag("topbar_strategy_workbench_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Science, contentDescription = "Strategy Workbench")
+                                    }
+                                    IconButton(
+                                        onClick = { navController.navigate(MarketPulseRoute(initialTab = 0)) },
+                                        modifier = Modifier.testTag("topbar_market_pulse_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Insights, contentDescription = "Market Pulse")
+                                    }
+                                    IconButton(
+                                        onClick = { navController.navigate(OptionChainRoute("NIFTY")) },
+                                        modifier = Modifier.testTag("topbar_option_chain_button")
+                                    ) {
+                                        Icon(Icons.Rounded.GridOn, contentDescription = "Options, Basket & Scalper Pro")
+                                    }
+                                    IconButton(
+                                        onClick = { navController.navigate(GoChartingRoute(activeSymbol)) },
+                                        modifier = Modifier.testTag("topbar_gocharting_button")
+                                    ) {
+                                        Icon(Icons.Rounded.CandlestickChart, contentDescription = "GoCharting OSS Chart")
+                                    }
+                                    IconButton(
+                                        onClick = { navController.navigate(LipiScriptRoute(activeSymbol)) },
+                                        modifier = Modifier.testTag("topbar_lipi_studio_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Code, contentDescription = "Lipi Script & Indicators")
+                                    }
                                 }
                                 IconButton(
                                     onClick = onToggleTheme,
@@ -706,6 +747,96 @@ fun PaperPulseApp(
                                         imageVector = Icons.Rounded.Tune,
                                         contentDescription = "Feed & Simulation Settings"
                                     )
+                                }
+                                if (!useRail) {
+                                    Box {
+                                        IconButton(
+                                            onClick = { showTopOverflowMenu = true },
+                                            modifier = Modifier.testTag("topbar_more_tools_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MoreVert,
+                                                contentDescription = "More Trading Tools"
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showTopOverflowMenu,
+                                            onDismissRequest = { showTopOverflowMenu = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Quant, Growthvista & Ratio Desk") },
+                                                leadingIcon = { Icon(Icons.Rounded.AutoGraph, contentDescription = null) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    navController.navigate(QuantDeskRoute(initialTab = 0, symbol = activeSymbol))
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Options, Basket & Scalper Pro") },
+                                                leadingIcon = { Icon(Icons.Rounded.GridOn, contentDescription = null) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    navController.navigate(OptionChainRoute("NIFTY"))
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("GoCharting OSS Chart") },
+                                                leadingIcon = { Icon(Icons.Rounded.CandlestickChart, contentDescription = null) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    navController.navigate(GoChartingRoute(activeSymbol))
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Lipi Script & 32+ Indicators") },
+                                                leadingIcon = { Icon(Icons.Rounded.Code, contentDescription = null) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    navController.navigate(LipiScriptRoute(activeSymbol))
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Multi-Chart (2×2)") },
+                                                leadingIcon = { Icon(Icons.Rounded.ViewQuilt, contentDescription = null) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    navController.navigate(MultiChartRoute())
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Market Pulse") },
+                                                leadingIcon = { Icon(Icons.Rounded.Insights, contentDescription = null) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    navController.navigate(MarketPulseRoute(initialTab = 0))
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Strategy Workbench") },
+                                                leadingIcon = { Icon(Icons.Rounded.Science, contentDescription = null) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    navController.navigate(StrategyWorkbenchRoute)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("AI Strategy Coaches") },
+                                                leadingIcon = { Icon(Icons.Rounded.Psychology, contentDescription = null) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    navController.navigate(StrategyCoachesRoute)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Keyboard Shortcuts") },
+                                                leadingIcon = { Icon(Icons.Rounded.Keyboard, contentDescription = null) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    showHotkeysDialog = true
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
@@ -815,6 +946,18 @@ fun PaperPulseApp(
                         WatchlistScreen(
                             onInstrumentClick = { symbol ->
                                 shellViewModel.setActiveSymbol(symbol)
+                                val hasChain = com.example.domain.options.OptionChainEligibility.hasOptionChain(symbol)
+                                navController.navigate(
+                                    ChartRoute(
+                                        symbol = symbol,
+                                        timeframe = com.example.domain.signal.Timeframe.M5.name,
+                                        analyticalMode = true,
+                                        showOptionChainModal = hasChain
+                                    )
+                                )
+                            },
+                            onOpenOrderTicket = { symbol ->
+                                shellViewModel.setActiveSymbol(symbol)
                                 navController.navigate(InstrumentDetailRoute(symbol))
                             },
                             onOpenFeedSettings = {
@@ -837,6 +980,39 @@ fun PaperPulseApp(
                                 navController.navigate(StrategyCoachesRoute)
                             },
                             onOpenChart = { symbol ->
+                                shellViewModel.setActiveSymbol(symbol)
+                                navController.navigate(
+                                    ChartRoute(
+                                        symbol = symbol,
+                                        timeframe = com.example.domain.signal.Timeframe.M5.name,
+                                        analyticalMode = true,
+                                        showOptionChainModal = false
+                                    )
+                                )
+                            },
+                            onOpenMultiChart = { workspaceId ->
+                                navController.navigate(MultiChartRoute(workspaceId = workspaceId))
+                            },
+                            onOpenGoCharting = { symbol ->
+                                shellViewModel.setActiveSymbol(symbol)
+                                navController.navigate(GoChartingRoute(symbol))
+                            },
+                            onOpenLipiStudio = { symbol ->
+                                shellViewModel.setActiveSymbol(symbol)
+                                navController.navigate(LipiScriptRoute(symbol))
+                            },
+                            onOpenGlobalInstrument = { globalSymbol ->
+                                navController.navigate(GlobalInstrumentDetailRoute(globalSymbol))
+                            },
+                            onOpenQuantDesk = {
+                                navController.navigate(QuantDeskRoute(initialTab = 0, symbol = activeSymbol))
+                            }
+                        )
+                    }
+                    composable<MultiChartRoute> {
+                        MultiChartScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenSingleChart = { symbol ->
                                 shellViewModel.setActiveSymbol(symbol)
                                 navController.navigate(ChartRoute(symbol))
                             }
@@ -904,6 +1080,44 @@ fun PaperPulseApp(
                             onOpenChart = { symbol ->
                                 shellViewModel.setActiveSymbol(symbol)
                                 navController.navigate(ChartRoute(symbol))
+                            },
+                            onOpenGlobalInstrument = { globalSymbol ->
+                                navController.navigate(GlobalInstrumentDetailRoute(globalSymbol))
+                            }
+                        )
+                    }
+                    composable<GlobalInstrumentDetailRoute> {
+                        GlobalInstrumentDetailScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenAllGlobalMarkets = {
+                                navController.navigate(MarketPulseRoute(initialTab = 3))
+                            },
+                            onOpenLocalInstrument = { localSymbol ->
+                                shellViewModel.setActiveSymbol(localSymbol)
+                                navController.navigate(InstrumentDetailRoute(localSymbol))
+                            },
+                            onOpenLocalFullChart = { localSymbol ->
+                                shellViewModel.setActiveSymbol(localSymbol)
+                                navController.navigate(ChartRoute(localSymbol))
+                            },
+                            onOpenOptionChain = { underlying ->
+                                navController.navigate(OptionChainRoute(underlying))
+                            }
+                        )
+                    }
+                    composable<QuantDeskRoute> {
+                        QuantDeskScreen(
+                            onBack = { navController.popBackStack() },
+                            onSendToOrderTicket = { route ->
+                                shellViewModel.setActiveSymbol(route.symbol)
+                                navController.navigate(route)
+                            },
+                            onOpenSpreadChart = { symA, symB ->
+                                navController.navigate(SpreadChartRoute(symbolA = symA, symbolB = symB))
+                            },
+                            onOpenChart = { symbol ->
+                                shellViewModel.setActiveSymbol(symbol)
+                                navController.navigate(ChartRoute(symbol))
                             }
                         )
                     }
@@ -922,6 +1136,13 @@ fun PaperPulseApp(
                             onOpenInstrumentDetail = { symbol ->
                                 shellViewModel.setActiveSymbol(symbol)
                                 navController.navigate(InstrumentDetailRoute(symbol))
+                            },
+                            onSendLegToOrderTicket = { route ->
+                                shellViewModel.setActiveSymbol(route.symbol)
+                                navController.navigate(route)
+                            },
+                            onOpenFeedSettings = {
+                                navController.navigate(FeedSettingsRoute)
                             }
                         )
                     }
@@ -957,6 +1178,10 @@ fun PaperPulseApp(
                                 shellViewModel.setActiveSymbol(symbol)
                                 navController.navigate(ChartRoute(symbol))
                             },
+                            onOpenSpreadChart = { symbol ->
+                                val counterpart = if (symbol.equals("NIFTY", ignoreCase = true)) "BANKNIFTY" else "NIFTY"
+                                navController.navigate(SpreadChartRoute(symbolA = symbol, symbolB = counterpart))
+                            },
                             onOpenFeedSettings = {
                                 navController.navigate(FeedSettingsRoute)
                             }
@@ -969,8 +1194,60 @@ fun PaperPulseApp(
                                 shellViewModel.setActiveSymbol(route.symbol)
                                 navController.navigate(route)
                             },
+                            onOpenOptionChain = { underlying ->
+                                navController.navigate(OptionChainRoute(underlying))
+                            },
+                            onOpenOptionContractChart = { contractSymbol ->
+                                shellViewModel.setActiveSymbol(contractSymbol)
+                                navController.navigate(
+                                    ChartRoute(
+                                        symbol = contractSymbol,
+                                        timeframe = com.example.domain.signal.Timeframe.M5.name,
+                                        analyticalMode = true,
+                                        showOptionChainModal = false
+                                    )
+                                )
+                            },
+                            onOpenSpreadChart = { symbol ->
+                                val counterpart = if (symbol.equals("NIFTY", ignoreCase = true)) "BANKNIFTY" else "NIFTY"
+                                navController.navigate(SpreadChartRoute(symbolA = symbol, symbolB = counterpart))
+                            },
                             onOpenFeedSettings = {
                                 navController.navigate(FeedSettingsRoute)
+                            }
+                        )
+                    }
+                    composable<SpreadChartRoute> {
+                        SpreadChartScreen(
+                            onBack = { navController.popBackStack() },
+                            onSendLegToOrderTicket = { route ->
+                                shellViewModel.setActiveSymbol(route.symbol)
+                                navController.navigate(route)
+                            }
+                        )
+                    }
+                    composable<GoChartingRoute> {
+                        GoChartingScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenLightweightChart = { symbol ->
+                                shellViewModel.setActiveSymbol(symbol)
+                                navController.navigate(ChartRoute(symbol))
+                            },
+                            onOpenLipiStudio = { symbol ->
+                                shellViewModel.setActiveSymbol(symbol)
+                                navController.navigate(LipiScriptRoute(symbol))
+                            },
+                            onOpenOptionChain = { underlying ->
+                                navController.navigate(OptionChainRoute(underlying))
+                            }
+                        )
+                    }
+                    composable<LipiScriptRoute> {
+                        LipiScriptStudioScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenGoCharting = { symbol ->
+                                shellViewModel.setActiveSymbol(symbol)
+                                navController.navigate(GoChartingRoute(symbol))
                             }
                         )
                     }

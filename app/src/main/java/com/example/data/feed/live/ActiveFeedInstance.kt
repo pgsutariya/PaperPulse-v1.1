@@ -43,6 +43,12 @@ class ActiveFeedInstance(
     )
     val statusDetail: StateFlow<String> = _statusDetail.asStateFlow()
 
+    /** Depth capability reported by the underlying segment [PriceFeed]. */
+    val depthCapability get() = feed.depthCapability
+
+    /** True when the underlying [PriceFeed] runs on a delayed public data source. */
+    val isDelayedSource: Boolean get() = feed.isDelayedSource
+
     private var ticksJob: Job? = null
     private var statusJob: Job? = null
     private var started = false

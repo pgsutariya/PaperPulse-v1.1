@@ -4,9 +4,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiConnectionStatus
 import com.example.data.ai.AiMarketRepository
+import com.example.data.alerts.AlertScannerService
+import com.example.data.pattern.PatternSignalService
 import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.signal.SignalRepository
 import com.example.data.signal.SignalUiItem
+import com.example.domain.alerts.AlertEvent
+import com.example.domain.alerts.AlertRule
+import com.example.domain.pattern.PatternSignal
+import com.example.domain.pattern.PatternType
 import com.example.domain.analysis.AstroCalendarEvent
 import com.example.domain.analysis.AstroCycleSnapshot
 import com.example.domain.analysis.AstroEventCalendarEngine
@@ -47,6 +53,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -55,6 +62,8 @@ import javax.inject.Inject
 
 enum class SignalsTab(val label: String) {
     ACTIVE("Active"),
+    SETUPS("Setups"),
+    SCANNER("Scanner"),
     SAVED("Saved"),
     HISTORY("Performance"),
     VOLATILITY("Volatility"),
@@ -106,14 +115,22 @@ data class SignalsUiState(
     val selectedItem: SignalUiItem? = null,
     val selectedAiState: AiUiState<AiSignalSecondOpinion> = AiUiState.Idle,
     val aiConnectionStatus: AiConnectionStatus = AiConnectionStatus(),
-    val isRefreshing: Boolean = false
+    val isRefreshing: Boolean = false,
+    val patternSetups: List<PatternSignal> = emptyList(),
+    val patternSetupsCount: Int = 0,
+    val selectedPatternFilter: PatternType? = null,
+    val patternFeedSkippedReason: String? = null,
+    val isScanningSetups: Boolean = false,
+    val alertScanner: AlertScannerUiState = AlertScannerUiState()
 )
 
 @HiltViewModel
 class SignalsViewModel @Inject constructor(
     private val signalRepository: SignalRepository,
     private val aiMarketRepository: AiMarketRepository,
-    private val prefsRepository: TradingPreferencesRepository
+    private val prefsRepository: TradingPreferencesRepository,
+    private val patternSignalService: PatternSignalService,
+    private val alertScannerService: AlertScannerService
 ) : ViewModel() {
 
     private val _filters = MutableStateFlow(SignalsFilterState())
@@ -124,6 +141,9 @@ class SignalsViewModel @Inject constructor(
     private val _astroCalendarPrefs = MutableStateFlow(AstroCalendarPrefs())
     private val _analyticsPrefs = MutableStateFlow(AnalyticsPrefs())
     private val _analyticsSnapshots = MutableStateFlow(AnalyticsSnapshots())
+    private val _selectedPatternFilter = MutableStateFlow<PatternType?>(null)
+    private val _isScanningSetups = MutableStateFlow(false)
+    private val _isScanningAlerts = MutableStateFlow(false)
 
     init {
         // Real-time Volatility & Strategy Backtester updater driven by live candles and active calibration
@@ -179,13 +199,49 @@ class SignalsViewModel @Inject constructor(
         )
     }
 
+    private val patternSetupsFlow = combine(
+        patternSignalService.signals,
+        _selectedPatternFilter,
+        patternSignalService.lastSkippedReason,
+        _isScanningSetups
+    ) { setups, filter, skippedReason, scanning ->
+        PatternSetupsBundle(
+            setups = setups,
+            selectedFilter = filter,
+            skippedReason = skippedReason,
+            isScanning = scanning
+        )
+    }
+
+    private val alertScannerFlow = combine(
+        alertScannerService.rules,
+        alertScannerService.events,
+        alertScannerService.lastSkippedReason,
+        _isScanningAlerts,
+        signalRepository.instrumentsFlow
+    ) { rules, events, skipped, scanning, instruments ->
+        AlertScannerUiState(
+            rules = rules,
+            events = events,
+            segmentGateStatuses = alertScannerService.segmentGateSnapshot(),
+            realDeltaSegments = MarketSegment.entries
+                .filter { alertScannerService.segmentSupportsRealDelta(it) }
+                .toSet(),
+            availableSymbolsBySegment = instruments.associate { it.symbol.uppercase() to it.segment },
+            lastSkippedReason = skipped,
+            isScanning = scanning
+        )
+    }
+
     val uiState: StateFlow<SignalsUiState> = combine(
         signalRepository.activeSignals,
         signalRepository.savedSignals,
         historyFlow,
         filterAndAstroFlow,
         selectionAndRefresh,
-        analyticsFlow
+        analyticsFlow,
+        patternSetupsFlow,
+        alertScannerFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val active = values[0] as List<SignalUiItem>
@@ -197,6 +253,8 @@ class SignalsViewModel @Inject constructor(
         val filterTriple = values[3] as Triple<SignalsFilterState, AstroTrendFilterConfig, AstroCalendarPrefs>
         val meta = values[4] as MetaBits
         val analytics = values[5] as AnalyticsCombined
+        val setupsBundle = values[6] as PatternSetupsBundle
+        val alertScannerState = values[7] as AlertScannerUiState
 
         val (records, stats, historySubTab) = historyTriple
         val (filters, astroCfg, calPrefs) = filterTriple
@@ -204,7 +262,7 @@ class SignalsViewModel @Inject constructor(
         val source = when (filters.tab) {
             SignalsTab.ACTIVE -> active
             SignalsTab.SAVED -> saved
-            SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
+            SignalsTab.SETUPS, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
         }
         val filteredSignals = source.filter { item ->
             val sig = item.signal
@@ -338,7 +396,13 @@ class SignalsViewModel @Inject constructor(
             selectedItem = selected,
             selectedAiState = selectedAi,
             aiConnectionStatus = meta.aiStatus,
-            isRefreshing = meta.refreshing
+            isRefreshing = meta.refreshing,
+            patternSetups = setupsBundle.setups,
+            patternSetupsCount = setupsBundle.setups.size,
+            selectedPatternFilter = setupsBundle.selectedFilter,
+            patternFeedSkippedReason = setupsBundle.skippedReason,
+            isScanningSetups = setupsBundle.isScanning,
+            alertScanner = alertScannerState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -348,8 +412,84 @@ class SignalsViewModel @Inject constructor(
 
     fun setTab(tab: SignalsTab) {
         _filters.update { it.copy(tab = tab) }
-        if (tab == SignalsTab.VOLATILITY || tab == SignalsTab.HISTORY) {
-            viewModelScope.launch { computeAnalytics(forceHistoryFetch = false) }
+        when (tab) {
+            SignalsTab.VOLATILITY, SignalsTab.HISTORY ->
+                viewModelScope.launch { computeAnalytics(forceHistoryFetch = false) }
+            SignalsTab.SETUPS ->
+                if (uiState.value.patternSetups.isEmpty()) scanPatternSetups()
+            else -> Unit
+        }
+    }
+
+    fun setPatternFilter(type: PatternType?) {
+        _selectedPatternFilter.value = type
+    }
+
+    fun saveAlertRule(rule: AlertRule) {
+        viewModelScope.launch {
+            alertScannerService.saveRule(rule)
+        }
+    }
+
+    fun toggleAlertRule(ruleId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            alertScannerService.setRuleEnabled(ruleId, enabled)
+        }
+    }
+
+    fun deleteAlertRule(ruleId: String) {
+        viewModelScope.launch {
+            alertScannerService.deleteRule(ruleId)
+        }
+    }
+
+    fun clearAlertHistory() {
+        viewModelScope.launch {
+            alertScannerService.clearHistory()
+        }
+    }
+
+    fun runAlertScannerNow() {
+        if (_isScanningAlerts.value) return
+        viewModelScope.launch {
+            _isScanningAlerts.value = true
+            try {
+                withContext(Dispatchers.Default) {
+                    alertScannerService.scanAllNow()
+                }
+            } finally {
+                _isScanningAlerts.value = false
+            }
+        }
+    }
+
+    fun buildPrefilledOrderRoute(event: AlertEvent): InstrumentDetailRoute {
+        val product = if (event.timeframe.isIntraday) ProductType.INTRADAY else ProductType.CARRY_FORWARD
+        val validity = if (product == ProductType.CARRY_FORWARD) ValidityType.GTT else ValidityType.DAY
+        return InstrumentDetailRoute(
+            symbol = event.symbol,
+            prefillSide = event.suggestedSide.name,
+            prefillEntry = event.triggeredPrice.toPlainString(),
+            prefillProduct = product.name,
+            prefillValidity = validity.name
+        )
+    }
+
+    fun scanPatternSetups() {
+        if (_isScanningSetups.value) return
+        viewModelScope.launch {
+            _isScanningSetups.value = true
+            try {
+                val targets = signalRepository.instrumentsFlow.first().take(20)
+                withContext(Dispatchers.Default) {
+                    for (inst in targets) {
+                        patternSignalService.evaluateClosedHistory(inst.symbol, inst.segment, Timeframe.M30)
+                        patternSignalService.evaluateClosedHistory(inst.symbol, inst.segment, Timeframe.M15)
+                    }
+                }
+            } finally {
+                _isScanningSetups.value = false
+            }
         }
     }
 
@@ -621,6 +761,9 @@ class SignalsViewModel @Inject constructor(
         )
     }
 
+    fun buildPrefilledOrderRoute(setup: PatternSignal, useTarget2: Boolean = false): InstrumentDetailRoute =
+        PatternSetupRouteMapper.buildPrefilledOrderRoute(setup = setup, useTarget2 = useTarget2)
+
     private fun matchesAssetCategory(
         symbol: String,
         segment: MarketSegment,
@@ -689,5 +832,12 @@ class SignalsViewModel @Inject constructor(
         val aiStates: Map<String, AiUiState<AiSignalSecondOpinion>>,
         val signalNotificationsEnabled: Boolean,
         val aiStatus: AiConnectionStatus
+    )
+
+    private data class PatternSetupsBundle(
+        val setups: List<PatternSignal>,
+        val selectedFilter: PatternType?,
+        val skippedReason: String?,
+        val isScanning: Boolean
     )
 }

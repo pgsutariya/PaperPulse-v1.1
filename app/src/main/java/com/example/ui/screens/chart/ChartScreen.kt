@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -19,12 +20,20 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.FactCheck
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -44,11 +53,15 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,12 +74,16 @@ import com.example.domain.analysis.LiquidityStatus
 import com.example.domain.analysis.MdrStage
 import com.example.domain.analysis.RedBarBreakoutStatus
 import com.example.domain.analysis.RenkoConviction
+import com.example.domain.analysis.RenkoPriceSource
 import com.example.domain.analysis.SetupState
 import com.example.domain.analysis.StyleSetupReport
 import com.example.domain.engine.MarketClock
+import com.example.domain.model.MarketSegment
+import com.example.domain.options.OptionChainEligibility
 import com.example.domain.signal.SignalDirection
 import com.example.domain.signal.Timeframe
 import com.example.ui.components.AiSecondOpinionCard
+import com.example.ui.components.OptionChainModalSheet
 import com.example.ui.components.SegmentBadge
 import com.example.ui.navigation.InstrumentDetailRoute
 import com.example.ui.theme.LocalTradingColors
@@ -94,11 +111,20 @@ private fun big(v: Double): String = when {
 fun ChartScreen(
     onBack: () -> Unit,
     onTrade: (InstrumentDetailRoute) -> Unit,
+    onOpenOptionChain: (String) -> Unit = {},
+    onOpenOptionContractChart: (String) -> Unit = {},
+    onOpenSpreadChart: (String) -> Unit = {},
     onOpenFeedSettings: () -> Unit = {},
     viewModel: ChartViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = LocalTradingColors.current
+    var showIndicatorSettings by remember { mutableStateOf(false) }
+    var showChartOverflowMenu by remember { mutableStateOf(false) }
+    val optionChainUnderlying = remember(state.symbol, state.instrument) {
+        state.instrument?.let(OptionChainEligibility::resolveUnderlying)
+            ?: OptionChainEligibility.resolveUnderlyingForSymbol(state.symbol)
+    }
     // TradingView-inspired high-contrast chart palette. The canvas is a raw drawing
     // surface, so it has to resolve its own light/dark variant - previously it was
     // pinned to the dark values and stayed a black rectangle inside the light theme.
@@ -138,7 +164,14 @@ fun ChartScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(state.symbol, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = state.symbol,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
                         state.instrument?.let { SegmentBadge(it.segment) }
                     }
                 },
@@ -148,47 +181,145 @@ fun ChartScreen(
                     }
                 },
                 actions = {
-                    if (state.chartEngine == ChartEngineMode.CANVAS) {
+                    IconButton(
+                        onClick = viewModel::toggleConfluenceSidePanel,
+                        modifier = Modifier.testTag("chart_confluence_panel_toggle")
+                    ) {
+                        Icon(
+                            Icons.Rounded.FactCheck,
+                            contentDescription = "Toggle Growthvista Signal Confluence Panel",
+                            tint = if (state.showConfluenceSidePanel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    if (optionChainUnderlying != null) {
                         IconButton(
-                            onClick = viewModel::toggleMeasureMode,
-                            modifier = Modifier.testTag("chart_measure_toggle")
+                            onClick = { viewModel.openOptionChainModal(optionChainUnderlying) },
+                            modifier = Modifier.testTag("chart_option_chain_button")
                         ) {
                             Icon(
-                                Icons.Rounded.Straighten,
-                                contentDescription = "Measure time & price range",
-                                tint = if (state.measureMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                Icons.Rounded.GridOn,
+                                contentDescription = "Open $optionChainUnderlying Option Chain Modal"
                             )
                         }
                     }
                     IconButton(
-                        onClick = { viewModel.zoom(zoomIn = true) },
-                        modifier = Modifier.testTag("chart_zoom_in")
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Zoom in")
-                    }
-                    IconButton(
-                        onClick = { viewModel.zoom(zoomIn = false) },
-                        modifier = Modifier.testTag("chart_zoom_out")
-                    ) {
-                        Icon(Icons.Rounded.Remove, contentDescription = "Zoom out")
-                    }
-                    IconButton(
-                        onClick = viewModel::toggleExpanded,
-                        modifier = Modifier.testTag("chart_expand_toggle")
+                        onClick = { onTrade(InstrumentDetailRoute(state.symbol)) },
+                        modifier = Modifier.testTag("chart_open_order_ticket_button")
                     ) {
                         Icon(
-                            if (state.isExpanded) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
-                            contentDescription = if (state.isExpanded) "Collapse chart" else "Expand chart fullscreen"
+                            Icons.Rounded.ShoppingCart,
+                            contentDescription = "Open Order Ticket for ${state.symbol}",
+                            tint = colors.bullish
                         )
                     }
-                    IconButton(onClick = viewModel::reloadHistory, modifier = Modifier.testTag("chart_reload_history")) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Reload history")
+                    Box {
+                        IconButton(
+                            onClick = { showChartOverflowMenu = true },
+                            modifier = Modifier.testTag("chart_more_actions_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.MoreVert,
+                                contentDescription = "More chart tools"
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showChartOverflowMenu,
+                            onDismissRequest = { showChartOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (state.isExpanded) "Collapse Chart" else "Expand Fullscreen") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (state.isExpanded) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    showChartOverflowMenu = false
+                                    viewModel.toggleExpanded()
+                                },
+                                modifier = Modifier.testTag("chart_expand_toggle")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (state.hasUnsavedPresetChanges) "Indicators • Unsaved" else "Indicator Settings"
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.Tune,
+                                        contentDescription = null,
+                                        tint = if (state.hasUnsavedPresetChanges) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    showChartOverflowMenu = false
+                                    showIndicatorSettings = true
+                                },
+                                modifier = Modifier.testTag("chart_indicator_settings_button")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Zoom In") },
+                                leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                onClick = {
+                                    showChartOverflowMenu = false
+                                    viewModel.zoom(zoomIn = true)
+                                },
+                                modifier = Modifier.testTag("chart_zoom_in")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Zoom Out") },
+                                leadingIcon = { Icon(Icons.Rounded.Remove, contentDescription = null) },
+                                onClick = {
+                                    showChartOverflowMenu = false
+                                    viewModel.zoom(zoomIn = false)
+                                },
+                                modifier = Modifier.testTag("chart_zoom_out")
+                            )
+                            if (state.chartEngine == ChartEngineMode.CANVAS) {
+                                DropdownMenuItem(
+                                    text = { Text(if (state.measureMode) "Measure Tool: ON" else "Measure Time & Price") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.Straighten,
+                                            contentDescription = null,
+                                            tint = if (state.measureMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    onClick = {
+                                        showChartOverflowMenu = false
+                                        viewModel.toggleMeasureMode()
+                                    },
+                                    modifier = Modifier.testTag("chart_measure_toggle")
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Spread & Ratio Chart") },
+                                leadingIcon = { Icon(Icons.Rounded.CompareArrows, contentDescription = null) },
+                                onClick = {
+                                    showChartOverflowMenu = false
+                                    onOpenSpreadChart(state.symbol)
+                                },
+                                modifier = Modifier.testTag("chart_open_spread_button")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Reload History") },
+                                leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                                onClick = {
+                                    showChartOverflowMenu = false
+                                    viewModel.reloadHistory()
+                                },
+                                modifier = Modifier.testTag("chart_reload_history")
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
             )
         }
     ) { padding ->
+        val chartSegment = state.instrument?.segment
         if (state.isExpanded) {
             Column(
                 modifier = Modifier
@@ -203,12 +334,21 @@ fun ChartScreen(
                 )
                 ChipRow {
                     Timeframe.entries.forEach { tf ->
+                        val supported = tf.isSupportedFor(chartSegment)
                         FilterChip(
                             selected = state.timeframe == tf,
-                            onClick = { viewModel.setTimeframe(tf) },
+                            enabled = supported,
+                            onClick = { if (supported) viewModel.setTimeframe(tf) },
                             label = { Text(tf.label) }
                         )
                     }
+                }
+                if (chartSegment != null && chartSegment != MarketSegment.CRYPTO) {
+                    Text(
+                        text = "1s–30s disabled for ${chartSegment.label} — requires tick feed",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 if (state.chartEngine == ChartEngineMode.CANVAS && state.measureMode) {
                     Text(
@@ -257,6 +397,7 @@ fun ChartScreen(
                                     modifier = Modifier.fillMaxSize().padding(2.dp)
                                 )
                             } else {
+                                val showLower = state.lowerPane != LowerPane.VOLUME || state.overlays.volume
                                 Column(Modifier.fillMaxSize().padding(2.dp)) {
                                     PriceChartCanvas(
                                         analysis = analysis,
@@ -274,19 +415,21 @@ fun ChartScreen(
                                         onPanBars = { delta -> viewModel.panByBars(delta, analysis.candles.size) },
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .weight(0.76f)
+                                            .weight(if (showLower) 0.76f else 1f)
                                             .testTag("chart_price_canvas")
                                     )
-                                    LowerPaneCanvas(
-                                        analysis = analysis,
-                                        pane = state.lowerPane,
-                                        window = window,
-                                        showDivergences = state.overlays.divergences,
-                                        palette = palette,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .weight(0.24f)
-                                    )
+                                    if (showLower) {
+                                        LowerPaneCanvas(
+                                            analysis = analysis,
+                                            pane = state.lowerPane,
+                                            window = window,
+                                            showDivergences = state.overlays.divergences,
+                                            palette = palette,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(0.24f)
+                                        )
+                                    }
                                 }
                             }
                             if (state.overlays.chartPatterns && analysis.chartPatterns.isNotEmpty()) {
@@ -333,13 +476,23 @@ fun ChartScreen(
         ) {
             ChipRow {
                 Timeframe.entries.forEach { tf ->
+                    val supported = tf.isSupportedFor(chartSegment)
                     FilterChip(
                         selected = state.timeframe == tf,
-                        onClick = { viewModel.setTimeframe(tf) },
+                        enabled = supported,
+                        onClick = { if (supported) viewModel.setTimeframe(tf) },
                         label = { Text(tf.label) },
                         modifier = Modifier.testTag("chart_tf_${tf.name}")
                     )
                 }
+            }
+            if (chartSegment != null && chartSegment != MarketSegment.CRYPTO) {
+                Text(
+                    text = "1s–30s disabled for ${chartSegment.label} — requires tick feed",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("chart_subminute_gate_hint")
+                )
             }
             ChipRow {
                 Text("HTF overlay", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -356,14 +509,53 @@ fun ChartScreen(
                     label = { Text("Off") }
                 )
             }
-            ChipRow {
-                OverlayKey.entries.forEach { key ->
-                    FilterChip(
-                        selected = isOverlayOn(state.overlays, key),
-                        onClick = { viewModel.toggleOverlay(key) },
-                        label = { Text(key.label) },
-                        modifier = Modifier.testTag("chart_overlay_${key.name.lowercase(Locale.US)}")
-                    )
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(
+                    1.dp,
+                    if (state.hasUnsavedPresetChanges) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                    else colors.border
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("chart_indicators_bar")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Indicators (${state.activeIndicators.size} active)" +
+                                if (state.hasUnsavedPresetChanges) " • Unsaved" else "",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = state.activeIndicators.joinToString(" • ") { it.displayName }
+                                .ifBlank { "None enabled — tap Configure" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showIndicatorSettings = true },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("chart_open_indicators_sheet_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Open Indicators Sheet",
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+                        Text("Indicators")
+                    }
                 }
             }
 
@@ -375,6 +567,7 @@ fun ChartScreen(
                     onAtrSensitivityChange = viewModel::setRenkoAtrSensitivity,
                     onAtrPeriodSelect = viewModel::setRenkoAtrPeriod,
                     onToggleAdaptive = viewModel::toggleRenkoAdaptiveMode,
+                    onTogglePriceSource = viewModel::toggleRenkoPriceSource,
                     onReset = viewModel::resetRenkoDefaults
                 )
             }
@@ -419,96 +612,176 @@ fun ChartScreen(
                 s != null && s.state != SetupState.INVALIDATED && s.state != SetupState.EXPIRED
             }?.latest
 
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = palette.canvasBg,
-                border = BorderStroke(1.dp, palette.axisDivider),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("panel_chart_container")
-            ) {
-                Box(Modifier.fillMaxWidth()) {
-                    if (state.chartEngine == ChartEngineMode.TRADINGVIEW) {
-                        TradingViewChartPanel(
-                            symbol = state.symbol,
-                            analysis = analysis,
-                            overlays = state.overlays,
-                            lowerPane = state.lowerPane,
-                            focusSetup = focus,
-                            chartStyle = state.tvChartStyle,
-                            logScale = state.tvLogScale,
-                            magnetCrosshair = state.tvMagnetCrosshair,
-                            zoomCommandSeq = state.tvZoomCommandSeq,
-                            zoomDirection = state.tvZoomDirection,
-                            onSelectChartStyle = viewModel::setTvChartStyle,
-                            onToggleLogScale = viewModel::toggleTvLogScale,
-                            onToggleMagnetCrosshair = viewModel::toggleTvMagnetCrosshair,
-                            onFallbackToCanvas = { viewModel.setChartEngine(ChartEngineMode.CANVAS) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(520.dp)
-                                .padding(2.dp)
+            state.modalStatusMessage?.let { statusMsg ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = statusMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
                         )
-                    } else {
-                        Column(Modifier.padding(2.dp)) {
-                            PriceChartCanvas(
-                                analysis = analysis,
-                                overlays = state.overlays,
-                                window = window,
-                                focusSetup = focus,
-                                palette = palette,
-                                measureMode = state.measureMode,
-                                measureStartIndex = state.measureStartIndex,
-                                measureEndIndex = state.measureEndIndex,
-                                selectedPatternId = state.selectedPattern?.id,
-                                onPatternTap = viewModel::selectPattern,
-                                onMeasureTap = viewModel::onMeasureTap,
-                                onPinchZoom = viewModel::zoomByScale,
-                                onPanBars = { delta -> viewModel.panByBars(delta, analysis.candles.size) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(380.dp)
-                                    .testTag("chart_price_canvas")
-                            )
-                            LowerPaneCanvas(
-                                analysis = analysis,
-                                pane = state.lowerPane,
-                                window = window,
-                                showDivergences = state.overlays.divergences,
-                                palette = palette,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(120.dp)
+                        TextButton(onClick = viewModel::clearModalStatusMessage) {
+                            Text("OK", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val showSideBySide = maxWidth >= 680.dp &&
+                    state.showConfluenceSidePanel &&
+                    state.growthvistaConfluence != null
+
+                val chartSurfaceContent: @Composable (Modifier) -> Unit = { chartModifier ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.canvasBg,
+                        border = BorderStroke(1.dp, palette.axisDivider),
+                        modifier = chartModifier.testTag("panel_chart_container")
+                    ) {
+                        Box(Modifier.fillMaxWidth()) {
+                            if (state.chartEngine == ChartEngineMode.TRADINGVIEW) {
+                                TradingViewChartPanel(
+                                    symbol = state.symbol,
+                                    analysis = analysis,
+                                    overlays = state.overlays,
+                                    lowerPane = state.lowerPane,
+                                    focusSetup = focus,
+                                    chartStyle = state.tvChartStyle,
+                                    logScale = state.tvLogScale,
+                                    magnetCrosshair = state.tvMagnetCrosshair,
+                                    zoomCommandSeq = state.tvZoomCommandSeq,
+                                    zoomDirection = state.tvZoomDirection,
+                                    onSelectChartStyle = viewModel::setTvChartStyle,
+                                    onToggleLogScale = viewModel::toggleTvLogScale,
+                                    onToggleMagnetCrosshair = viewModel::toggleTvMagnetCrosshair,
+                                    onFallbackToCanvas = { viewModel.setChartEngine(ChartEngineMode.CANVAS) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(520.dp)
+                                        .padding(2.dp)
+                                )
+                            } else {
+                                val showLower = state.lowerPane != LowerPane.VOLUME || state.overlays.volume
+                                Column(Modifier.padding(2.dp)) {
+                                    PriceChartCanvas(
+                                        analysis = analysis,
+                                        overlays = state.overlays,
+                                        window = window,
+                                        focusSetup = focus,
+                                        palette = palette,
+                                        measureMode = state.measureMode,
+                                        measureStartIndex = state.measureStartIndex,
+                                        measureEndIndex = state.measureEndIndex,
+                                        selectedPatternId = state.selectedPattern?.id,
+                                        onPatternTap = viewModel::selectPattern,
+                                        onMeasureTap = viewModel::onMeasureTap,
+                                        onPinchZoom = viewModel::zoomByScale,
+                                        onPanBars = { delta -> viewModel.panByBars(delta, analysis.candles.size) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(if (showLower) 380.dp else 500.dp)
+                                            .testTag("chart_price_canvas")
+                                    )
+                                    if (showLower) {
+                                        LowerPaneCanvas(
+                                            analysis = analysis,
+                                            pane = state.lowerPane,
+                                            window = window,
+                                            showDivergences = state.overlays.divergences,
+                                            palette = palette,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(120.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (state.overlays.chartPatterns && analysis.chartPatterns.isNotEmpty()) {
+                                ChartPatternFloatingStrip(
+                                    patterns = analysis.chartPatterns,
+                                    selectedPatternId = state.selectedPattern?.id,
+                                    onSelectPattern = viewModel::selectPattern,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(
+                                            top = if (state.chartEngine == ChartEngineMode.TRADINGVIEW) 46.dp else 24.dp,
+                                            start = 8.dp,
+                                            end = 66.dp
+                                        )
+                                )
+                                ChartPatternBreakoutTooltip(
+                                    pattern = state.selectedPattern,
+                                    aiState = state.selectedPatternAiState,
+                                    onVerifyWithAi = viewModel::verifyPatternWithAi,
+                                    onTradeBreakout = { pat ->
+                                        viewModel.dismissPatternTooltip()
+                                        onTrade(viewModel.buildPatternOrderRoute(pat))
+                                    },
+                                    onDismiss = viewModel::dismissPatternTooltip,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (showSideBySide) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        chartSurfaceContent(Modifier.weight(0.64f))
+                        state.growthvistaConfluence?.let { confluence ->
+                            SignalConfluenceSidePanel(
+                                confluence = confluence,
+                                signal = state.growthvistaSignal,
+                                optionChainUnderlying = optionChainUnderlying,
+                                onOpenOrderTicket = { onTrade(viewModel.buildGrowthvistaOrderRoute()) },
+                                onOpenOptionChainModal = {
+                                    optionChainUnderlying?.let(viewModel::openOptionChainModal)
+                                },
+                                onApplyGrowthvistaPreset = { viewModel.applyGrowthvistaAnalyticalPreset() },
+                                modifier = Modifier.weight(0.36f)
                             )
                         }
                     }
-
-                    if (state.overlays.chartPatterns && analysis.chartPatterns.isNotEmpty()) {
-                        ChartPatternFloatingStrip(
-                            patterns = analysis.chartPatterns,
-                            selectedPatternId = state.selectedPattern?.id,
-                            onSelectPattern = viewModel::selectPattern,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(
-                                    top = if (state.chartEngine == ChartEngineMode.TRADINGVIEW) 46.dp else 24.dp,
-                                    start = 8.dp,
-                                    end = 66.dp
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        chartSurfaceContent(Modifier.fillMaxWidth())
+                        if (state.showConfluenceSidePanel) {
+                            state.growthvistaConfluence?.let { confluence ->
+                                SignalConfluenceSidePanel(
+                                    confluence = confluence,
+                                    signal = state.growthvistaSignal,
+                                    optionChainUnderlying = optionChainUnderlying,
+                                    onOpenOrderTicket = { onTrade(viewModel.buildGrowthvistaOrderRoute()) },
+                                    onOpenOptionChainModal = {
+                                        optionChainUnderlying?.let(viewModel::openOptionChainModal)
+                                    },
+                                    onApplyGrowthvistaPreset = { viewModel.applyGrowthvistaAnalyticalPreset() },
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                        )
-                        ChartPatternBreakoutTooltip(
-                            pattern = state.selectedPattern,
-                            aiState = state.selectedPatternAiState,
-                            onVerifyWithAi = viewModel::verifyPatternWithAi,
-                            onTradeBreakout = { pat ->
-                                viewModel.dismissPatternTooltip()
-                                onTrade(viewModel.buildPatternOrderRoute(pat))
-                            },
-                            onDismiss = viewModel::dismissPatternTooltip,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(horizontal = 10.dp, vertical = 10.dp)
-                        )
+                            }
+                        }
                     }
                 }
             }
@@ -539,6 +812,12 @@ fun ChartScreen(
             }
 
             LegendRow(palette)
+
+            OrderflowSuitePanel(
+                snapshot = state.orderflow,
+                selectedPreset = state.footprintColorPreset,
+                onSelectPreset = viewModel::setFootprintColorPreset
+            )
 
             AiSecondOpinionCard(
                 title = "AI Chart Structure Read",
@@ -584,15 +863,51 @@ fun ChartScreen(
             )
         }
     }
+
+    if (showIndicatorSettings) {
+        ChartIndicatorSettingsSheet(
+            activeIndicators = state.activeIndicators,
+            savedDefaultPreset = state.savedDefaultPreset,
+            hasUnsavedChanges = state.hasUnsavedPresetChanges,
+            presetSavedFeedback = state.presetSavedFeedback,
+            onToggleIndicator = viewModel::toggleIndicator,
+            onSaveAsDefault = viewModel::saveIndicatorsAsDefault,
+            onResetToDefaults = viewModel::resetIndicatorsToDefaultPreset,
+            onDismiss = {
+                viewModel.dismissPresetSavedFeedback()
+                showIndicatorSettings = false
+            }
+        )
+    }
+
+    OptionChainModalSheet(
+        state = state.optionChainModal,
+        spotChartButtonLabel = "Analyze ${state.symbol} 5m Chart",
+        onSelectExpiry = viewModel::selectOptionChainModalExpiry,
+        onRefresh = viewModel::refreshOptionChainModal,
+        onSelectOptionContract = { leg ->
+            viewModel.selectOptionLegForAnalyticalChart(
+                leg = leg,
+                onOpenContractChart = onOpenOptionContractChart,
+                onOpenFallbackOrderTicket = onTrade
+            )
+        },
+        onAnalyzeSpotChart = viewModel::dismissOptionChainModal,
+        onOpenFullOptionChain = onOpenOptionChain,
+        onDismiss = viewModel::dismissOptionChainModal
+    )
 }
 
 private fun isOverlayOn(o: ChartOverlays, key: OverlayKey): Boolean = when (key) {
     OverlayKey.CHART_PATTERNS -> o.chartPatterns
     OverlayKey.RENKO_SUPERTREND -> o.renkoSupertrend
+    OverlayKey.VOLUME -> o.volume
+    OverlayKey.SMA_20 -> o.sma20
     OverlayKey.RED_BAR -> o.redBar
     OverlayKey.FIRST_RED_RANGE -> o.firstRedRange
-    OverlayKey.EMA_9_21 -> o.ema921
-    OverlayKey.EMA_50_200 -> o.ema50200
+    OverlayKey.EMA_9_21 -> o.ema921 || o.ema9 || o.ema21
+    OverlayKey.EMA_50_200 -> o.ema50200 || o.ema50
+    OverlayKey.BOLLINGER -> o.bollinger
     OverlayKey.VWAP -> o.vwap
     OverlayKey.VWAP_BANDS -> o.vwapBands
     OverlayKey.HTF -> o.htfShadow
@@ -690,6 +1005,7 @@ private fun LegendRow(palette: ChartPalette) {
     ChipRow {
         LegendDot("AI Patterns", Color(0xFF00E5A3))
         LegendDot("AI Renko ST", Color(0xFF00E676))
+        LegendDot("SMA20", Color(0xFFFACC15))
         LegendDot("1st Red / 12:45", palette.bear)
         LegendDot("EMA9", palette.cyan)
         LegendDot("EMA21", palette.amber)
@@ -815,6 +1131,7 @@ private fun AiRenkoControlsStrip(
     onAtrSensitivityChange: (Double) -> Unit,
     onAtrPeriodSelect: (Int) -> Unit,
     onToggleAdaptive: () -> Unit,
+    onTogglePriceSource: () -> Unit,
     onReset: () -> Unit
 ) {
     val colors = LocalTradingColors.current
@@ -934,6 +1251,12 @@ private fun AiRenkoControlsStrip(
                     label = { Text(if (config.adaptiveMode) "Adaptive AI: ON" else "Adaptive AI: OFF") },
                     modifier = Modifier.testTag("renko_adaptive_toggle")
                 )
+                FilterChip(
+                    selected = config.priceSource == RenkoPriceSource.HLC3,
+                    onClick = onTogglePriceSource,
+                    label = { Text("Source: ${config.priceSource.label}") },
+                    modifier = Modifier.testTag("renko_price_source_toggle")
+                )
             }
         }
     }
@@ -960,6 +1283,16 @@ private fun AiRenkoSupertrendPanel(a: ChartAnalysis) {
             } ?: "--",
             if (st.isChoppyMarket) colors.amber else colors.bullish
         )
+        KeyValue(
+            "Supertrend(${st.appliedConfig.atrPeriod}, ${String.format(Locale.US, "%.1f", st.appliedConfig.atrSensitivity)}) Confluence",
+            if (st.supertrendConfluent) {
+                "CONFLUENT (${if (st.supertrendBullish) "BULL" else "BEAR"})"
+            } else {
+                "DIVERGENT (Waiting Confirmation)"
+            },
+            if (st.supertrendConfluent) colors.bullish else colors.amber
+        )
+        KeyValue("Price Source", st.appliedConfig.priceSource.label)
         KeyValue(
             "EMA 21/50 Confirmation",
             if (st.emaAligned) "ALIGNED" else "Counter-trend / Neutral",

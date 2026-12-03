@@ -107,6 +107,7 @@ class CandleAggregator @Inject constructor(
             val tfActive = currentBars.getOrPut(symbol) { mutableMapOf() }
 
             Timeframe.entries.forEach { tf ->
+                if (tf.isSubMinute && !tf.isSupportedFor(segment)) return@forEach
                 // If this timeframe still only holds synthetic bootstrap/cached candles whose price level
                 // diverges sharply (>12%) from the incoming live exchange price (e.g. BTC seed $61k vs live $84k),
                 // proportionally rescale the synthetic history so ATR, swing levels, and signals stay in live price scale.
@@ -145,7 +146,9 @@ class CandleAggregator @Inject constructor(
                         val queue = tfHistory.getOrPut(tf) { ArrayDeque() }
                         appendClosedLocked(queue, finalized)
                         completedEvents.add(CompletedCandleEvent(symbol, tf, finalized))
-                        persistCandleAsync(symbol, tf, finalized)
+                        if (!tf.isSubMinute) {
+                            persistCandleAsync(symbol, tf, finalized)
+                        }
                         tfActive[tf] = MutableCandle(bucketStart, price, price, price, price, vol, signedVolume)
                     }
                     bucketStart == existing.bucketStartMillis -> {

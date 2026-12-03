@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.example.data.depth.MarketDepthRepositoryImpl
 import com.example.data.feed.SimulatedFeed
 import com.example.data.feed.live.ActiveFeedInstance
 import com.example.data.feed.live.AngelOnePriceFeed
@@ -23,6 +24,7 @@ import com.example.data.local.InstrumentEntity
 import com.example.data.local.PositionDao
 import com.example.data.local.SeedData
 import com.example.data.local.toDomain
+import com.example.domain.depth.DepthCapability
 import com.example.domain.engine.OptionChainSnapshot
 import com.example.domain.engine.OptionLegQuote
 import com.example.domain.engine.TokenLiveTick
@@ -49,15 +51,59 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class MarketDataRepositoryImpl @Inject constructor(
+class MarketDataRepositoryImpl private constructor(
     private val instrumentDao: InstrumentDao,
     private val positionDao: PositionDao,
     private val accountDao: AccountDao,
     private val simulatedFeed: SimulatedFeed,
     private val feedFactory: LiveFeedFactory,
     private val credentialsStore: SecureBrokerCredentialsStore,
-    private val appScope: CoroutineScope
+    private val appScope: CoroutineScope,
+    private val marketDepthRepository: MarketDepthRepositoryImpl?,
+    @Suppress("UNUSED_PARAMETER") internalTag: Boolean
 ) : MarketDataRepository {
+
+    @Inject
+    constructor(
+        instrumentDao: InstrumentDao,
+        positionDao: PositionDao,
+        accountDao: AccountDao,
+        simulatedFeed: SimulatedFeed,
+        feedFactory: LiveFeedFactory,
+        credentialsStore: SecureBrokerCredentialsStore,
+        appScope: CoroutineScope,
+        marketDepthRepository: MarketDepthRepositoryImpl
+    ) : this(
+        instrumentDao = instrumentDao,
+        positionDao = positionDao,
+        accountDao = accountDao,
+        simulatedFeed = simulatedFeed,
+        feedFactory = feedFactory,
+        credentialsStore = credentialsStore,
+        appScope = appScope,
+        marketDepthRepository = marketDepthRepository,
+        internalTag = true
+    )
+
+    constructor(
+        instrumentDao: InstrumentDao,
+        positionDao: PositionDao,
+        accountDao: AccountDao,
+        simulatedFeed: SimulatedFeed,
+        feedFactory: LiveFeedFactory,
+        credentialsStore: SecureBrokerCredentialsStore,
+        appScope: CoroutineScope
+    ) : this(
+        instrumentDao = instrumentDao,
+        positionDao = positionDao,
+        accountDao = accountDao,
+        simulatedFeed = simulatedFeed,
+        feedFactory = feedFactory,
+        credentialsStore = credentialsStore,
+        appScope = appScope,
+        marketDepthRepository = null,
+        internalTag = false
+    )
 
     private val _ticks = MutableSharedFlow<PriceTick>(extraBufferCapacity = 512)
     override val ticks: Flow<PriceTick> = _ticks.asSharedFlow()
@@ -173,12 +219,13 @@ class MarketDataRepositoryImpl @Inject constructor(
 
     override suspend fun ensureSeeded() {
         if (instrumentDao.count() == 0) {
-            instrumentDao.upsertAll(SeedData.seedInstruments())
+            instrumentDao.upsertAll(SeedData.seedInstruments() + SeedData.extendedSegmentInstruments())
         } else {
             val existingSymbols = instrumentDao.getAllOnce().map { it.symbol }.toSet()
-            val missingStockOptions = SeedData.stockOptionInstruments().filter { it.symbol !in existingSymbols }
-            if (missingStockOptions.isNotEmpty()) {
-                instrumentDao.upsertAll(missingStockOptions)
+            val missingExtras = (SeedData.stockOptionInstruments() + SeedData.extendedSegmentInstruments())
+                .filter { it.symbol !in existingSymbols }
+            if (missingExtras.isNotEmpty()) {
+                instrumentDao.upsertAll(missingExtras)
             }
         }
         if (accountDao.getAccount() == null) {
@@ -221,6 +268,9 @@ class MarketDataRepositoryImpl @Inject constructor(
             if (current != null && current.feedType == feedType) {
                 updated[seg] = current.copy(isEnabled = false)
                 activeInstances.remove(seg)?.stop()
+                if (seg == MarketSegment.CRYPTO) {
+                    marketDepthRepository?.stopCryptoDepth()
+                }
                 segmentLiveStatuses[seg] = LiveConnectionStatus.DISCONNECTED to "Feed disabled"
             }
         }
@@ -247,6 +297,8 @@ class MarketDataRepositoryImpl @Inject constructor(
             put(MarketSegment.BSE, SegmentFeedConfig(MarketSegment.BSE, FeedType.ANGEL_ONE_LIVE, true))
             put(MarketSegment.MCX, SegmentFeedConfig(MarketSegment.MCX, FeedType.ANGEL_ONE_LIVE, true))
             put(MarketSegment.CRYPTO, SegmentFeedConfig(MarketSegment.CRYPTO, FeedType.BINANCE_LIVE, true))
+            put(MarketSegment.US_STOCK, SegmentFeedConfig(MarketSegment.US_STOCK, FeedType.US_STOCKS_LIVE, true))
+            put(MarketSegment.FOREX, SegmentFeedConfig(MarketSegment.FOREX, FeedType.FOREX_LIVE, true))
         }
         _segmentConfigs.value = updated
         credentialsStore.updateSegmentConfigs(updated)
@@ -260,6 +312,12 @@ class MarketDataRepositoryImpl @Inject constructor(
             }
             if (activeInstances[MarketSegment.CRYPTO]?.feedType != FeedType.BINANCE_LIVE) {
                 startSegmentInstance(MarketSegment.CRYPTO, FeedType.BINANCE_LIVE)
+            }
+            if (activeInstances[MarketSegment.US_STOCK]?.feedType != FeedType.US_STOCKS_LIVE) {
+                startSegmentInstance(MarketSegment.US_STOCK, FeedType.US_STOCKS_LIVE)
+            }
+            if (activeInstances[MarketSegment.FOREX]?.feedType != FeedType.FOREX_LIVE) {
+                startSegmentInstance(MarketSegment.FOREX, FeedType.FOREX_LIVE)
             }
         }
         refreshFeedHealthState()
@@ -463,6 +521,7 @@ class MarketDataRepositoryImpl @Inject constructor(
                 instance.stop()
             }
         }
+        marketDepthRepository?.stopCryptoDepth()
     }
 
     fun onAppForeground() {
@@ -502,6 +561,17 @@ class MarketDataRepositoryImpl @Inject constructor(
         }
         activeInstances[segment] = instance
         instance.start()
+
+        if (segment == MarketSegment.CRYPTO) {
+            if (feedType == FeedType.BINANCE_LIVE) {
+                val cryptoSymbols = cachedUniverse
+                    .filter { it.segment == MarketSegment.CRYPTO }
+                    .map { it.symbol }
+                marketDepthRepository?.startCryptoDepth(cryptoSymbols)
+            } else {
+                marketDepthRepository?.stopCryptoDepth()
+            }
+        }
     }
 
     private suspend fun ensureUniverseLoaded() {
@@ -597,9 +667,18 @@ class MarketDataRepositoryImpl @Inject constructor(
                 }
                 )
             val ts = lastTickTimestamps[seg]
+            val activeInstance = activeInstances[seg]
+            val isDelayedFeed = activeInstance?.isDelayedSource ?: cfg.feedType.isDelayedByDefault
+            val depthCap = if (!cfg.isEnabled) {
+                DepthCapability.NONE
+            } else {
+                activeInstance?.depthCapability ?: cfg.feedType.defaultDepthCapability
+            }
+            marketDepthRepository?.updateSegmentCapability(seg, depthCap)
 
             val badge = when {
                 cfg.feedType == FeedType.SIMULATED && cfg.isEnabled -> SegmentBadgeMode.SIMULATED
+                cfg.isEnabled && rawStatus == LiveConnectionStatus.CONNECTED && isDelayedFeed -> SegmentBadgeMode.DELAYED
                 cfg.isEnabled && rawStatus == LiveConnectionStatus.CONNECTED -> SegmentBadgeMode.LIVE
                 seg in openSegs && rawStatus != LiveConnectionStatus.CONNECTING -> {
                     suspendedSet.add(seg)
@@ -614,6 +693,8 @@ class MarketDataRepositoryImpl @Inject constructor(
                 SegmentBadgeMode.SUSPENDED -> "FEED LOST — ${seg.label} risk controls suspended ($rawDetail)"
                 SegmentBadgeMode.DELAYED -> when {
                     !cfg.isEnabled -> "Feed disabled — simulated fallback"
+                    rawStatus == LiveConnectionStatus.CONNECTED && isDelayedFeed ->
+                        rawDetail.ifBlank { "${cfg.feedType.label} — delayed public quotes" }
                     rawStatus == LiveConnectionStatus.CONNECTING && seg in openSegs ->
                         "${cfg.feedType.label} connecting (risk controls paused during handshake)"
                     rawStatus == LiveConnectionStatus.CONNECTING ->
@@ -633,7 +714,8 @@ class MarketDataRepositoryImpl @Inject constructor(
                 } else {
                     rawStatus
                 },
-                isEnabled = cfg.isEnabled
+                isEnabled = cfg.isEnabled,
+                depthCapability = depthCap
             )
         }
 

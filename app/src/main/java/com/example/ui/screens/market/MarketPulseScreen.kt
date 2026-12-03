@@ -45,6 +45,7 @@ fun MarketPulseScreen(
     onBack: () -> Unit,
     onOpenInstrument: (String) -> Unit,
     onOpenChart: (String) -> Unit,
+    onOpenGlobalInstrument: (String) -> Unit = {},
     viewModel: MarketPulseViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -154,7 +155,8 @@ fun MarketPulseScreen(
                 MarketPulseTab.GLOBAL -> GlobalMarketsTab(
                     selectedRegion = state.selectedGlobalRegion,
                     quotes = state.globalMarkets,
-                    onSelectRegion = viewModel::selectGlobalRegion
+                    onSelectRegion = viewModel::selectGlobalRegion,
+                    onSelectGlobalInstrument = { quote -> onOpenGlobalInstrument(quote.symbol) }
                 )
 
                 MarketPulseTab.SCREENER -> StockScreenerTableTab(

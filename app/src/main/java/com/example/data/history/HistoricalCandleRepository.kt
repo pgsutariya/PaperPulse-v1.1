@@ -39,6 +39,8 @@ class HistoricalCandleRepository @Inject constructor(
         return when (instrument.segment) {
             MarketSegment.CRYPTO -> fetchBinance(instrument, tf)
             MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX -> fetchAngel(instrument, tf, nowMillis)
+            MarketSegment.US_STOCK, MarketSegment.FOREX ->
+                Result.failure(UnsupportedOperationException("Historical bars for ${instrument.segment.label} use live/delayed feed aggregation"))
         }
     }
 
@@ -54,6 +56,10 @@ class HistoricalCandleRepository @Inject constructor(
         val symbol = binanceSymbol(instrument)
             ?: return Result.failure(IllegalArgumentException("${instrument.symbol} has no Binance spot history"))
         val (interval, resampleTo) = when (tf) {
+            Timeframe.S1 -> "1s" to null
+            Timeframe.S5 -> "1s" to Timeframe.S5
+            Timeframe.S15 -> "1s" to Timeframe.S15
+            Timeframe.S30 -> "1s" to Timeframe.S30
             Timeframe.M1 -> "1m" to null
             Timeframe.M3 -> "3m" to null
             Timeframe.M5 -> "5m" to null
@@ -88,7 +94,12 @@ class HistoricalCandleRepository @Inject constructor(
     private suspend fun fetchAngel(instrument: Instrument, tf: Timeframe, nowMillis: Long): Result<List<Candle>> {
         val angel = feedFactory.getAngelOneFeed()
             ?: return Result.failure(IllegalStateException("Angel One feed unavailable"))
+        if (tf.isSubMinute) {
+            return Result.failure(IllegalArgumentException("Second-based intervals require tick feed"))
+        }
         val (interval, days, resampleTo) = when (tf) {
+            Timeframe.S1, Timeframe.S5, Timeframe.S15, Timeframe.S30 ->
+                return Result.failure(IllegalArgumentException("Second-based intervals require tick feed"))
             Timeframe.M1 -> Triple("ONE_MINUTE", 7L, null)
             Timeframe.M3 -> Triple("THREE_MINUTE", 15L, null)
             Timeframe.M5 -> Triple("FIVE_MINUTE", 30L, null)

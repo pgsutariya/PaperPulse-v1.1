@@ -218,7 +218,7 @@ object RiskMath {
     ): BigDecimal {
         // Two legs (entry + exit)
         return when (segment) {
-            MarketSegment.CRYPTO -> {
+            MarketSegment.CRYPTO, MarketSegment.US_STOCK, MarketSegment.FOREX -> {
                 turnover.multiply(cryptoFeePercent)
                     .divide(HUNDRED, 2, RoundingMode.HALF_UP)
                     .max(BigDecimal("0.01"))

@@ -79,6 +79,8 @@ object MarketClock {
                 !time.isBefore(INDIA_MARKET_OPEN_TIME) && !time.isAfter(close)
             }
             MarketSegment.CRYPTO -> true
+            MarketSegment.US_STOCK -> !time.isBefore(LocalTime.of(19, 0)) || !time.isAfter(LocalTime.of(1, 30))
+            MarketSegment.FOREX -> true
         }
     }
 
@@ -88,6 +90,8 @@ object MarketClock {
             MarketSegment.MCX -> "23:15 IST"
             MarketSegment.NSE, MarketSegment.BSE ->
                 if (instrumentType == InstrumentType.OPTIONS) "15:40 IST (Options)" else "15:15 IST"
+            MarketSegment.US_STOCK -> "01:15 IST (US Close)"
+            MarketSegment.FOREX -> "23:55 IST (24/5 FX)"
         }
     }
 
@@ -97,6 +101,8 @@ object MarketClock {
             MarketSegment.MCX -> "09:00–23:30 IST"
             MarketSegment.NSE, MarketSegment.BSE ->
                 if (instrumentType == InstrumentType.OPTIONS) "09:15–15:40 IST" else "09:15–15:15 IST"
+            MarketSegment.US_STOCK -> "19:00–01:30 IST (US)"
+            MarketSegment.FOREX -> "24/5 FX Global"
         }
     }
 
@@ -111,7 +117,8 @@ object MarketClock {
         val istNow = nowIst(nowMillis)
         val closeTime = when (segment) {
             MarketSegment.MCX -> MCX_SESSION_CLOSE_TIME
-            MarketSegment.CRYPTO -> LocalTime.of(23, 59, 59)
+            MarketSegment.CRYPTO, MarketSegment.FOREX -> LocalTime.of(23, 59, 59)
+            MarketSegment.US_STOCK -> LocalTime.of(1, 30, 0)
             MarketSegment.NSE, MarketSegment.BSE ->
                 if (instrumentType == InstrumentType.OPTIONS) OPTIONS_SQUARE_OFF_TIME else INTRADAY_SQUARE_OFF_TIME
         }

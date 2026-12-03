@@ -27,8 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Insights
@@ -77,11 +80,13 @@ import com.example.domain.engine.RiskMath
 import com.example.domain.model.Instrument
 import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
+import com.example.domain.options.OptionChainEligibility
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.FeedHealthBadge
 import com.example.ui.components.FeedLostWarningBanner
 import com.example.ui.components.GlobalMarketsHeaderStrip
 import com.example.ui.components.InstrumentTypeBadge
+import com.example.ui.components.OptionChainModalSheet
 import com.example.ui.components.PortfolioPulseHeader
 import com.example.ui.components.PriceAlertsManagerDialog
 import com.example.ui.components.SegmentBadge
@@ -98,18 +103,27 @@ import java.util.Locale
 @Composable
 fun WatchlistScreen(
     onInstrumentClick: (String) -> Unit,
+    onOpenOrderTicket: (String) -> Unit = onInstrumentClick,
     onOpenFeedSettings: () -> Unit,
     onOpenOptionChain: (String) -> Unit = {},
     onOpenNews: () -> Unit = {},
     onOpenMarketPulse: (Int) -> Unit = {},
     onOpenStrategyCoaches: () -> Unit = {},
     onOpenChart: (String) -> Unit = {},
+    onOpenMultiChart: (String?) -> Unit = {},
+    onOpenGoCharting: (String) -> Unit = {},
+    onOpenLipiStudio: (String) -> Unit = {},
+    onOpenGlobalInstrument: (String) -> Unit = {},
+    onOpenQuantDesk: () -> Unit = {},
     viewModel: WatchlistViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val tradingColors = LocalTradingColors.current
     var alertTargetSymbol by remember { mutableStateOf<String?>(null) }
     var showAlertsManager by remember { mutableStateOf(false) }
+    var showCreateWatchlistDialog by remember { mutableStateOf(false) }
+    var renameWatchlistTarget by remember { mutableStateOf<com.example.domain.workspace.WatchlistSummary?>(null) }
+    var showAddSymbolsDialog by remember { mutableStateOf(false) }
+    var showWorkspacesDialog by remember { mutableStateOf(false) }
 
     val alertTargetInstrument = remember(alertTargetSymbol, state.instruments) {
         alertTargetSymbol?.let { sym -> state.instruments.firstOrNull { it.symbol == sym } }
@@ -121,498 +135,55 @@ fun WatchlistScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp)
-    ) {
-        Spacer(Modifier.height(6.dp))
-
-        if (state.globalMarkets.isNotEmpty()) {
-            GlobalMarketsHeaderStrip(
-                quotes = state.globalMarkets,
-                isRefreshing = state.isRefreshingGlobal,
-                onRefresh = viewModel::refreshGlobalMarkets,
-                onOpenGlobalTab = { onOpenMarketPulse(3) }
-            )
-            Spacer(Modifier.height(8.dp))
-        }
-
-        PortfolioPulseHeader(
-            account = state.accountState,
-            unrealisedPnl = state.unrealisedPnl,
-            cryptoUnrealisedPnl = state.cryptoUnrealisedPnl,
-            feedState = state.feedState,
-            istClockText = state.istClockText,
-            onOpenFeedSettings = onOpenFeedSettings,
-            onRefreshLive = viewModel::reconnectFeed,
-            activeFeedType = state.activeFeedType,
-            liveConnectionStatus = state.liveConnectionStatus,
-            riskControlsSuspended = state.riskControlsSuspended
-        )
-
-        if (state.riskControlsSuspended) {
-            Spacer(Modifier.height(10.dp))
-            FeedLostWarningBanner(
-                headline = state.suspendedBannerMessage.ifBlank { "FEED LOST — risk controls suspended" },
-                detail = "Live stream unreachable for open position(s); risk triggers paused to avoid false fills. Other markets remain active. Tap Switch to Simulated to run offline.",
-                onReconnect = viewModel::reconnectFeed,
-                onSwitchToSimulated = viewModel::switchToSimulatedFeed
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        OutlinedTextField(
-            value = state.searchQuery,
-            onValueChange = viewModel::onSearchChange,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("watchlist_search_input"),
-            placeholder = {
-                Text(
-                    if (state.hasAngelOneCredentials) {
-                        "Search live NSE/BSE stocks, NIFTY/BANKNIFTY/SENSEX options..."
-                    } else {
-                        "Search NSE, BSE, Crypto, MCX symbols..."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "Search Instruments"
-                )
-            },
-            trailingIcon = {
-                if (state.searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { viewModel.onSearchChange("") }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Clear search"
-                        )
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surface,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = tradingColors.border
-            )
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        // Live Option Chain (Greeks + OI) Quick Launcher Strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AssistChip(
-                onClick = onOpenStrategyCoaches,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Psychology,
-                        contentDescription = null,
-                        tint = tradingColors.violet,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        text = "AI Coaches",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = tradingColors.violet
-                    )
-                },
-                modifier = Modifier.testTag("watchlist_open_ai_coaches")
-            )
-            AssistChip(
-                onClick = { onOpenMarketPulse(0) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Insights,
-                        contentDescription = null,
-                        tint = tradingColors.bullish,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        text = "Movers & 52W",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = tradingColors.bullish
-                    )
-                },
-                modifier = Modifier.testTag("watchlist_open_movers")
-            )
-            AssistChip(
-                onClick = { onOpenMarketPulse(1) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.GridOn,
-                        contentDescription = null,
-                        tint = tradingColors.amber,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        text = "Heatmap",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = tradingColors.amber
-                    )
-                },
-                modifier = Modifier.testTag("watchlist_open_heatmap")
-            )
-            AssistChip(
-                onClick = { onOpenMarketPulse(2) },
-                label = {
-                    Text(
-                        text = "Market Flow",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = tradingColors.violet
-                    )
-                },
-                modifier = Modifier.testTag("watchlist_open_fii_dii")
-            )
-            AssistChip(
-                onClick = { onOpenMarketPulse(3) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Public,
-                        contentDescription = null,
-                        tint = tradingColors.cryptoCyan,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        text = "Global",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = tradingColors.cryptoCyan
-                    )
-                },
-                modifier = Modifier.testTag("watchlist_open_global_markets")
-            )
-            AssistChip(
-                onClick = { onOpenMarketPulse(4) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.FilterList,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        text = "Screener & Fundamentals",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                },
-                modifier = Modifier.testTag("watchlist_open_screener")
-            )
-            AssistChip(
-                onClick = onOpenNews,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Newspaper,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        text = if (state.filteredWatchlistNews.isNotEmpty()) {
-                            "Watchlist News (${state.filteredWatchlistNews.size})"
-                        } else {
-                            "Watchlist News"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                },
-                modifier = Modifier.testTag("watchlist_open_news_feed")
-            )
-            val activeAlertCount = state.priceAlerts.count { it.isActive }
-            AssistChip(
-                onClick = { showAlertsManager = true },
-                leadingIcon = {
-                    Icon(
-                        imageVector = if (activeAlertCount > 0) {
-                            Icons.Rounded.NotificationsActive
-                        } else {
-                            Icons.Rounded.NotificationsNone
-                        },
-                        contentDescription = null,
-                        tint = if (activeAlertCount > 0) tradingColors.amber else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        text = if (activeAlertCount > 0) "Price Alerts ($activeAlertCount)" else "Price Alerts",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (activeAlertCount > 0) tradingColors.amber else MaterialTheme.colorScheme.primary
-                    )
-                },
-                modifier = Modifier.testTag("watchlist_open_price_alerts")
-            )
-            AssistChip(
-                onClick = { onOpenOptionChain("NIFTY") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.GridOn,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        text = "Live Option Chain (OI & Greeks)",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                },
-                modifier = Modifier.testTag("watchlist_open_option_chain")
-            )
-            listOf("BANKNIFTY", "SENSEX", "NATURALGAS", "CRUDEOIL").forEach { ocSym ->
-                AssistChip(
-                    onClick = { onOpenOptionChain(ocSym) },
-                    label = { Text("$ocSym Chain", style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.testTag("watchlist_chain_${ocSym.lowercase()}")
-                )
-            }
-        }
-
-        if (state.hasAngelOneCredentials) {
-            Spacer(Modifier.height(4.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Bolt,
-                    contentDescription = null,
-                    tint = tradingColors.bullish,
-                    modifier = Modifier.size(16.dp)
-                )
-                listOf(
-                    "NATURALGAS" to ("NATURALGAS" to null),
-                    "NATGASMINI" to ("NATGASMINI" to null),
-                    "CRUDEOIL" to ("CRUDEOIL" to null),
-                    "GOLD" to ("GOLD" to null),
-                    "SILVER" to ("SILVER" to null),
-                    "COPPER" to ("COPPER" to null),
-                    "NIFTY Opt" to ("NIFTY" to InstrumentType.OPTIONS),
-                    "BANKNIFTY Opt" to ("BANKNIFTY" to InstrumentType.OPTIONS),
-                    "SENSEX Opt" to ("SENSEX" to InstrumentType.OPTIONS),
-                    "INFY" to ("INFY" to InstrumentType.STOCK),
-                    "SBIN" to ("SBIN" to InstrumentType.STOCK)
-                ).forEach { (label, pair) ->
-                    AssistChip(
-                        onClick = { viewModel.onQuickLiveSearch(pair.first, pair.second) },
-                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.testTag("quick_live_${label.lowercase().replace(" ", "_")}")
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        // Market segment filter row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = state.selectedSegment == null,
-                onClick = { viewModel.onSegmentSelected(null) },
-                label = { Text("All Markets") },
-                modifier = Modifier.testTag("filter_segment_all"),
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.primary
-                )
-            )
-            MarketSegment.entries.forEach { segment ->
-                FilterChip(
-                    selected = state.selectedSegment == segment,
-                    onClick = { viewModel.onSegmentSelected(segment) },
-                    label = { Text(segment.label) },
-                    modifier = Modifier.testTag("filter_segment_${segment.name.lowercase()}"),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.primary
-                    )
-                )
-            }
-        }
-
-        // Instrument type filter row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = state.selectedType == null,
-                onClick = { viewModel.onTypeSelected(null) },
-                label = { Text("All Types") },
-                modifier = Modifier.testTag("filter_type_all")
-            )
-            InstrumentType.entries.forEach { type ->
-                FilterChip(
-                    selected = state.selectedType == type,
-                    onClick = { viewModel.onTypeSelected(type) },
-                    label = { Text(type.fullLabel) },
-                    modifier = Modifier.testTag("filter_type_${type.name.lowercase()}")
-                )
-            }
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        val showLiveSection = state.isLiveSearching || state.liveSearchResults.isNotEmpty() || state.liveSearchError != null
-
-        if (state.instruments.isEmpty() && !showLiveSection) {
-            EmptyStatePanel(
-                icon = Icons.AutoMirrored.Rounded.TrendingUp,
-                title = "No matching instruments",
-                subtitle = if (state.hasAngelOneCredentials) {
-                    "Type at least 2 characters (e.g. NIFTY, BANKNIFTY, INFY, SENSEX) to search live Angel One stocks & index options."
-                } else {
-                    "Try clearing your market or type filters to browse NSE, BSE, Crypto, and MCX."
-                }
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (showLiveSection) {
-                    item(key = "live_search_header") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "ANGEL ONE LIVE SEARCH (TAP TO ADD & TRADE)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tradingColors.bullish,
-                                fontWeight = FontWeight.Bold
-                            )
-                            if (state.isLiveSearching) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            }
-                        }
-                    }
-
-                    state.liveSearchError?.let { err ->
-                        item(key = "live_search_error") {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = err,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(10.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    items(state.liveSearchResults, key = { "live_${it.exchange}_${it.symbolToken}" }) { result ->
-                        LiveSearchResultCard(
-                            result = result,
-                            isAdding = state.addingToken == result.symbolToken,
-                            onAddAndTrade = { viewModel.addAndOpenLiveInstrument(result) }
-                        )
-                    }
-                }
-
-                if (!showLiveSection && state.watchlistNewsSymbols.isNotEmpty()) {
-                    item(key = "watchlist_grounded_news_section") {
-                        WatchlistNewsFeedSection(
-                            feedState = state.watchlistNewsState,
-                            watchlistSymbols = state.watchlistNewsSymbols,
-                            selectedNewsSymbol = state.selectedNewsSymbol,
-                            articles = state.filteredWatchlistNews,
-                            onSelectNewsSymbol = viewModel::onSelectNewsSymbol,
-                            onRefreshGrounded = { sym -> viewModel.refreshWatchlistNews(focusSymbol = sym, force = true) },
-                            onOpenSymbol = onInstrumentClick,
-                            onOpenFullFeed = onOpenNews
-                        )
-                    }
-                }
-
-                if (state.instruments.isNotEmpty() && showLiveSection) {
-                    item(key = "watchlist_saved_header") {
-                        Text(
-                            text = "MY WATCHLIST",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                }
-
-                items(state.instruments, key = { it.symbol }) { instrument ->
-                    val badge = state.segmentStatuses[instrument.segment]?.badge ?: SegmentBadgeMode.SIMULATED
-                    val activeAlerts = state.activeAlertsBySymbol[instrument.symbol].orEmpty()
-                    val hasFundamentals = instrument.symbol.uppercase(Locale.US) in state.fundamentalSymbols
-                    InstrumentRowCard(
-                        instrument = instrument,
-                        feedBadge = badge,
-                        activeAlerts = activeAlerts,
-                        canShowFundamentals = hasFundamentals,
-                        onClick = { onInstrumentClick(instrument.symbol) },
-                        onSetPriceAlert = { alertTargetSymbol = instrument.symbol },
-                        onFilterNewsForSymbol = { viewModel.onSelectNewsSymbol(instrument.symbol) },
-                        onOpenFundamentals = { viewModel.openFundamentals(instrument.symbol) }
-                    )
-                }
+    LaunchedEffect(Unit) {
+        viewModel.openWorkspaceChartEvents.collect { loadedWorkspace ->
+            if (loadedWorkspace.chartCells.size > 1) {
+                onOpenMultiChart(loadedWorkspace.id)
             }
         }
     }
+
+    WatchlistScreenContent(
+        state = state,
+        onSearchChange = viewModel::onSearchChange,
+        onSegmentSelected = viewModel::onSegmentSelected,
+        onTypeSelected = viewModel::onTypeSelected,
+        onQuickLiveSearch = viewModel::onQuickLiveSearch,
+        onAddAndOpenLiveInstrument = viewModel::addAndOpenLiveInstrument,
+        onInstrumentClick = onInstrumentClick,
+        onOpenOrderTicket = onOpenOrderTicket,
+        onSetPriceAlertClick = { alertTargetSymbol = it },
+        onOpenAlertsManager = { showAlertsManager = true },
+        onSelectNewsSymbol = viewModel::onSelectNewsSymbol,
+        onRefreshWatchlistNews = { sym -> viewModel.refreshWatchlistNews(focusSymbol = sym, force = true) },
+        onOpenFundamentals = viewModel::openFundamentals,
+        onRefreshGlobalMarkets = viewModel::refreshGlobalMarkets,
+        onReconnectFeed = viewModel::reconnectFeed,
+        onSwitchToSimulatedFeed = viewModel::switchToSimulatedFeed,
+        onOpenFeedSettings = onOpenFeedSettings,
+        onOpenOptionChain = viewModel::openOptionChainModal,
+        onOpenNews = onOpenNews,
+        onOpenMarketPulse = onOpenMarketPulse,
+        onOpenStrategyCoaches = onOpenStrategyCoaches,
+        onSelectWatchlist = viewModel::selectWatchlist,
+        onOpenCreateWatchlist = { showCreateWatchlistDialog = true },
+        onOpenRenameWatchlist = { renameWatchlistTarget = it },
+        onDeleteWatchlist = viewModel::deleteWatchlist,
+        onOpenAddSymbols = { showAddSymbolsDialog = true },
+        onRemoveFromActiveWatchlist = { sym -> viewModel.toggleSymbolInActiveWatchlist(sym, shouldAdd = false) },
+        onOpenWorkspaces = { showWorkspacesDialog = true },
+        onOpenMultiChart = { onOpenMultiChart(null) },
+        onOpenGoCharting = {
+            val defaultSym = state.instruments.firstOrNull()?.symbol ?: "RELIANCE"
+            onOpenGoCharting(defaultSym)
+        },
+        onOpenLipiStudio = {
+            val defaultSym = state.instruments.firstOrNull()?.symbol ?: "RELIANCE"
+            onOpenLipiStudio(defaultSym)
+        },
+        onOpenGlobalInstrument = onOpenGlobalInstrument,
+        onOpenQuantDesk = onOpenQuantDesk
+    )
 
     if (alertTargetInstrument != null) {
         val alertsForSymbol = state.priceAlerts.filter { it.symbol == alertTargetInstrument.symbol }
@@ -653,10 +224,701 @@ fun WatchlistScreen(
             },
             onTradeNow = {
                 viewModel.closeFundamentals()
-                onInstrumentClick(stock.symbol)
+                onOpenOrderTicket(stock.symbol)
             },
             onDismiss = viewModel::closeFundamentals
         )
+    }
+
+    OptionChainModalSheet(
+        state = state.optionChainModal,
+        spotChartButtonLabel = "Analyze ${state.optionChainModal.underlying} 5m Chart",
+        onSelectExpiry = viewModel::selectOptionChainModalExpiry,
+        onRefresh = viewModel::refreshOptionChainModal,
+        onSelectOptionContract = { leg ->
+            viewModel.selectOptionLegForAnalyticalChart(
+                leg = leg,
+                onOpenContractChart = onOpenChart
+            )
+        },
+        onAnalyzeSpotChart = {
+            val underlying = state.optionChainModal.underlying
+            viewModel.dismissOptionChainModal()
+            if (underlying.isNotBlank()) {
+                onOpenChart(underlying)
+            }
+        },
+        onOpenFullOptionChain = onOpenOptionChain,
+        onDismiss = viewModel::dismissOptionChainModal
+    )
+
+    if (showCreateWatchlistDialog) {
+        CreateOrRenameWatchlistDialog(
+            title = "New Watchlist (${state.watchlists.size}/${state.workspacePolicy.maxWatchlists})",
+            confirmLabel = "Create",
+            onConfirm = viewModel::createWatchlist,
+            onDismiss = { showCreateWatchlistDialog = false }
+        )
+    }
+
+    renameWatchlistTarget?.let { target ->
+        CreateOrRenameWatchlistDialog(
+            title = "Rename Watchlist",
+            initialName = target.name,
+            confirmLabel = "Rename",
+            onConfirm = { newName -> viewModel.renameWatchlist(target.id, newName) },
+            onDismiss = { renameWatchlistTarget = null }
+        )
+    }
+
+    if (showAddSymbolsDialog) {
+        val activeName = state.watchlists.firstOrNull { it.id == state.activeWatchlistId }?.name ?: "Watchlist"
+        AddSymbolsToWatchlistDialog(
+            watchlistName = activeName,
+            allInstruments = state.allUniverseInstruments,
+            memberSymbols = state.activeWatchlistSymbols,
+            maxSymbols = state.workspacePolicy.maxSymbolsPerWatchlist,
+            onToggleSymbol = viewModel::toggleSymbolInActiveWatchlist,
+            onDismiss = { showAddSymbolsDialog = false }
+        )
+    }
+
+    if (showWorkspacesDialog) {
+        val activeWlName = state.watchlists.firstOrNull { it.id == state.activeWatchlistId }?.name ?: "Workspace"
+        SavedWorkspacesDialog(
+            workspaces = state.savedWorkspaces,
+            maxWorkspaces = state.workspacePolicy.maxSavedWorkspaces,
+            defaultSaveName = "$activeWlName Desk",
+            onSaveWorkspace = viewModel::saveCurrentWorkspace,
+            onLoadWorkspace = { ws ->
+                viewModel.loadWorkspace(ws.id)
+                showWorkspacesDialog = false
+            },
+            onDeleteWorkspace = viewModel::deleteWorkspace,
+            onDismiss = { showWorkspacesDialog = false }
+        )
+    }
+}
+
+/**
+ * Single vertical scroll unit for the entire Watchlist page: header, global markets strip,
+ * search bar, horizontally scrollable filter chip rows, live search results, news, and
+ * instrument rows all live inside ONE LazyColumn.
+ */
+@Composable
+fun WatchlistScreenContent(
+    state: WatchlistUiState,
+    onSearchChange: (String) -> Unit,
+    onSegmentSelected: (MarketSegment?) -> Unit,
+    onTypeSelected: (InstrumentType?) -> Unit,
+    onQuickLiveSearch: (String, InstrumentType?) -> Unit,
+    onAddAndOpenLiveInstrument: (AngelScripSearchResult) -> Unit,
+    onInstrumentClick: (String) -> Unit,
+    onOpenOrderTicket: (String) -> Unit = onInstrumentClick,
+    onSetPriceAlertClick: (String) -> Unit,
+    onOpenAlertsManager: () -> Unit,
+    onSelectNewsSymbol: (String?) -> Unit,
+    onRefreshWatchlistNews: (String?) -> Unit,
+    onOpenFundamentals: (String) -> Unit,
+    onRefreshGlobalMarkets: () -> Unit,
+    onReconnectFeed: () -> Unit,
+    onSwitchToSimulatedFeed: () -> Unit,
+    onOpenFeedSettings: () -> Unit,
+    onOpenOptionChain: (String) -> Unit,
+    onOpenNews: () -> Unit,
+    onOpenMarketPulse: (Int) -> Unit,
+    onOpenStrategyCoaches: () -> Unit,
+    onSelectWatchlist: (String) -> Unit = {},
+    onOpenCreateWatchlist: () -> Unit = {},
+    onOpenRenameWatchlist: (com.example.domain.workspace.WatchlistSummary) -> Unit = {},
+    onDeleteWatchlist: (String) -> Unit = {},
+    onOpenAddSymbols: () -> Unit = {},
+    onRemoveFromActiveWatchlist: (String) -> Unit = {},
+    onOpenWorkspaces: () -> Unit = {},
+    onOpenMultiChart: () -> Unit = {},
+    onOpenGoCharting: () -> Unit = {},
+    onOpenLipiStudio: () -> Unit = {},
+    onOpenGlobalInstrument: (String) -> Unit = {},
+    onOpenQuantDesk: () -> Unit = {}
+) {
+    val tradingColors = LocalTradingColors.current
+    val showLiveSection = state.isLiveSearching || state.liveSearchResults.isNotEmpty() || state.liveSearchError != null
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("watchlist_lazy_column"),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Phase 6.1 & 6.2 Watchlist Switcher + Workspaces + Multi-Chart bar at top of Watchlist screen
+        item(key = "watchlist_switcher_header") {
+            WatchlistSwitcherBar(
+                watchlists = state.watchlists,
+                activeWatchlistId = state.activeWatchlistId,
+                activeSymbolCount = state.activeWatchlistSymbols.size,
+                savedWorkspacesCount = state.savedWorkspaces.size,
+                policy = state.workspacePolicy,
+                onSelectWatchlist = onSelectWatchlist,
+                onOpenCreateWatchlist = onOpenCreateWatchlist,
+                onOpenRenameWatchlist = onOpenRenameWatchlist,
+                onDeleteWatchlist = onDeleteWatchlist,
+                onOpenAddSymbols = onOpenAddSymbols,
+                onOpenWorkspaces = onOpenWorkspaces,
+                onOpenMultiChart = onOpenMultiChart
+            )
+        }
+
+        if (state.globalMarkets.isNotEmpty()) {
+            item(key = "watchlist_global_markets") {
+                GlobalMarketsHeaderStrip(
+                    quotes = state.globalMarkets,
+                    isRefreshing = state.isRefreshingGlobal,
+                    onRefresh = onRefreshGlobalMarkets,
+                    onOpenGlobalTab = { onOpenMarketPulse(3) },
+                    onSelectGlobalInstrument = { quote -> onOpenGlobalInstrument(quote.symbol) }
+                )
+            }
+        }
+
+        item(key = "watchlist_portfolio_header") {
+            PortfolioPulseHeader(
+                account = state.accountState,
+                unrealisedPnl = state.unrealisedPnl,
+                cryptoUnrealisedPnl = state.cryptoUnrealisedPnl,
+                feedState = state.feedState,
+                istClockText = state.istClockText,
+                onOpenFeedSettings = onOpenFeedSettings,
+                onRefreshLive = onReconnectFeed,
+                activeFeedType = state.activeFeedType,
+                liveConnectionStatus = state.liveConnectionStatus,
+                riskControlsSuspended = state.riskControlsSuspended
+            )
+        }
+
+        if (state.riskControlsSuspended) {
+            item(key = "watchlist_feed_lost_banner") {
+                FeedLostWarningBanner(
+                    headline = state.suspendedBannerMessage.ifBlank { "FEED LOST — risk controls suspended" },
+                    detail = "Live stream unreachable for open position(s); risk triggers paused to avoid false fills. Other markets remain active. Tap Switch to Simulated to run offline.",
+                    onReconnect = onReconnectFeed,
+                    onSwitchToSimulated = onSwitchToSimulatedFeed
+                )
+            }
+        }
+
+        item(key = "watchlist_search_bar") {
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = onSearchChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("watchlist_search_input"),
+                placeholder = {
+                    Text(
+                        if (state.hasAngelOneCredentials) {
+                            "Search live NSE/BSE stocks, NIFTY/BANKNIFTY/SENSEX options..."
+                        } else {
+                            "Search NSE, BSE, Crypto, MCX symbols..."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Search Instruments"
+                    )
+                },
+                trailingIcon = {
+                    if (state.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchChange("") }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search"
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = tradingColors.border
+                )
+            )
+        }
+
+        item(key = "watchlist_quick_launch_strip") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AssistChip(
+                    onClick = onOpenGoCharting,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.CandlestickChart,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "GoCharting OSS",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier.testTag("watchlist_open_gocharting")
+                )
+                AssistChip(
+                    onClick = onOpenLipiStudio,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Code,
+                            contentDescription = null,
+                            tint = tradingColors.amber,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Lipi & Drawings",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tradingColors.amber
+                        )
+                    },
+                    modifier = Modifier.testTag("watchlist_open_lipi_studio")
+                )
+                AssistChip(
+                    onClick = onOpenStrategyCoaches,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Psychology,
+                            contentDescription = null,
+                            tint = tradingColors.violet,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "AI Coaches",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tradingColors.violet
+                        )
+                    },
+                    modifier = Modifier.testTag("watchlist_open_ai_coaches")
+                )
+                AssistChip(
+                    onClick = { onOpenMarketPulse(0) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Insights,
+                            contentDescription = null,
+                            tint = tradingColors.bullish,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Movers & 52W",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tradingColors.bullish
+                        )
+                    },
+                    modifier = Modifier.testTag("watchlist_open_movers")
+                )
+                AssistChip(
+                    onClick = { onOpenMarketPulse(1) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.GridOn,
+                            contentDescription = null,
+                            tint = tradingColors.amber,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Heatmap",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tradingColors.amber
+                        )
+                    },
+                    modifier = Modifier.testTag("watchlist_open_heatmap")
+                )
+                AssistChip(
+                    onClick = { onOpenMarketPulse(2) },
+                    label = {
+                        Text(
+                            text = "Market Flow",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tradingColors.violet
+                        )
+                    },
+                    modifier = Modifier.testTag("watchlist_open_fii_dii")
+                )
+                AssistChip(
+                    onClick = { onOpenMarketPulse(3) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Public,
+                            contentDescription = null,
+                            tint = tradingColors.cryptoCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Global",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tradingColors.cryptoCyan
+                        )
+                    },
+                    modifier = Modifier.testTag("watchlist_open_global_markets")
+                )
+                AssistChip(
+                    onClick = onOpenQuantDesk,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoGraph,
+                            contentDescription = null,
+                            tint = tradingColors.bullish,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Quant & Growthvista",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tradingColors.bullish
+                        )
+                    },
+                    modifier = Modifier.testTag("watchlist_open_quant_desk")
+                )
+                AssistChip(
+                    onClick = { onOpenMarketPulse(4) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.FilterList,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Screener & Fundamentals",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier.testTag("watchlist_open_screener")
+                )
+                AssistChip(
+                    onClick = onOpenNews,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Newspaper,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = if (state.filteredWatchlistNews.isNotEmpty()) {
+                                "Watchlist News (${state.filteredWatchlistNews.size})"
+                            } else {
+                                "Watchlist News"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier.testTag("watchlist_open_news_feed")
+                )
+                val activeAlertCount = state.priceAlerts.count { it.isActive }
+                AssistChip(
+                    onClick = onOpenAlertsManager,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (activeAlertCount > 0) {
+                                Icons.Rounded.NotificationsActive
+                            } else {
+                                Icons.Rounded.NotificationsNone
+                            },
+                            contentDescription = null,
+                            tint = if (activeAlertCount > 0) tradingColors.amber else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = if (activeAlertCount > 0) "Price Alerts ($activeAlertCount)" else "Price Alerts",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (activeAlertCount > 0) tradingColors.amber else MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier.testTag("watchlist_open_price_alerts")
+                )
+                AssistChip(
+                    onClick = { onOpenOptionChain("NIFTY") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.GridOn,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Live Option Chain (OI & Greeks)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier.testTag("watchlist_open_option_chain")
+                )
+                listOf("BANKNIFTY", "SENSEX", "NATURALGAS", "CRUDEOIL").forEach { ocSym ->
+                    AssistChip(
+                        onClick = { onOpenOptionChain(ocSym) },
+                        label = { Text("$ocSym Chain", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("watchlist_chain_${ocSym.lowercase()}")
+                    )
+                }
+            }
+        }
+
+        if (state.hasAngelOneCredentials) {
+            item(key = "watchlist_angel_quick_strip") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        tint = tradingColors.bullish,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    listOf(
+                        "NATURALGAS" to ("NATURALGAS" to null),
+                        "NATGASMINI" to ("NATGASMINI" to null),
+                        "CRUDEOIL" to ("CRUDEOIL" to null),
+                        "GOLD" to ("GOLD" to null),
+                        "SILVER" to ("SILVER" to null),
+                        "COPPER" to ("COPPER" to null),
+                        "NIFTY Opt" to ("NIFTY" to InstrumentType.OPTIONS),
+                        "BANKNIFTY Opt" to ("BANKNIFTY" to InstrumentType.OPTIONS),
+                        "SENSEX Opt" to ("SENSEX" to InstrumentType.OPTIONS),
+                        "INFY" to ("INFY" to InstrumentType.STOCK),
+                        "SBIN" to ("SBIN" to InstrumentType.STOCK)
+                    ).forEach { (label, pair) ->
+                        AssistChip(
+                            onClick = { onQuickLiveSearch(pair.first, pair.second) },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("quick_live_${label.lowercase().replace(" ", "_")}")
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "watchlist_segment_chips") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("watchlist_segment_chip_row"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = state.selectedSegment == null,
+                    onClick = { onSegmentSelected(null) },
+                    label = { Text("All Markets") },
+                    modifier = Modifier.testTag("filter_segment_all"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.primary
+                    )
+                )
+                MarketSegment.entries.forEach { segment ->
+                    FilterChip(
+                        selected = state.selectedSegment == segment,
+                        onClick = { onSegmentSelected(segment) },
+                        label = { Text(segment.label) },
+                        modifier = Modifier.testTag("filter_segment_${segment.name.lowercase()}"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary
+                        )
+                    )
+                }
+            }
+        }
+
+        item(key = "watchlist_type_chips") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("watchlist_type_chip_row"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = state.selectedType == null,
+                    onClick = { onTypeSelected(null) },
+                    label = { Text("All Types") },
+                    modifier = Modifier.testTag("filter_type_all")
+                )
+                InstrumentType.entries.forEach { type ->
+                    FilterChip(
+                        selected = state.selectedType == type,
+                        onClick = { onTypeSelected(type) },
+                        label = { Text(type.fullLabel) },
+                        modifier = Modifier.testTag("filter_type_${type.name.lowercase()}")
+                    )
+                }
+            }
+        }
+
+        if (state.instruments.isEmpty() && !showLiveSection) {
+            item(key = "watchlist_empty_state") {
+                EmptyStatePanel(
+                    icon = Icons.AutoMirrored.Rounded.TrendingUp,
+                    title = "No matching instruments",
+                    subtitle = if (state.hasAngelOneCredentials) {
+                        "Type at least 2 characters (e.g. NIFTY, BANKNIFTY, INFY, SENSEX) to search live Angel One stocks & index options."
+                    } else {
+                        "Try clearing your market or type filters to browse NSE, BSE, Crypto, and MCX."
+                    }
+                )
+            }
+        } else {
+            if (showLiveSection) {
+                item(key = "live_search_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "ANGEL ONE LIVE SEARCH (TAP TO ADD & TRADE)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tradingColors.bullish,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (state.isLiveSearching) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp
+                            )
+                        }
+                    }
+                }
+
+                state.liveSearchError?.let { err ->
+                    item(key = "live_search_error") {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+
+                items(state.liveSearchResults, key = { "live_${it.exchange}_${it.symbolToken}" }) { result ->
+                    LiveSearchResultCard(
+                        result = result,
+                        isAdding = state.addingToken == result.symbolToken,
+                        onAddAndTrade = { onAddAndOpenLiveInstrument(result) }
+                    )
+                }
+            }
+
+            if (!showLiveSection && state.watchlistNewsSymbols.isNotEmpty()) {
+                item(key = "watchlist_grounded_news_section") {
+                    WatchlistNewsFeedSection(
+                        feedState = state.watchlistNewsState,
+                        watchlistSymbols = state.watchlistNewsSymbols,
+                        selectedNewsSymbol = state.selectedNewsSymbol,
+                        articles = state.filteredWatchlistNews,
+                        onSelectNewsSymbol = onSelectNewsSymbol,
+                        onRefreshGrounded = onRefreshWatchlistNews,
+                        onOpenSymbol = onInstrumentClick,
+                        onOpenFullFeed = onOpenNews
+                    )
+                }
+            }
+
+            if (state.instruments.isNotEmpty() && showLiveSection) {
+                item(key = "watchlist_saved_header") {
+                    Text(
+                        text = "MY WATCHLIST",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+
+            items(state.instruments, key = { it.symbol }) { instrument ->
+                val badge = state.segmentStatuses[instrument.segment]?.badge ?: SegmentBadgeMode.SIMULATED
+                val activeAlerts = state.activeAlertsBySymbol[instrument.symbol].orEmpty()
+                val hasFundamentals = instrument.symbol.uppercase(Locale.US) in state.fundamentalSymbols
+                val optionChainUnderlying = remember(instrument.symbol, instrument.segment, instrument.type) {
+                    OptionChainEligibility.resolveUnderlying(instrument)
+                }
+                InstrumentRowCard(
+                    instrument = instrument,
+                    feedBadge = badge,
+                    activeAlerts = activeAlerts,
+                    canShowFundamentals = hasFundamentals,
+                    optionChainUnderlying = optionChainUnderlying,
+                    onClick = { onInstrumentClick(instrument.symbol) },
+                    onOpenOrderTicket = { onOpenOrderTicket(instrument.symbol) },
+                    onSetPriceAlert = { onSetPriceAlertClick(instrument.symbol) },
+                    onFilterNewsForSymbol = { onSelectNewsSymbol(instrument.symbol) },
+                    onOpenFundamentals = { onOpenFundamentals(instrument.symbol) },
+                    onOpenOptionChain = { optionChainUnderlying?.let(onOpenOptionChain) },
+                    onRemoveFromWatchlist = { onRemoveFromActiveWatchlist(instrument.symbol) }
+                )
+            }
+        }
     }
 }
 
@@ -777,10 +1039,14 @@ private fun InstrumentRowCard(
     feedBadge: SegmentBadgeMode,
     activeAlerts: List<PriceAlert>,
     canShowFundamentals: Boolean,
+    optionChainUnderlying: String?,
     onClick: () -> Unit,
+    onOpenOrderTicket: () -> Unit = onClick,
     onSetPriceAlert: () -> Unit,
     onFilterNewsForSymbol: () -> Unit,
-    onOpenFundamentals: () -> Unit
+    onOpenFundamentals: () -> Unit,
+    onOpenOptionChain: () -> Unit,
+    onRemoveFromWatchlist: () -> Unit = {}
 ) {
     val tradingColors = LocalTradingColors.current
     val isPositive = instrument.changePercent >= BigDecimal.ZERO
@@ -850,6 +1116,34 @@ private fun InstrumentRowCard(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                             )
+                        }
+                        if (optionChainUnderlying != null) {
+                            Surface(
+                                onClick = onOpenOptionChain,
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                modifier = Modifier.testTag("instrument_oc_shortcut_${instrument.symbol}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GridOn,
+                                        contentDescription = "Open Option Chain for $optionChainUnderlying",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = "OC",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
                         }
                     }
                     Spacer(Modifier.height(6.dp))
@@ -984,7 +1278,7 @@ private fun InstrumentRowCard(
                 modifier = Modifier.testTag("context_menu_set_alert_${instrument.symbol}")
             )
             DropdownMenuItem(
-                text = { Text("Open Chart & Trade") },
+                text = { Text("5m Analytical Chart") },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
@@ -996,8 +1290,40 @@ private fun InstrumentRowCard(
                     showContextMenu = false
                     onClick()
                 },
+                modifier = Modifier.testTag("context_menu_chart_${instrument.symbol}")
+            )
+            DropdownMenuItem(
+                text = { Text("Order Ticket / Trade") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = tradingColors.bullish
+                    )
+                },
+                onClick = {
+                    showContextMenu = false
+                    onOpenOrderTicket()
+                },
                 modifier = Modifier.testTag("context_menu_trade_${instrument.symbol}")
             )
+            if (optionChainUnderlying != null) {
+                DropdownMenuItem(
+                    text = { Text("Option Chain ($optionChainUnderlying)", fontWeight = FontWeight.SemiBold) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.GridOn,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    onClick = {
+                        showContextMenu = false
+                        onOpenOptionChain()
+                    },
+                    modifier = Modifier.testTag("context_menu_option_chain_${instrument.symbol}")
+                )
+            }
             if (canShowFundamentals) {
                 DropdownMenuItem(
                     text = { Text("Fundamental Analysis & Quarters", fontWeight = FontWeight.Medium) },
@@ -1029,6 +1355,21 @@ private fun InstrumentRowCard(
                     onFilterNewsForSymbol()
                 },
                 modifier = Modifier.testTag("context_menu_news_${instrument.symbol}")
+            )
+            DropdownMenuItem(
+                text = { Text("Remove from Watchlist", color = tradingColors.bearish) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = tradingColors.bearish
+                    )
+                },
+                onClick = {
+                    showContextMenu = false
+                    onRemoveFromWatchlist()
+                },
+                modifier = Modifier.testTag("context_menu_remove_wl_${instrument.symbol}")
             )
         }
     }

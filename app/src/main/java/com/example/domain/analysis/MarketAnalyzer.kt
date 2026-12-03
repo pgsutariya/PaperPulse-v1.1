@@ -1,7 +1,10 @@
 package com.example.domain.analysis
 
 import com.example.domain.model.MarketSegment
+import com.example.domain.signal.BollingerBandPoint
 import com.example.domain.signal.Candle
+import com.example.domain.signal.MacdPoint
+import com.example.domain.signal.StochPoint
 import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.signal.Timeframe
 import kotlin.math.abs
@@ -39,6 +42,7 @@ data class ChartAnalysis(
     val timeframe: Timeframe,
     val segment: MarketSegment?,
     val ema9: List<Double?>,
+    val ema20: List<Double?> = emptyList(),
     val ema21: List<Double?>,
     val ema50: List<Double?>,
     val ema200: List<Double?>,
@@ -63,7 +67,11 @@ data class ChartAnalysis(
     val killZone: SessionCalendar.KillZone?,
     val renkoSupertrend: AiRenkoSupertrendSnapshot = AiRenkoSupertrendSnapshot(),
     val redBar: RedBarSnapshot = RedBarSnapshot(),
-    val chartPatterns: List<DetectedChartPattern> = emptyList()
+    val chartPatterns: List<DetectedChartPattern> = emptyList(),
+    val sma20: List<Double?> = emptyList(),
+    val bollingerBands: List<BollingerBandPoint?> = emptyList(),
+    val macd: List<MacdPoint?> = emptyList(),
+    val stochastic: List<StochPoint?> = emptyList()
 ) {
     val lastClose: Double get() = candles.lastOrNull()?.close ?: 0.0
     val volumeAboveMa: Boolean
@@ -161,6 +169,7 @@ object MarketAnalyzer {
             timeframe = timeframe,
             segment = segment,
             ema9 = TechnicalIndicators.ema(closes, 9),
+            ema20 = TechnicalIndicators.ema(closes, 20),
             ema21 = ema21Series,
             ema50 = ema50Series,
             ema200 = TechnicalIndicators.ema(closes, 200),
@@ -202,7 +211,11 @@ object MarketAnalyzer {
             },
             renkoSupertrend = renkoSupertrend,
             redBar = redBar,
-            chartPatterns = chartPatterns
+            chartPatterns = chartPatterns,
+            sma20 = TechnicalIndicators.sma(closes, 20),
+            bollingerBands = TechnicalIndicators.bollingerBands(closes, 20, 2.0),
+            macd = TechnicalIndicators.macd(closes, 12, 26, 9),
+            stochastic = TechnicalIndicators.stochastic(candles, 14, 3)
         )
     }
 

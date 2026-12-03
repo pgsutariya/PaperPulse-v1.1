@@ -318,6 +318,15 @@ class PublicMarketQuotePoller @Inject constructor(
                 else -> null
             }
             MarketSegment.CRYPTO -> null
+            MarketSegment.US_STOCK -> {
+                val base = sym.removePrefix("US:")
+                if (base.isNotBlank()) YahooMapping(base, "US Delayed Public") else null
+            }
+            MarketSegment.FOREX -> {
+                com.example.data.feed.live.ForexPriceFeed.toVendorFxTicker(sym)?.let { ticker ->
+                    YahooMapping(ticker, "FX Delayed Public")
+                }
+            }
         }
     }
 

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.chart.ChartIndicatorPreset
 import com.example.domain.model.FeedSourceType
 import com.example.domain.model.TradingConfig
 import com.example.domain.strategy.WorkbenchState
@@ -21,10 +22,17 @@ import javax.inject.Singleton
 
 private val Context.dataStore by preferencesDataStore(name = "paperpulse_prefs")
 
+/** Persistence contract for the user's saved default chart indicator preset. */
+interface ChartIndicatorPresetStore {
+    val chartIndicatorPresetFlow: Flow<ChartIndicatorPreset>
+    suspend fun updateChartIndicatorPreset(preset: ChartIndicatorPreset)
+    suspend fun resetChartIndicatorPreset()
+}
+
 @Singleton
 class TradingPreferencesRepository @Inject constructor(
     @ApplicationContext private val context: Context
-) {
+) : ChartIndicatorPresetStore {
     private object Keys {
         val SLIPPAGE_BPS = intPreferencesKey("slippage_bps")
         val FLAT_BROKERAGE = stringPreferencesKey("flat_brokerage")
@@ -39,6 +47,7 @@ class TradingPreferencesRepository @Inject constructor(
         val CHART_ENGINE = stringPreferencesKey("chart_engine")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val STRATEGY_WORKBENCH = stringPreferencesKey("strategy_workbench")
+        val CHART_INDICATOR_PRESET = stringPreferencesKey("chart_indicator_preset")
     }
 
     // Lenient on decode so a blob written by an older build - or a half-written one -
@@ -98,6 +107,26 @@ class TradingPreferencesRepository @Inject constructor(
     suspend fun updateWorkbench(state: WorkbenchState) {
         val encoded = workbenchJson.encodeToString(WorkbenchState.serializer(), state)
         context.dataStore.edit { it[Keys.STRATEGY_WORKBENCH] = encoded }
+    }
+
+    /** Saved default indicator preset for Instrument Detail / Chart screens. */
+    override val chartIndicatorPresetFlow: Flow<ChartIndicatorPreset> = context.dataStore.data.map { prefs ->
+        prefs[Keys.CHART_INDICATOR_PRESET]
+            ?.let { raw ->
+                runCatching {
+                    workbenchJson.decodeFromString(ChartIndicatorPreset.serializer(), raw)
+                }.getOrNull()
+            }
+            ?: ChartIndicatorPreset.DEFAULT
+    }
+
+    override suspend fun updateChartIndicatorPreset(preset: ChartIndicatorPreset) {
+        val encoded = workbenchJson.encodeToString(ChartIndicatorPreset.serializer(), preset)
+        context.dataStore.edit { it[Keys.CHART_INDICATOR_PRESET] = encoded }
+    }
+
+    override suspend fun resetChartIndicatorPreset() {
+        updateChartIndicatorPreset(ChartIndicatorPreset.DEFAULT)
     }
 
     suspend fun getConfig(): TradingConfig = configFlow.first()

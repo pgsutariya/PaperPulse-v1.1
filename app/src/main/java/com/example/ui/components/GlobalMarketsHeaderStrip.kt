@@ -61,6 +61,7 @@ fun GlobalMarketsHeaderStrip(
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     onOpenGlobalTab: () -> Unit,
+    onSelectGlobalInstrument: (GlobalMarketQuote) -> Unit = { onOpenGlobalTab() },
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
@@ -176,7 +177,7 @@ fun GlobalMarketsHeaderStrip(
                 orderedQuotes.forEach { quote ->
                     GlobalHeaderIndexPill(
                         quote = quote,
-                        onClick = onOpenGlobalTab
+                        onClick = { onSelectGlobalInstrument(quote) }
                     )
                 }
             }

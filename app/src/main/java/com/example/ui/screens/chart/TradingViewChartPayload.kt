@@ -182,12 +182,27 @@ object TradingViewChartPayloadBuilder {
 
         // Overlay indicator lines
         val overlayLines = mutableListOf<TvLineSeriesPayload>()
-        if (overlays.ema921) {
+        if (overlays.sma20 && analysis.sma20.isNotEmpty()) {
+            overlayLines += TvLineSeriesPayload("sma20", "SMA 20", "#FACC15", 2, false, extractSeries(analysis.sma20))
+        }
+        if (overlays.bollinger && analysis.bollingerBands.isNotEmpty()) {
+            overlayLines += TvLineSeriesPayload("bb_upper", "BB Upper", "#38BDF8", 1, true, extractSeries(analysis.bollingerBands.map { it?.upper }))
+            overlayLines += TvLineSeriesPayload("bb_mid", "BB Mid", "#0284C7", 1, false, extractSeries(analysis.bollingerBands.map { it?.middle }))
+            overlayLines += TvLineSeriesPayload("bb_lower", "BB Lower", "#38BDF8", 1, true, extractSeries(analysis.bollingerBands.map { it?.lower }))
+        }
+        if (overlays.ema9 || overlays.ema921) {
             overlayLines += TvLineSeriesPayload("ema9", "EMA 9", COLOR_CYAN, 2, false, extractSeries(analysis.ema9))
+        }
+        if (overlays.ema20 && analysis.ema20.isNotEmpty()) {
+            overlayLines += TvLineSeriesPayload("ema20", "EMA 20", "#FF9800", 2, false, extractSeries(analysis.ema20))
+        }
+        if (overlays.ema21 || overlays.ema921) {
             overlayLines += TvLineSeriesPayload("ema21", "EMA 21", COLOR_AMBER, 2, false, extractSeries(analysis.ema21))
         }
-        if (overlays.ema50200) {
+        if (overlays.ema50 || overlays.ema50200) {
             overlayLines += TvLineSeriesPayload("ema50", "EMA 50", COLOR_VIOLET, 2, false, extractSeries(analysis.ema50))
+        }
+        if (overlays.ema50200) {
             overlayLines += TvLineSeriesPayload("ema200", "EMA 200", COLOR_LIGHT, 2, false, extractSeries(analysis.ema200))
         }
         if (overlays.vwap) {
@@ -523,6 +538,7 @@ object TradingViewChartPayloadBuilder {
         // Lower Oscillator / Volume Pane
         val lowerPanePayload = buildLowerPanePayload(
             analysis = analysis,
+            overlays = overlays,
             lowerPane = lowerPane,
             dedupedIndices = dedupedIndices,
             indexToTime = indexToTime,
@@ -576,6 +592,7 @@ object TradingViewChartPayloadBuilder {
 
     private fun buildLowerPanePayload(
         analysis: ChartAnalysis,
+        overlays: ChartOverlays,
         lowerPane: LowerPane,
         dedupedIndices: List<Int>,
         indexToTime: Map<Int, Long>,
@@ -583,6 +600,12 @@ object TradingViewChartPayloadBuilder {
     ): TvLowerPanePayload {
         return when (lowerPane) {
             LowerPane.VOLUME -> {
+                if (!overlays.volume) {
+                    return TvLowerPanePayload(
+                        paneKey = lowerPane.name,
+                        title = "Volume (Hidden)"
+                    )
+                }
                 val bars = dedupedIndices.mapNotNull { idx ->
                     val c = analysis.candles[idx]
                     val sec = indexToTime[idx] ?: return@mapNotNull null
@@ -651,6 +674,36 @@ object TradingViewChartPayloadBuilder {
                     title = if (analysis.orderFlow.usesTrueDelta) "Delta (Aggressor) • CVD" else "Delta • CVD",
                     histogram = bars,
                     lines = listOf(cvdLine).filter { it.data.isNotEmpty() }
+                )
+            }
+            LowerPane.MACD -> {
+                val bars = dedupedIndices.mapNotNull { idx ->
+                    val h = analysis.macd.getOrNull(idx)?.histogram ?: return@mapNotNull null
+                    val sec = indexToTime[idx] ?: return@mapNotNull null
+                    if (!h.isFinite()) return@mapNotNull null
+                    TvValuePoint(sec, h, if (h >= 0.0) "rgba(38,166,154,0.75)" else "rgba(239,83,80,0.75)")
+                }
+                val macdLine = TvLineSeriesPayload("macd", "MACD", COLOR_CYAN, 2, false, extractSeries(analysis.macd.map { it?.macd }))
+                val sigLine = TvLineSeriesPayload("macd_signal", "Signal", COLOR_AMBER, 1, false, extractSeries(analysis.macd.map { it?.signal }))
+                TvLowerPanePayload(
+                    paneKey = lowerPane.name,
+                    title = "MACD (12, 26, 9)",
+                    histogram = bars,
+                    lines = listOf(macdLine, sigLine).filter { it.data.isNotEmpty() },
+                    priceLines = listOf(TvPriceLinePayload(0.0, "0", COLOR_MUTED, 1, true))
+                )
+            }
+            LowerPane.STOCHASTIC -> {
+                val kLine = TvLineSeriesPayload("stoch_k", "%K", COLOR_CYAN, 2, false, extractSeries(analysis.stochastic.map { it?.k }))
+                val dLine = TvLineSeriesPayload("stoch_d", "%D", COLOR_AMBER, 1, false, extractSeries(analysis.stochastic.map { it?.d }))
+                TvLowerPanePayload(
+                    paneKey = lowerPane.name,
+                    title = "Stochastic (14, 3)",
+                    lines = listOf(kLine, dLine).filter { it.data.isNotEmpty() },
+                    priceLines = listOf(
+                        TvPriceLinePayload(80.0, "80", COLOR_BEAR, 1, true),
+                        TvPriceLinePayload(20.0, "20", COLOR_BULL, 1, true)
+                    )
                 )
             }
             LowerPane.ATR -> {

@@ -1,0 +1,132 @@
+package com.example.domain.chart
+
+import kotlinx.serialization.Serializable
+
+/**
+ * Indicators available on the Instrument Detail / Chart views.
+ * Only the four indicators in [ChartIndicatorPreset.DEFAULT_ENABLED] are enabled by default.
+ */
+@Serializable
+enum class ChartIndicator(
+    val displayName: String,
+    val subtitle: String,
+    val category: ChartIndicatorCategory
+) {
+    AI_PATTERNS(
+        displayName = "AI Patterns",
+        subtitle = "Auto-detected chart patterns, breakout & target levels",
+        category = ChartIndicatorCategory.DEFAULT_CORE
+    ),
+    AI_RENKO_ST(
+        displayName = "AI Renko ST",
+        subtitle = "Adaptive ATR Renko Supertrend trail & signals",
+        category = ChartIndicatorCategory.DEFAULT_CORE
+    ),
+    VOLUME(
+        displayName = "Volume",
+        subtitle = "Volume histogram & 20-bar volume average",
+        category = ChartIndicatorCategory.DEFAULT_CORE
+    ),
+    SMA_20(
+        displayName = "20-Period SMA",
+        subtitle = "Simple moving average over 20 closes",
+        category = ChartIndicatorCategory.DEFAULT_CORE
+    ),
+    EMA_9(
+        displayName = "EMA 9",
+        subtitle = "Fast 9-period exponential moving average",
+        category = ChartIndicatorCategory.MOVING_AVERAGES
+    ),
+    EMA_20(
+        displayName = "EMA 20",
+        subtitle = "Growthvista 20-period exponential moving average",
+        category = ChartIndicatorCategory.MOVING_AVERAGES
+    ),
+    EMA_21(
+        displayName = "EMA 21",
+        subtitle = "Swing 21-period exponential moving average",
+        category = ChartIndicatorCategory.MOVING_AVERAGES
+    ),
+    EMA_50(
+        displayName = "EMA 50",
+        subtitle = "Medium-term 50-period exponential moving average",
+        category = ChartIndicatorCategory.MOVING_AVERAGES
+    ),
+    BOLLINGER(
+        displayName = "Bollinger Bands",
+        subtitle = "20-period ±2σ volatility envelope",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    VWAP(
+        displayName = "VWAP",
+        subtitle = "Session volume-weighted average price",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    RSI(
+        displayName = "RSI (14)",
+        subtitle = "14-period relative strength oscillator",
+        category = ChartIndicatorCategory.OSCILLATORS
+    ),
+    MACD(
+        displayName = "MACD (12, 26, 9)",
+        subtitle = "Moving average convergence divergence histogram",
+        category = ChartIndicatorCategory.OSCILLATORS
+    ),
+    ATR(
+        displayName = "ATR (7 / 14)",
+        subtitle = "Average true range volatility pane",
+        category = ChartIndicatorCategory.OSCILLATORS
+    ),
+    STOCHASTIC(
+        displayName = "Stochastic (14, 3)",
+        subtitle = "Momentum %K / %D oscillator",
+        category = ChartIndicatorCategory.OSCILLATORS
+    )
+}
+
+enum class ChartIndicatorCategory(val title: String) {
+    DEFAULT_CORE("Core Preset"),
+    MOVING_AVERAGES("Moving Averages"),
+    OVERLAYS("Price Overlays"),
+    OSCILLATORS("Oscillators & Volatility")
+}
+
+/**
+ * Persisted default indicator selection for charts.
+ * In-chart toggles modify only the active session state until the user invokes "Save as default".
+ */
+@Serializable
+data class ChartIndicatorPreset(
+    val enabled: Set<ChartIndicator> = DEFAULT_ENABLED
+) {
+    fun isEnabled(indicator: ChartIndicator): Boolean = indicator in enabled
+
+    fun toggle(indicator: ChartIndicator): ChartIndicatorPreset =
+        if (indicator in enabled) copy(enabled = enabled - indicator)
+        else copy(enabled = enabled + indicator)
+
+    fun withEnabled(indicator: ChartIndicator, active: Boolean): ChartIndicatorPreset =
+        if (active) copy(enabled = enabled + indicator)
+        else copy(enabled = enabled - indicator)
+
+    companion object {
+        val DEFAULT_ENABLED: Set<ChartIndicator> = setOf(
+            ChartIndicator.AI_PATTERNS,
+            ChartIndicator.AI_RENKO_ST,
+            ChartIndicator.VOLUME,
+            ChartIndicator.SMA_20
+        )
+
+        val DEFAULT: ChartIndicatorPreset = ChartIndicatorPreset(DEFAULT_ENABLED)
+
+        /** Growthvista 5-minute analytical indicator suite: VWAP, 9/20 EMA, MACD, RSI + Volume. */
+        val GROWTHVISTA_ANALYTICAL_ENABLED: Set<ChartIndicator> = setOf(
+            ChartIndicator.VWAP,
+            ChartIndicator.EMA_9,
+            ChartIndicator.EMA_20,
+            ChartIndicator.MACD,
+            ChartIndicator.RSI,
+            ChartIndicator.VOLUME
+        )
+    }
+}

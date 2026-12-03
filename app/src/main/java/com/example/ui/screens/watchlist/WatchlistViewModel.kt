@@ -16,8 +16,19 @@ import com.example.data.news.MarketNewsRepository
 import com.example.data.news.WatchlistNewsGroundingEngine
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingRepository
+import com.example.data.workspace.WorkspaceRepository
 import com.example.domain.engine.MarketClock
+import com.example.domain.engine.OptionLegQuote
 import com.example.domain.engine.RiskMath
+import com.example.domain.options.SeededOptionChainGenerator
+import com.example.domain.workspace.ChartCellConfig
+import com.example.domain.workspace.ChartLayoutMode
+import com.example.domain.workspace.SavedWorkspace
+import com.example.domain.workspace.WatchlistFlagColor
+import com.example.domain.workspace.WatchlistItem
+import com.example.domain.workspace.WatchlistSummary
+import com.example.domain.workspace.WorkspaceLimits
+import com.example.domain.workspace.WorkspacePolicy
 import com.example.domain.market.GlobalMarketQuote
 import com.example.domain.market.LiveFundamentalDetails
 import com.example.domain.market.StockMarketSnapshot
@@ -29,6 +40,7 @@ import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderSide
 import com.example.domain.model.Position
+import com.example.ui.components.OptionChainModalState
 import java.util.Locale
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -80,7 +92,16 @@ data class WatchlistUiState(
     val fundamentalSymbols: Set<String> = emptySet(),
     val selectedFundamentalStock: StockMarketSnapshot? = null,
     val selectedFundamentalDetails: LiveFundamentalDetails? = null,
-    val isLoadingFundamentalDetails: Boolean = false
+    val isLoadingFundamentalDetails: Boolean = false,
+    // Phase 6.1 & 6.2 Multiple Watchlists & Saved Workspaces
+    val allUniverseInstruments: List<Instrument> = emptyList(),
+    val watchlists: List<WatchlistSummary> = emptyList(),
+    val activeWatchlistId: String = WorkspaceLimits.DEFAULT_WATCHLIST_ID,
+    val activeWatchlistSymbols: Set<String> = emptySet(),
+    val symbolFlagColors: Map<String, WatchlistFlagColor> = emptyMap(),
+    val savedWorkspaces: List<SavedWorkspace> = emptyList(),
+    val workspacePolicy: WorkspacePolicy = WorkspacePolicy(),
+    val optionChainModal: OptionChainModalState = OptionChainModalState()
 )
 
 @HiltViewModel
@@ -89,7 +110,8 @@ class WatchlistViewModel @Inject constructor(
     tradingRepository: TradingRepository,
     private val marketNewsRepository: MarketNewsRepository,
     private val priceAlertRepository: PriceAlertRepository,
-    private val marketIntelligenceRepository: MarketIntelligenceRepository
+    private val marketIntelligenceRepository: MarketIntelligenceRepository,
+    private val workspaceRepository: WorkspaceRepository
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
@@ -104,6 +126,14 @@ class WatchlistViewModel @Inject constructor(
     private val _openSymbolEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val openSymbolEvents: SharedFlow<String> = _openSymbolEvents.asSharedFlow()
 
+    private val _workspaceMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val workspaceMessages: SharedFlow<String> = _workspaceMessages.asSharedFlow()
+
+    private val _openWorkspaceChartEvents = MutableSharedFlow<SavedWorkspace>(extraBufferCapacity = 4)
+    val openWorkspaceChartEvents: SharedFlow<SavedWorkspace> = _openWorkspaceChartEvents.asSharedFlow()
+
+    private val _optionChainModal = MutableStateFlow(OptionChainModalState())
+    private var optionChainModalJob: Job? = null
     private var liveSearchJob: Job? = null
     @Volatile
     private var latestAllInstruments: List<Instrument> = emptyList()
@@ -112,6 +142,7 @@ class WatchlistViewModel @Inject constructor(
         viewModelScope.launch {
             val initialInstruments = marketDataRepository.instruments.first { it.isNotEmpty() }
             latestAllInstruments = initialInstruments
+            workspaceRepository.ensureDefaultWatchlistSeeded(initialInstruments.map { it.symbol })
             marketIntelligenceRepository.mergeWatchlistInstruments(initialInstruments)
             marketNewsRepository.refreshForWatchlist(
                 instruments = initialInstruments,
@@ -189,35 +220,66 @@ class WatchlistViewModel @Inject constructor(
         )
     }
 
-    val uiState: StateFlow<WatchlistUiState> = combine(
+    private val workspaceBundleFlow = combine(
+        workspaceRepository.watchlists,
+        workspaceRepository.activeWatchlistId,
+        workspaceRepository.activeWatchlistItems,
+        workspaceRepository.savedWorkspaces
+    ) { watchlists, activeId, activeItems, workspaces ->
+        WorkspaceBundle(
+            watchlists = watchlists,
+            activeWatchlistId = activeId,
+            activeItems = activeItems,
+            savedWorkspaces = workspaces
+        )
+    }
+
+    private val coreMarketFlow = combine(
         marketDataRepository.instruments,
         searchQuery,
         selectedSegment,
         selectedType,
         tradingRepository.accountState,
-        tradingRepository.positions,
+        tradingRepository.positions
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        CoreMarketBundle(
+            instruments = values[0] as List<Instrument>,
+            query = values[1] as String,
+            segmentFilter = values[2] as MarketSegment?,
+            typeFilter = values[3] as InstrumentType?,
+            account = values[4] as AccountState,
+            positions = values[5] as List<Position>
+        )
+    }
+
+    val uiState: StateFlow<WatchlistUiState> = combine(
+        coreMarketFlow,
         marketDataRepository.connectionState,
         feedHealthFlow,
         clockFlow,
         _liveSearchState,
         newsBundleFlow,
-        marketIntelBundleFlow
+        marketIntelBundleFlow,
+        workspaceBundleFlow,
+        _optionChainModal
     ) { values ->
-        @Suppress("UNCHECKED_CAST")
-        val allInstruments = values[0] as List<Instrument>
+        val core = values[0] as CoreMarketBundle
+        val allInstruments = core.instruments
         latestAllInstruments = allInstruments
-        val query = values[1] as String
-        val segmentFilter = values[2] as MarketSegment?
-        val typeFilter = values[3] as InstrumentType?
-        val account = values[4] as AccountState
-        @Suppress("UNCHECKED_CAST")
-        val positions = values[5] as List<Position>
-        val feedState = values[6] as FeedConnectionState
-        val health = values[7] as FeedHealthSnapshot
-        val istClock = values[8] as String
-        val liveSearch = values[9] as LiveSearchSnapshot
-        val newsBundle = values[10] as NewsAndAlertsBundle
-        val intelBundle = values[11] as MarketIntelBundle
+        val query = core.query
+        val segmentFilter = core.segmentFilter
+        val typeFilter = core.typeFilter
+        val account = core.account
+        val positions = core.positions
+        val feedState = values[1] as FeedConnectionState
+        val health = values[2] as FeedHealthSnapshot
+        val istClock = values[3] as String
+        val liveSearch = values[4] as LiveSearchSnapshot
+        val newsBundle = values[5] as NewsAndAlertsBundle
+        val intelBundle = values[6] as MarketIntelBundle
+        val wsBundle = values[7] as WorkspaceBundle
+        val ocModal = values[8] as OptionChainModalState
         val newsState = newsBundle.newsState
         val newsSymbol = newsBundle.selectedSymbol
         val allAlerts = newsBundle.alerts
@@ -240,7 +302,19 @@ class WatchlistViewModel @Inject constructor(
             }
         }
 
-        val filtered = allInstruments.filter { inst ->
+        val memberSymbols = wsBundle.activeItems.map { it.symbol }.toSet()
+        val memberOrder = wsBundle.activeItems.associate { it.symbol to it.position }
+        val flagMap = wsBundle.activeItems.associate { it.symbol to it.flagColor }
+        val activeWatchlistExists = wsBundle.watchlists.any { it.id == wsBundle.activeWatchlistId }
+        val scopedInstruments = if (activeWatchlistExists) {
+            allInstruments
+                .filter { it.symbol in memberSymbols }
+                .sortedBy { memberOrder[it.symbol] ?: Int.MAX_VALUE }
+        } else {
+            allInstruments
+        }
+
+        val filtered = scopedInstruments.filter { inst ->
             val matchesQuery = query.isBlank() ||
                 inst.symbol.contains(query, ignoreCase = true) ||
                 inst.displayName.contains(query, ignoreCase = true)
@@ -308,7 +382,15 @@ class WatchlistViewModel @Inject constructor(
             fundamentalSymbols = fundamentalSymbols,
             selectedFundamentalStock = selectedFundamentalStock,
             selectedFundamentalDetails = selectedFundamentalDetails,
-            isLoadingFundamentalDetails = intelBundle.isLoadingFundamentalDetails
+            isLoadingFundamentalDetails = intelBundle.isLoadingFundamentalDetails,
+            allUniverseInstruments = allInstruments,
+            watchlists = wsBundle.watchlists,
+            activeWatchlistId = wsBundle.activeWatchlistId,
+            activeWatchlistSymbols = memberSymbols,
+            symbolFlagColors = flagMap,
+            savedWorkspaces = wsBundle.savedWorkspaces,
+            workspacePolicy = workspaceRepository.policy,
+            optionChainModal = ocModal
         )
     }.stateIn(
         scope = viewModelScope,
@@ -436,12 +518,120 @@ class WatchlistViewModel @Inject constructor(
             val added = marketDataRepository.addLiveInstrument(result)
             _liveSearchState.value = _liveSearchState.value.copy(addingToken = null)
             added.onSuccess { inst ->
+                workspaceRepository.addSymbolToWatchlist(
+                    watchlistId = workspaceRepository.activeWatchlistId.value,
+                    symbol = inst.symbol
+                )
                 _openSymbolEvents.emit(inst.symbol)
             }.onFailure { err ->
                 _liveSearchState.value = _liveSearchState.value.copy(
                     error = err.message ?: "Could not add ${result.tradingSymbol}"
                 )
             }
+        }
+    }
+
+    /** Switches the active watchlist displayed in the Watchlist screen (Phase 6.1). */
+    fun selectWatchlist(watchlistId: String) {
+        workspaceRepository.selectWatchlist(watchlistId)
+    }
+
+    /** Creates a new watchlist in Room, enforcing [WorkspacePolicy.maxWatchlists] (20). */
+    fun createWatchlist(name: String) {
+        viewModelScope.launch {
+            val result = workspaceRepository.createWatchlist(name)
+            result.onSuccess { wl ->
+                _workspaceMessages.emit("Created watchlist \"${wl.name}\"")
+            }.onFailure { err ->
+                _workspaceMessages.emit(err.message ?: "Could not create watchlist")
+            }
+        }
+    }
+
+    /** Renames an existing watchlist in Room. */
+    fun renameWatchlist(watchlistId: String, newName: String) {
+        viewModelScope.launch {
+            val result = workspaceRepository.renameWatchlist(watchlistId, newName)
+            result.onSuccess {
+                _workspaceMessages.emit("Renamed watchlist to \"$newName\"")
+            }.onFailure { err ->
+                _workspaceMessages.emit(err.message ?: "Could not rename watchlist")
+            }
+        }
+    }
+
+    /** Deletes a watchlist from Room unless it is the last remaining list. */
+    fun deleteWatchlist(watchlistId: String) {
+        viewModelScope.launch {
+            val result = workspaceRepository.deleteWatchlist(watchlistId)
+            result.onSuccess {
+                _workspaceMessages.emit("Watchlist deleted")
+            }.onFailure { err ->
+                _workspaceMessages.emit(err.message ?: "Could not delete watchlist")
+            }
+        }
+    }
+
+    /** Adds or removes [symbol] in the currently active watchlist (enforces 250 symbols/list). */
+    fun toggleSymbolInActiveWatchlist(symbol: String, shouldAdd: Boolean) {
+        viewModelScope.launch {
+            val activeId = workspaceRepository.activeWatchlistId.value
+            val result = if (shouldAdd) {
+                workspaceRepository.addSymbolToWatchlist(activeId, symbol)
+            } else {
+                workspaceRepository.removeSymbolFromWatchlist(activeId, symbol)
+            }
+            result.onFailure { err ->
+                _workspaceMessages.emit(err.message ?: "Could not update watchlist")
+            }
+        }
+    }
+
+    /** Persists a workspace snapshot in Room (Phase 6.2, up to 30 snapshots). */
+    fun saveCurrentWorkspace(name: String) {
+        viewModelScope.launch {
+            val state = uiState.value
+            val symbols = state.instruments.take(4).map { it.symbol }
+                .ifEmpty { state.allUniverseInstruments.take(4).map { it.symbol } }
+                .ifEmpty { listOf("RELIANCE", "TCS", "HDFCBANK", "BTCUSDT") }
+            val cells = symbols.mapIndexed { idx, sym ->
+                ChartCellConfig(cellId = "cell_${idx + 1}", symbol = sym, timeframeName = "M5")
+            }
+            val result = workspaceRepository.saveWorkspace(
+                name = name,
+                activeWatchlistId = state.activeWatchlistId,
+                openChartSymbol = symbols.first(),
+                selectedIndicatorPresetId = null,
+                chartIntervals = cells.map { it.timeframeName },
+                layoutMode = if (cells.size >= 4) ChartLayoutMode.GRID_2X2 else ChartLayoutMode.SINGLE,
+                chartCells = cells
+            )
+            result.onSuccess { saved ->
+                _workspaceMessages.emit("Saved workspace \"${saved.name}\"")
+            }.onFailure { err ->
+                _workspaceMessages.emit(err.message ?: "Could not save workspace")
+            }
+        }
+    }
+
+    /** Loads a saved workspace from Room, activating its watchlist and emitting a chart restore event. */
+    fun loadWorkspace(workspaceId: String) {
+        viewModelScope.launch {
+            val result = workspaceRepository.loadWorkspace(workspaceId)
+            result.onSuccess { loaded ->
+                _workspaceMessages.emit("Loaded workspace \"${loaded.name}\"")
+                _openWorkspaceChartEvents.emit(loaded)
+            }.onFailure { err ->
+                _workspaceMessages.emit(err.message ?: "Could not load workspace")
+            }
+        }
+    }
+
+    /** Deletes a saved workspace from Room. */
+    fun deleteWorkspace(workspaceId: String) {
+        viewModelScope.launch {
+            workspaceRepository.deleteWorkspace(workspaceId)
+            _workspaceMessages.emit("Workspace deleted")
         }
     }
 
@@ -492,6 +682,93 @@ class WatchlistViewModel @Inject constructor(
         }
     }
 
+    fun openOptionChainModal(underlying: String) {
+        val clean = underlying.trim().uppercase(Locale.US)
+        if (clean.isBlank()) return
+        val cached = _optionChainModal.value.snapshot?.takeIf { it.underlying.equals(clean, ignoreCase = true) }
+        _optionChainModal.value = _optionChainModal.value.copy(
+            isVisible = true,
+            underlying = clean,
+            selectedExpiry = if (cached != null) cached.expiry else null,
+            isLoading = cached == null,
+            errorMessage = null,
+            snapshot = cached
+        )
+        fetchOptionChainModal(clean, requestedExpiry = cached?.expiry)
+    }
+
+    fun dismissOptionChainModal() {
+        _optionChainModal.value = _optionChainModal.value.copy(isVisible = false)
+    }
+
+    fun selectOptionChainModalExpiry(expiry: String) {
+        val underlying = _optionChainModal.value.underlying.ifBlank { return }
+        _optionChainModal.value = _optionChainModal.value.copy(selectedExpiry = expiry, isLoading = true, errorMessage = null)
+        fetchOptionChainModal(underlying, requestedExpiry = expiry)
+    }
+
+    fun refreshOptionChainModal() {
+        val cur = _optionChainModal.value
+        val underlying = cur.underlying.ifBlank { return }
+        _optionChainModal.value = cur.copy(isLoading = cur.snapshot == null, errorMessage = null)
+        fetchOptionChainModal(underlying, requestedExpiry = cur.selectedExpiry)
+    }
+
+    fun selectOptionLegForAnalyticalChart(
+        leg: OptionLegQuote,
+        onOpenContractChart: (String) -> Unit
+    ) {
+        if (_optionChainModal.value.openingToken != null) return
+        val fallbackUnderlying = _optionChainModal.value.underlying
+        viewModelScope.launch {
+            _optionChainModal.value = _optionChainModal.value.copy(openingToken = leg.symbolToken)
+            val added = marketDataRepository.addOptionLegToWatchlist(leg)
+            _optionChainModal.value = _optionChainModal.value.copy(openingToken = null, isVisible = false)
+            added.onSuccess { inst ->
+                onOpenContractChart(inst.symbol)
+            }.onFailure {
+                if (fallbackUnderlying.isNotBlank()) {
+                    onOpenContractChart(fallbackUnderlying)
+                }
+            }
+        }
+    }
+
+    private fun fetchOptionChainModal(underlying: String, requestedExpiry: String?) {
+        optionChainModalJob?.cancel()
+        optionChainModalJob = viewModelScope.launch {
+            val result = marketDataRepository.fetchLiveOptionChain(
+                underlying = underlying,
+                expiry = requestedExpiry,
+                strikeWindow = 10
+            )
+            result.onSuccess { snap ->
+                _optionChainModal.value = _optionChainModal.value.copy(
+                    underlying = underlying,
+                    selectedExpiry = snap.expiry,
+                    isLoading = false,
+                    isSeededFallback = false,
+                    errorMessage = null,
+                    snapshot = snap
+                )
+            }.onFailure { err ->
+                val seeded = SeededOptionChainGenerator.generateChain(
+                    underlying = underlying,
+                    requestedExpiry = requestedExpiry,
+                    strikeCount = 24
+                )
+                _optionChainModal.value = _optionChainModal.value.copy(
+                    underlying = underlying,
+                    selectedExpiry = seeded.expiry,
+                    isLoading = false,
+                    isSeededFallback = true,
+                    errorMessage = err.message,
+                    snapshot = seeded
+                )
+            }
+        }
+    }
+
     private data class LiveSearchSnapshot(
         val results: List<AngelScripSearchResult> = emptyList(),
         val isSearching: Boolean = false,
@@ -522,5 +799,21 @@ class WatchlistViewModel @Inject constructor(
         val riskControlsSuspended: Boolean,
         val suspendedBannerMessage: String,
         val hasAngelCreds: Boolean
+    )
+
+    private data class CoreMarketBundle(
+        val instruments: List<Instrument>,
+        val query: String,
+        val segmentFilter: MarketSegment?,
+        val typeFilter: InstrumentType?,
+        val account: AccountState,
+        val positions: List<Position>
+    )
+
+    private data class WorkspaceBundle(
+        val watchlists: List<WatchlistSummary>,
+        val activeWatchlistId: String,
+        val activeItems: List<WatchlistItem>,
+        val savedWorkspaces: List<SavedWorkspace>
     )
 }

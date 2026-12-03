@@ -534,7 +534,8 @@ private fun ChartKeyDot(label: String, color: Color) {
 internal fun GlobalMarketsTab(
     selectedRegion: GlobalRegion,
     quotes: List<GlobalMarketQuote>,
-    onSelectRegion: (GlobalRegion) -> Unit
+    onSelectRegion: (GlobalRegion) -> Unit,
+    onSelectGlobalInstrument: (GlobalMarketQuote) -> Unit = {}
 ) {
     val tradingColors = LocalTradingColors.current
     val advancing = quotes.count { it.changePercent > 0.0 }
@@ -620,7 +621,11 @@ internal fun GlobalMarketsTab(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     pair.forEach { q ->
-                        GlobalQuoteCard(quote = q, modifier = Modifier.weight(1f))
+                        GlobalQuoteCard(
+                            quote = q,
+                            onClick = { onSelectGlobalInstrument(q) },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                     if (pair.size == 1) {
                         Spacer(Modifier.weight(1f))
@@ -632,13 +637,18 @@ internal fun GlobalMarketsTab(
 }
 
 @Composable
-private fun GlobalQuoteCard(quote: GlobalMarketQuote, modifier: Modifier = Modifier) {
+private fun GlobalQuoteCard(
+    quote: GlobalMarketQuote,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val tradingColors = LocalTradingColors.current
     val isUp = quote.changePercent >= 0.0
     val accent = if (isUp) tradingColors.bullish else tradingColors.bearish
     val container = if (isUp) tradingColors.bullishContainer else tradingColors.bearishContainer
 
     Surface(
+        onClick = onClick,
         modifier = modifier.testTag("global_card_${quote.symbol.lowercase().replace(" ", "_")}"),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -698,6 +708,12 @@ private fun GlobalQuoteCard(quote: GlobalMarketQuote, modifier: Modifier = Modif
                     maxLines = 1
                 )
             }
+            Text(
+                text = "Chart & Analytics →",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }

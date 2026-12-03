@@ -1,0 +1,180 @@
+package com.example.domain.pattern
+
+import com.example.domain.model.MarketSegment
+import com.example.domain.signal.Timeframe
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.math.abs
+
+data class PatternSignalEngineConfig(
+    /** Suppresses duplicate setups of the same (symbol, timeframe, patternType, side, entryType) within this many bars. */
+    val dedupWindowBars: Int = 3,
+    /** Whether SIMULATED feed status is allowed to run detectors (LIVE is always allowed; DELAYED & FEED_LOST are always skipped). */
+    val allowSimulatedFeed: Boolean = true,
+    /** Maximum retention window for persisted signals/zones before pruning. */
+    val retentionMillis: Long = 7L * 24L * 3_600_000L
+)
+
+data class PatternBatchOutcome(
+    val emittedSignals: List<PatternSignal> = emptyList(),
+    val deduplicatedCount: Int = 0,
+    val persistedZones: List<PatternZone> = emptyList(),
+    val skippedByFeedHealth: Boolean = false,
+    val feedHealth: PatternFeedHealth = PatternFeedHealth.LIVE
+)
+
+/**
+ * Advisory-only coroutine service that subscribes strictly to closed candles, gates on feed health
+ * (skipping `DELAYED` and `FEED_LOST` segments), runs all registered pure [PatternDetector]s,
+ * deduplicates repeated signals within [PatternSignalEngineConfig.dedupWindowBars] bars, persists
+ * accepted signals and zones to [PatternSignalStore], and exposes `Flow<List<PatternSignal>>`.
+ *
+ * Strictly advisory: holds zero reference to order execution or `ExecutionEngine`.
+ */
+class PatternSignalEngine(
+    private val store: PatternSignalStore,
+    private val feedHealthProvider: (MarketSegment) -> PatternFeedHealth,
+    private val detectors: List<PatternDetector> = defaultDetectors(),
+    private val config: PatternSignalEngineConfig = PatternSignalEngineConfig()
+) {
+
+    private data class DedupKey(
+        val symbol: String,
+        val timeframe: Timeframe,
+        val patternType: PatternType,
+        val side: TradeSide,
+        val isSecondEntry: Boolean
+    )
+
+    private val processMutex = Mutex()
+    private val lastSignalTimestampByKey = mutableMapOf<DedupKey, Long>()
+
+    private val _lastSkippedReason = MutableStateFlow<String?>(null)
+    val lastSkippedReason: StateFlow<String?> = _lastSkippedReason.asStateFlow()
+
+    val signals: Flow<List<PatternSignal>> = store.observeSignals()
+
+    val zones: Flow<List<PatternZone>> = store.observeZones()
+
+    fun observeZones(symbol: String, timeframe: Timeframe? = null): Flow<List<PatternZone>> =
+        store.observeZones(symbol = symbol, timeframe = timeframe)
+
+    /**
+     * Subscribes to a closed-candle stream inside [scope]. Never processes forming/unclosed ticks.
+     */
+    fun start(
+        scope: CoroutineScope,
+        closedCandleStream: Flow<ClosedCandleBatch>
+    ): Job = scope.launch {
+        closedCandleStream.collect { batch ->
+            processClosedBatch(batch)
+        }
+    }
+
+    /**
+     * Processes a single closed-candle batch deterministically (suspendable & unit-testable).
+     */
+    suspend fun processClosedBatch(batch: ClosedCandleBatch): PatternBatchOutcome = processMutex.withLock {
+        val health = feedHealthProvider(batch.segment)
+        if (!health.allowsDetection(allowSimulated = config.allowSimulatedFeed)) {
+            _lastSkippedReason.value = "Skipped ${batch.symbol} (${batch.timeframe.label}): feed is ${health.name}"
+            return@withLock PatternBatchOutcome(
+                skippedByFeedHealth = true,
+                feedHealth = health
+            )
+        }
+
+        if (batch.closedCandles.isEmpty()) {
+            return@withLock PatternBatchOutcome(feedHealth = health)
+        }
+
+        _lastSkippedReason.value = null
+
+        val context = PatternDetectionContext(
+            symbol = batch.symbol,
+            segment = batch.segment,
+            timeframe = batch.timeframe,
+            closedCandles = batch.closedCandles
+        )
+
+        val candidateSignals = mutableListOf<PatternSignal>()
+        val detectedZones = mutableListOf<PatternZone>()
+
+        for (detector in detectors) {
+            if (batch.timeframe !in detector.supportedTimeframes) continue
+            val result = detector.detect(context)
+            candidateSignals += result.signals
+            detectedZones += result.zones
+        }
+
+        if (detectedZones.isNotEmpty()) {
+            store.saveZones(detectedZones)
+        }
+
+        val acceptedSignals = mutableListOf<PatternSignal>()
+        var deduplicated = 0
+        val dedupWindowMillis = config.dedupWindowBars.coerceAtLeast(1) * batch.timeframe.durationMillis
+
+        for (candidate in candidateSignals) {
+            val key = DedupKey(
+                symbol = candidate.symbol.uppercase(),
+                timeframe = candidate.timeframe,
+                patternType = candidate.patternType,
+                side = candidate.side,
+                isSecondEntry = candidate.isSecondEntry
+            )
+
+            val lastTs = lastSignalTimestampByKey[key] ?: findLatestStoredTimestamp(candidate)
+            if (lastTs != null && abs(candidate.signalTimestampMillis - lastTs) < dedupWindowMillis) {
+                deduplicated++
+                continue
+            }
+
+            lastSignalTimestampByKey[key] = candidate.signalTimestampMillis
+            acceptedSignals += candidate
+        }
+
+        if (acceptedSignals.isNotEmpty()) {
+            store.saveSignals(acceptedSignals)
+            val latestTs = acceptedSignals.maxOf { it.signalTimestampMillis }
+            if (config.retentionMillis > 0L && latestTs > config.retentionMillis) {
+                store.pruneOlderThan(latestTs - config.retentionMillis)
+            }
+        }
+
+        PatternBatchOutcome(
+            emittedSignals = acceptedSignals,
+            deduplicatedCount = deduplicated,
+            persistedZones = detectedZones,
+            skippedByFeedHealth = false,
+            feedHealth = health
+        )
+    }
+
+    private suspend fun findLatestStoredTimestamp(candidate: PatternSignal): Long? {
+        val stored = store.getRecentSignals(
+            symbol = candidate.symbol,
+            timeframe = candidate.timeframe,
+            patternType = candidate.patternType
+        )
+        return stored
+            .asSequence()
+            .filter { it.side == candidate.side && it.isSecondEntry == candidate.isSecondEntry }
+            .maxOfOrNull { it.signalTimestampMillis }
+    }
+
+    companion object {
+        fun defaultDetectors(): List<PatternDetector> = listOf(
+            KLStrategyDetector(),
+            CzcDetector(),
+            BlockDetector()
+        )
+    }
+}

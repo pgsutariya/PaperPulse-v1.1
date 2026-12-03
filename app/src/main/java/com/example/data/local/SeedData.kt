@@ -441,6 +441,114 @@ object SeedData {
         )
     )
 
+    /**
+     * Starter instruments for extended global segments ([MarketSegment.US_STOCK] and [MarketSegment.FOREX]).
+     * Automatically upserted for existing installations in `MarketDataRepositoryImpl.ensureSeeded()`.
+     */
+    fun extendedSegmentInstruments(): List<InstrumentEntity> = listOf(
+        // US Stocks (CBOE / Delayed Public)
+        instrument(
+            symbol = "AAPL",
+            displayName = "Apple Inc.",
+            segment = MarketSegment.US_STOCK,
+            type = InstrumentType.STOCK,
+            lotSize = 1,
+            tickSize = "0.01",
+            ltp = "228.45",
+            prevClose = "226.80",
+            volume = 41_250_000L
+        ),
+        instrument(
+            symbol = "NVDA",
+            displayName = "NVIDIA Corporation",
+            segment = MarketSegment.US_STOCK,
+            type = InstrumentType.STOCK,
+            lotSize = 1,
+            tickSize = "0.01",
+            ltp = "142.60",
+            prevClose = "139.90",
+            volume = 68_400_000L
+        ),
+        instrument(
+            symbol = "MSFT",
+            displayName = "Microsoft Corporation",
+            segment = MarketSegment.US_STOCK,
+            type = InstrumentType.STOCK,
+            lotSize = 1,
+            tickSize = "0.01",
+            ltp = "424.15",
+            prevClose = "421.70",
+            volume = 18_900_000L
+        ),
+        instrument(
+            symbol = "TSLA",
+            displayName = "Tesla Inc.",
+            segment = MarketSegment.US_STOCK,
+            type = InstrumentType.STOCK,
+            lotSize = 1,
+            tickSize = "0.01",
+            ltp = "332.80",
+            prevClose = "328.10",
+            volume = 72_150_000L
+        ),
+        instrument(
+            symbol = "SPY",
+            displayName = "SPDR S&P 500 ETF Trust",
+            segment = MarketSegment.US_STOCK,
+            type = InstrumentType.STOCK,
+            lotSize = 1,
+            tickSize = "0.01",
+            ltp = "598.40",
+            prevClose = "596.25",
+            volume = 39_800_000L
+        ),
+        // Forex (CFD / FX Delayed Public)
+        instrument(
+            symbol = "EURUSD",
+            displayName = "Euro / US Dollar",
+            segment = MarketSegment.FOREX,
+            type = InstrumentType.STOCK,
+            lotSize = 1,
+            tickSize = "0.0001",
+            ltp = "1.0584",
+            prevClose = "1.0568",
+            volume = 1_250_000L
+        ),
+        instrument(
+            symbol = "GBPUSD",
+            displayName = "British Pound / US Dollar",
+            segment = MarketSegment.FOREX,
+            type = InstrumentType.STOCK,
+            lotSize = 1,
+            tickSize = "0.0001",
+            ltp = "1.2682",
+            prevClose = "1.2655",
+            volume = 980_000L
+        ),
+        instrument(
+            symbol = "USDJPY",
+            displayName = "US Dollar / Japanese Yen",
+            segment = MarketSegment.FOREX,
+            type = InstrumentType.STOCK,
+            lotSize = 1,
+            tickSize = "0.01",
+            ltp = "151.42",
+            prevClose = "151.90",
+            volume = 1_120_000L
+        ),
+        instrument(
+            symbol = "XAUUSD",
+            displayName = "Gold Spot / US Dollar",
+            segment = MarketSegment.FOREX,
+            type = InstrumentType.STOCK,
+            lotSize = 1,
+            tickSize = "0.01",
+            ltp = "2654.20",
+            prevClose = "2641.50",
+            volume = 860_000L
+        )
+    )
+
     private fun instrument(
         symbol: String,
         displayName: String,

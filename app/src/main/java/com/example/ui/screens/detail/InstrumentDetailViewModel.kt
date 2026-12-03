@@ -9,17 +9,30 @@ import com.example.data.ai.AiMarketRepository
 import com.example.data.feed.live.FeedType
 import com.example.data.feed.live.SegmentBadgeMode
 import com.example.data.feed.live.SegmentFeedStatus
+import com.example.data.local.CandleDao
+import com.example.data.local.toDomain
+import com.example.data.pattern.PatternSignalService
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.data.signal.SignalRepository
 import com.example.data.signal.SignalUiItem
+import com.example.domain.analysis.ChartAnalysis
+import com.example.domain.analysis.MarketAnalyzer
+import com.example.domain.chart.BarReplayEngine
+import com.example.domain.chart.BarReplayState
+import com.example.domain.chart.ChartIndicator
+import com.example.domain.chart.ChartIndicatorPreset
+import com.example.domain.chart.ExoticChartTransformers
+import com.example.domain.chart.ExoticChartType
+import com.example.domain.pattern.PatternZone
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.PriceAwareExecutionPlan
 import com.example.domain.engine.PriceAwareExecutionService
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.AccountState
 import com.example.domain.model.Instrument
+import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderPlacementRequest
 import com.example.domain.model.OrderSide
@@ -33,11 +46,17 @@ import com.example.domain.model.TradingConfig
 import com.example.domain.model.ValidityType
 import com.example.domain.signal.AiSignalSecondOpinion
 import com.example.domain.signal.AiUiState
+import com.example.domain.signal.Candle
 import com.example.domain.signal.SignalDirection
+import com.example.domain.signal.SignalEngine
+import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.signal.Timeframe
 import com.example.domain.signal.TradeSignal
 import com.example.ui.navigation.InstrumentDetailRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -46,9 +65,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalTime
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -102,7 +124,18 @@ data class InstrumentDetailUiState(
      * Advisory pre-trade check from [com.example.domain.strategy.PreTradeRiskGate]
      * (ported from the trader skill packs). Null until there is enough of a ticket to judge.
      */
-    val riskCheck: PreTradeRiskGate.Result? = null
+    val riskCheck: PreTradeRiskGate.Result? = null,
+    val chartTimeframe: Timeframe = Timeframe.M5,
+    val chartCandles: List<Candle> = emptyList(),
+    val chartSma20: List<Double?> = emptyList(),
+    val chartAnalysis: ChartAnalysis? = null,
+    val activeIndicators: Set<ChartIndicator> = ChartIndicatorPreset.DEFAULT_ENABLED,
+    val savedDefaultPreset: ChartIndicatorPreset = ChartIndicatorPreset.DEFAULT,
+    val hasUnsavedPresetChanges: Boolean = false,
+    val presetSavedFeedback: String? = null,
+    val patternZones: List<PatternZone> = emptyList(),
+    val exoticChartType: ExoticChartType = ExoticChartType.CANDLES,
+    val barReplay: BarReplayState = BarReplayState()
 )
 
 sealed interface DetailEvent {
@@ -117,7 +150,10 @@ class InstrumentDetailViewModel @Inject constructor(
     private val tradingRepository: TradingRepository,
     private val signalRepository: SignalRepository,
     private val aiMarketRepository: AiMarketRepository,
-    prefsRepository: TradingPreferencesRepository
+    private val prefsRepository: TradingPreferencesRepository,
+    private val patternSignalService: PatternSignalService,
+    private val signalEngine: SignalEngine,
+    private val candleDao: CandleDao
 ) : ViewModel() {
 
     private val route = savedStateHandle.toRoute<InstrumentDetailRoute>()
@@ -131,6 +167,16 @@ class InstrumentDetailViewModel @Inject constructor(
     private val _events = MutableSharedFlow<DetailEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<DetailEvent> = _events.asSharedFlow()
 
+    private val _chartTimeframe = MutableStateFlow(Timeframe.M5)
+    private val _chartData = MutableStateFlow(DetailChartFrame())
+    private val _activeIndicators = MutableStateFlow(ChartIndicatorPreset.DEFAULT_ENABLED)
+    private val _savedDefaultPreset = MutableStateFlow(ChartIndicatorPreset.DEFAULT)
+    private val _presetSavedFeedback = MutableStateFlow<String?>(null)
+    private val _exoticChartType = MutableStateFlow(ExoticChartType.CANDLES)
+    private val _barReplay = MutableStateFlow(BarReplayState())
+    private var chartRefreshJob: Job? = null
+    private var replayPlaybackJob: Job? = null
+
     private val feedHealthFlow = combine(
         marketDataRepository.segmentStatuses,
         marketDataRepository.riskControlsSuspended,
@@ -143,6 +189,54 @@ class InstrumentDetailViewModel @Inject constructor(
         aiMarketRepository.connectionStatus
     ) { audit, status -> audit to status }
 
+    private val chartRenderFlow = combine(
+        _chartData,
+        _exoticChartType,
+        _barReplay
+    ) { frame, exoticType, replay ->
+        val baseCandles = if (replay.isActive) replay.replayedCandles else frame.candles
+        val transformed = ExoticChartTransformers.transform(baseCandles, exoticType)
+        val sma = if (exoticType == ExoticChartType.CANDLES && !replay.isActive) {
+            frame.sma20
+        } else {
+            TechnicalIndicators.sma(transformed.map { it.close }, 20)
+        }
+        Triple(
+            DetailChartFrame(
+                candles = transformed,
+                sma20 = sma,
+                analysis = if (replay.isActive) null else frame.analysis
+            ),
+            exoticType,
+            replay
+        )
+    }
+
+    private val chartCombinedFlow = combine(
+        _chartTimeframe,
+        chartRenderFlow,
+        _activeIndicators,
+        _savedDefaultPreset,
+        _presetSavedFeedback,
+        patternSignalService.observeZones(symbol)
+    ) { arr ->
+        @Suppress("UNCHECKED_CAST")
+        val renderTriple = arr[1] as Triple<DetailChartFrame, ExoticChartType, BarReplayState>
+        @Suppress("UNCHECKED_CAST")
+        val liveZones = arr[5] as List<PatternZone>
+        val replay = renderTriple.third
+        DetailChartUiBundle(
+            timeframe = arr[0] as Timeframe,
+            frame = renderTriple.first,
+            activeIndicators = arr[2] as Set<ChartIndicator>,
+            savedDefaultPreset = arr[3] as ChartIndicatorPreset,
+            presetSavedFeedback = arr[4] as String?,
+            patternZones = if (replay.isActive) replay.advisoryZones else liveZones,
+            exoticChartType = renderTriple.second,
+            barReplay = replay
+        )
+    }
+
     val uiState: StateFlow<InstrumentDetailUiState> = combine(
         marketDataRepository.observeInstrument(symbol),
         tradingRepository.accountState,
@@ -151,7 +245,8 @@ class InstrumentDetailViewModel @Inject constructor(
         _isSubmitting,
         feedHealthFlow,
         aiCombinedFlow,
-        _orderFeedback
+        _orderFeedback,
+        chartCombinedFlow
     ) { values ->
         val inst = values[0] as Instrument?
         val account = values[1] as AccountState?
@@ -164,6 +259,7 @@ class InstrumentDetailViewModel @Inject constructor(
         val aiPair = values[6] as Pair<AiUiState<AiSignalSecondOpinion>, AiConnectionStatus>
         @Suppress("UNCHECKED_CAST")
         val feedback = values[7] as Pair<String, Boolean>?
+        val chartBundle = values[8] as DetailChartUiBundle
 
         if (inst != null && !draft.initializedDefaults) {
             val qtyDefault = inst.lotSize.coerceAtLeast(1).toString()
@@ -249,13 +345,290 @@ class InstrumentDetailViewModel @Inject constructor(
             aiConnectionStatus = aiPair.second,
             orderFeedbackMessage = feedback?.first,
             orderFeedbackIsError = feedback?.second ?: false,
-            riskCheck = riskCheck
+            riskCheck = riskCheck,
+            chartTimeframe = chartBundle.timeframe,
+            chartCandles = chartBundle.frame.candles,
+            chartSma20 = chartBundle.frame.sma20,
+            chartAnalysis = chartBundle.frame.analysis,
+            activeIndicators = chartBundle.activeIndicators,
+            savedDefaultPreset = chartBundle.savedDefaultPreset,
+            hasUnsavedPresetChanges = chartBundle.activeIndicators != chartBundle.savedDefaultPreset.enabled,
+            presetSavedFeedback = chartBundle.presetSavedFeedback,
+            patternZones = chartBundle.patternZones,
+            exoticChartType = chartBundle.exoticChartType,
+            barReplay = chartBundle.barReplay
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = InstrumentDetailUiState()
     )
+
+    init {
+        viewModelScope.launch {
+            val initialPreset = prefsRepository.chartIndicatorPresetFlow.first()
+            _savedDefaultPreset.value = initialPreset
+            _activeIndicators.value = initialPreset.enabled
+            prefsRepository.chartIndicatorPresetFlow.collect { saved ->
+                _savedDefaultPreset.value = saved
+            }
+        }
+        startChartRefreshLoop(loadHistoryFirst = true)
+    }
+
+    fun setChartTimeframe(tf: Timeframe) {
+        val segment = uiState.value.instrument?.segment
+        if (!tf.isSupportedFor(segment)) {
+            _events.tryEmit(DetailEvent.ShowMessage("${tf.label} requires tick feed (available for Crypto only)", isError = true))
+            return
+        }
+        if (_chartTimeframe.value == tf) return
+        _chartTimeframe.value = tf
+        if (_barReplay.value.isActive) {
+            enterBarReplay(dateMillis = _barReplay.value.selectedDateMillis)
+        } else {
+            startChartRefreshLoop(loadHistoryFirst = true)
+        }
+    }
+
+    fun setExoticChartType(type: ExoticChartType) {
+        _exoticChartType.value = type
+    }
+
+    fun toggleBarReplay() {
+        if (_barReplay.value.isActive) {
+            exitBarReplay()
+        } else {
+            enterBarReplay(dateMillis = null)
+        }
+    }
+
+    /**
+     * Enters advisory-only Bar Replay mode for the active timeframe.
+     * Loads historical candles from the feed adapter cache when available, falling back to
+     * the local Room [CandleDao] cache. Never feeds replayed ticks into `ExecutionEngine`.
+     */
+    fun enterBarReplay(dateMillis: Long? = null) {
+        replayPlaybackJob?.cancel()
+        val tf = _chartTimeframe.value
+        viewModelScope.launch {
+            runCatching { signalRepository.loadHistory(symbol, tf, force = false) }
+            val feedCandles = signalRepository.getRecentCandles(symbol, tf)
+            val (candles, sourceLabel) = if (feedCandles.isNotEmpty()) {
+                feedCandles to "Historical exchange feed"
+            } else {
+                val roomCandles = withContext(Dispatchers.IO) {
+                    candleDao.getRecent(symbol, tf, limit = 500).reversed().map { it.toDomain() }
+                }
+                roomCandles to "Room local candle cache"
+            }
+            if (candles.isEmpty()) {
+                _events.tryEmit(
+                    DetailEvent.ShowMessage("No historical candles available yet for Bar Replay (${tf.label})", isError = true)
+                )
+                return@launch
+            }
+            val started = BarReplayEngine.start(
+                candles = candles,
+                selectedDateMillis = dateMillis,
+                dataSourceLabel = sourceLabel
+            )
+            _barReplay.value = started
+            evaluateReplayAdvisory(started, tf)
+        }
+    }
+
+    fun setReplayDate(dateMillis: Long) {
+        replayPlaybackJob?.cancel()
+        val current = _barReplay.value
+        if (!current.isActive) {
+            enterBarReplay(dateMillis = dateMillis)
+            return
+        }
+        val idx = BarReplayEngine.indexForDate(current.allCandles, dateMillis)
+        val updated = current.copy(
+            currentIndex = idx,
+            isPlaying = false,
+            selectedDateMillis = dateMillis
+        )
+        _barReplay.value = updated
+        viewModelScope.launch { evaluateReplayAdvisory(updated, _chartTimeframe.value) }
+    }
+
+    fun exitBarReplay() {
+        replayPlaybackJob?.cancel()
+        _barReplay.value = BarReplayState()
+        startChartRefreshLoop(loadHistoryFirst = false)
+    }
+
+    fun stepReplayForward() {
+        replayPlaybackJob?.cancel()
+        val next = BarReplayEngine.stepForward(_barReplay.value).copy(isPlaying = false)
+        _barReplay.value = next
+        viewModelScope.launch { evaluateReplayAdvisory(next, _chartTimeframe.value) }
+    }
+
+    fun stepReplayBackward() {
+        replayPlaybackJob?.cancel()
+        val prev = BarReplayEngine.stepBackward(_barReplay.value)
+        _barReplay.value = prev
+        viewModelScope.launch { evaluateReplayAdvisory(prev, _chartTimeframe.value) }
+    }
+
+    fun toggleReplayPlayPause() {
+        val current = _barReplay.value
+        if (!current.isActive) return
+        if (current.isPlaying) {
+            replayPlaybackJob?.cancel()
+            _barReplay.value = current.copy(isPlaying = false)
+            return
+        }
+        if (!current.canStepForward) return
+        _barReplay.value = current.copy(isPlaying = true)
+        replayPlaybackJob?.cancel()
+        replayPlaybackJob = viewModelScope.launch {
+            while (isActive && _barReplay.value.isPlaying && _barReplay.value.canStepForward) {
+                delay(_barReplay.value.speedMs)
+                val next = BarReplayEngine.stepForward(_barReplay.value)
+                _barReplay.value = next
+                evaluateReplayAdvisory(next, _chartTimeframe.value)
+                if (!next.canStepForward) break
+            }
+            _barReplay.update { it.copy(isPlaying = false) }
+        }
+    }
+
+    fun cycleReplaySpeed() {
+        _barReplay.update { st ->
+            val nextSpeed = when (st.speedMs) {
+                BarReplayState.SLOW_SPEED_MS -> BarReplayState.DEFAULT_SPEED_MS
+                BarReplayState.DEFAULT_SPEED_MS -> BarReplayState.FAST_SPEED_MS
+                else -> BarReplayState.SLOW_SPEED_MS
+            }
+            st.copy(speedMs = nextSpeed)
+        }
+    }
+
+    private suspend fun evaluateReplayAdvisory(state: BarReplayState, tf: Timeframe) {
+        if (!state.isActive) return
+        val inst = uiState.value.instrument ?: signalRepository.getInstrumentSnapshot(symbol)
+        val segment = inst?.segment ?: MarketSegment.NSE
+        val type = inst?.type ?: InstrumentType.STOCK
+        val outcome = withContext(Dispatchers.Default) {
+            BarReplayEngine.evaluateAdvisory(
+                symbol = symbol,
+                segment = segment,
+                instrumentType = type,
+                timeframe = tf,
+                replayedCandles = state.replayedCandles,
+                signalEngine = signalEngine
+            )
+        }
+        _barReplay.update { cur ->
+            if (cur.isActive && cur.currentIndex == state.currentIndex) {
+                cur.copy(
+                    advisorySignals = outcome.signals,
+                    advisoryPatterns = outcome.patternSignals,
+                    advisoryZones = outcome.patternZones
+                )
+            } else {
+                cur
+            }
+        }
+    }
+
+    fun toggleChartIndicator(indicator: ChartIndicator) {
+        _presetSavedFeedback.value = null
+        _activeIndicators.update { current ->
+            if (indicator in current) current - indicator else current + indicator
+        }
+    }
+
+    fun saveChartIndicatorsAsDefault() {
+        val toSave = ChartIndicatorPreset(enabled = _activeIndicators.value)
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorPreset(toSave)
+            _savedDefaultPreset.value = toSave
+            _presetSavedFeedback.value = "Default preset saved (${toSave.enabled.size} indicators)."
+        }
+    }
+
+    fun resetChartIndicatorsToDefault() {
+        val defaultPreset = ChartIndicatorPreset.DEFAULT
+        _activeIndicators.value = defaultPreset.enabled
+        viewModelScope.launch {
+            prefsRepository.resetChartIndicatorPreset()
+            _savedDefaultPreset.value = defaultPreset
+            _presetSavedFeedback.value = "Reset to default preset (AI Patterns, AI Renko ST, Volume, SMA 20)."
+        }
+    }
+
+    fun dismissChartPresetFeedback() {
+        _presetSavedFeedback.value = null
+    }
+
+    fun onLastPriceLabelTapped(lastPrice: Double) {
+        val inst = uiState.value.instrument ?: return
+        if (!lastPrice.isFinite() || lastPrice <= 0.0) return
+        val rounded = RiskMath.roundToTick(BigDecimal.valueOf(lastPrice), inst.tickSize)
+        _orderFeedback.value = null
+        _draft.update { d ->
+            val nextType = if (d.orderType == OrderType.MARKET) OrderType.LIMIT else d.orderType
+            d.copy(
+                orderType = nextType,
+                limitPriceText = rounded.toPlainString(),
+                triggerPriceText = rounded.toPlainString()
+            )
+        }
+        _events.tryEmit(
+            DetailEvent.ShowMessage(
+                "Loaded chart price ${RiskMath.formatPrice(rounded, inst.segment)} into order ticket"
+            )
+        )
+    }
+
+    private fun startChartRefreshLoop(loadHistoryFirst: Boolean) {
+        chartRefreshJob?.cancel()
+        chartRefreshJob = viewModelScope.launch {
+            val tf = _chartTimeframe.value
+            if (loadHistoryFirst) {
+                runCatching { signalRepository.loadHistory(symbol, tf, force = false) }
+            }
+            while (isActive) {
+                refreshChartData(tf)
+                delay(4_000L)
+            }
+        }
+    }
+
+    private suspend fun refreshChartData(tf: Timeframe) {
+        val candles = signalRepository.getRecentCandles(symbol, tf)
+        val segment = signalRepository.getInstrumentSnapshot(symbol)?.segment
+        val frame = withContext(Dispatchers.Default) {
+            val closes = candles.map { it.close }
+            val sma20 = TechnicalIndicators.sma(closes, 20)
+            val analysis = if (candles.size >= 30) {
+                runCatching {
+                    MarketAnalyzer.analyze(
+                        candles = candles,
+                        timeframe = tf,
+                        segment = segment,
+                        higherTimeframe = null
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+            DetailChartFrame(candles = candles, sma20 = sma20, analysis = analysis)
+        }
+        _chartData.value = frame
+        if (segment != null) {
+            runCatching { patternSignalService.evaluateClosedHistory(symbol, segment, tf) }
+            if (tf != Timeframe.M30) {
+                runCatching { patternSignalService.evaluateClosedHistory(symbol, segment, Timeframe.M30) }
+            }
+        }
+    }
 
     fun switchAiModel(modelName: String) {
         aiMarketRepository.switchActiveModel(modelName)
@@ -757,6 +1130,23 @@ class InstrumentDetailViewModel @Inject constructor(
             filtered.substring(0, firstDot + 1) + filtered.substring(firstDot + 1).replace(".", "")
         }
     }
+
+    private data class DetailChartFrame(
+        val candles: List<Candle> = emptyList(),
+        val sma20: List<Double?> = emptyList(),
+        val analysis: ChartAnalysis? = null
+    )
+
+    private data class DetailChartUiBundle(
+        val timeframe: Timeframe,
+        val frame: DetailChartFrame,
+        val activeIndicators: Set<ChartIndicator>,
+        val savedDefaultPreset: ChartIndicatorPreset,
+        val presetSavedFeedback: String?,
+        val patternZones: List<PatternZone> = emptyList(),
+        val exoticChartType: ExoticChartType = ExoticChartType.CANDLES,
+        val barReplay: BarReplayState = BarReplayState()
+    )
 
     private data class Quadruple<A, B, C, D>(
         val first: A,

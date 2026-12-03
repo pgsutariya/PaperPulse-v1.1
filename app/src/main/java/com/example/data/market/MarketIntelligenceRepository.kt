@@ -15,6 +15,8 @@ import com.example.domain.market.StockMarketSnapshot
 import com.example.domain.market.TechnicalIndicatorCalculator
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
+import com.example.domain.signal.Candle
+import com.example.domain.signal.Timeframe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -33,6 +35,7 @@ import org.json.JSONObject
 import java.math.BigDecimal
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.time.Instant
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -583,6 +586,151 @@ class MarketIntelligenceRepository @Inject constructor(
             if (parsed != null) return parsed
         }
         return null
+    }
+
+    /**
+     * Fetches live OHLCV candles for a [GlobalMarketQuote] from Yahoo Finance's chart endpoint
+     * for [timeframe]. Falls back to a deterministic quote-anchored historical series if offline
+     * or if the Yahoo mirror returns no bars so the interactive chart and analytics always render.
+     */
+    suspend fun fetchGlobalInstrumentHistory(
+        quote: GlobalMarketQuote,
+        timeframe: Timeframe
+    ): Pair<List<Candle>, Boolean> = withContext(Dispatchers.IO) {
+        val isGift = quote.symbol.equals("GIFT NIFTY", ignoreCase = true)
+        val querySymbol = if (isGift) "^NSEI" else quote.yahooSymbol
+        val scaleFactor = if (isGift) 1.0028 else 1.0
+
+        val (interval, range) = when (timeframe) {
+            Timeframe.M1 -> "1m" to "1d"
+            Timeframe.M5 -> "5m" to "5d"
+            Timeframe.M15 -> "15m" to "5d"
+            Timeframe.M30 -> "30m" to "1mo"
+            Timeframe.H1 -> "60m" to "1mo"
+            Timeframe.D1 -> "1d" to "6mo"
+            else -> "15m" to "5d"
+        }
+
+        if (querySymbol.isNotBlank()) {
+            val encoded = URLEncoder.encode(querySymbol, "UTF-8")
+            val mirrors = listOf(
+                "https://query1.finance.yahoo.com/v8/finance/chart/$encoded?interval=$interval&range=$range",
+                "https://query2.finance.yahoo.com/v8/finance/chart/$encoded?interval=$interval&range=$range"
+            )
+            for (url in mirrors) {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", BROWSER_UA)
+                    .header("Accept", "application/json")
+                    .build()
+                val body = runCatching {
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body?.string() else null
+                    }
+                }.getOrNull() ?: continue
+
+                val liveCandles = parseYahooOhlcv(body, scaleFactor)
+                if (liveCandles.size >= 10) {
+                    return@withContext liveCandles to true
+                }
+            }
+        }
+
+        buildQuoteAnchoredFallbackCandles(quote, timeframe) to false
+    }
+
+    private fun parseYahooOhlcv(body: String, scale: Double): List<Candle> {
+        return runCatching {
+            val root = JSONObject(body)
+            val result = root.optJSONObject("chart")
+                ?.optJSONArray("result")
+                ?.optJSONObject(0) ?: return@runCatching emptyList()
+            val timestamps = result.optJSONArray("timestamp") ?: return@runCatching emptyList()
+            val quoteObj = result.optJSONObject("indicators")
+                ?.optJSONArray("quote")
+                ?.optJSONObject(0) ?: return@runCatching emptyList()
+            val opens = quoteObj.optJSONArray("open") ?: return@runCatching emptyList()
+            val highs = quoteObj.optJSONArray("high") ?: return@runCatching emptyList()
+            val lows = quoteObj.optJSONArray("low") ?: return@runCatching emptyList()
+            val closes = quoteObj.optJSONArray("close") ?: return@runCatching emptyList()
+            val volumes = quoteObj.optJSONArray("volume")
+
+            val out = ArrayList<Candle>(timestamps.length())
+            for (i in 0 until timestamps.length()) {
+                val ts = timestamps.optLong(i, -1L)
+                val o = opens.optDouble(i, Double.NaN)
+                val h = highs.optDouble(i, Double.NaN)
+                val l = lows.optDouble(i, Double.NaN)
+                val c = closes.optDouble(i, Double.NaN)
+                if (ts <= 0L || o.isNaN() || h.isNaN() || l.isNaN() || c.isNaN() || c <= 0.0) continue
+                val vol = volumes?.optDouble(i, 0.0)?.takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0
+                out += Candle(
+                    timestamp = Instant.ofEpochSecond(ts),
+                    open = o * scale,
+                    high = maxOf(h, o, c) * scale,
+                    low = minOf(l, o, c) * scale,
+                    close = c * scale,
+                    volume = if (vol > 0.0) vol else 1_000.0
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    private fun buildQuoteAnchoredFallbackCandles(
+        quote: GlobalMarketQuote,
+        timeframe: Timeframe,
+        barCount: Int = 90
+    ): List<Candle> {
+        val stepSeconds = when (timeframe) {
+            Timeframe.M1 -> 60L
+            Timeframe.M5 -> 300L
+            Timeframe.M15 -> 900L
+            Timeframe.M30 -> 1_800L
+            Timeframe.H1 -> 3_600L
+            Timeframe.D1 -> 86_400L
+            else -> 900L
+        }
+        val anchorClose = quote.price.coerceAtLeast(0.01)
+        val startPrice = quote.previousClose.takeIf { it > 0.0 } ?: (anchorClose * 0.992)
+        val nowSec = (System.currentTimeMillis() / 1000L) - ((System.currentTimeMillis() / 1000L) % stepSeconds)
+        val seed = quote.symbol.hashCode().toLong()
+        val candles = ArrayList<Candle>(barCount)
+        var prevClose = startPrice
+        val totalDrift = anchorClose - startPrice
+        val volScale = (anchorClose * when (timeframe) {
+            Timeframe.D1 -> 0.0085
+            Timeframe.H1 -> 0.0040
+            else -> 0.0020
+        }).coerceAtLeast(0.01)
+
+        for (i in 0 until barCount) {
+            val progress = (i + 1).toDouble() / barCount.toDouble()
+            val wave = kotlin.math.sin((i + (seed and 0x1F)) * 0.37) * volScale * 1.15 +
+                kotlin.math.cos((i * 0.19) + (seed and 0x0F)) * volScale * 0.65
+            val targetClose = if (i == barCount - 1) {
+                anchorClose
+            } else {
+                (startPrice + totalDrift * progress + wave * (1.0 - progress * 0.35)).coerceAtLeast(0.01)
+            }
+            val open = prevClose
+            val bodyHigh = maxOf(open, targetClose)
+            val bodyLow = minOf(open, targetClose)
+            val wick = volScale * (0.35 + ((i * 7 + (seed and 0x7).toInt()) % 5) * 0.12)
+            val high = bodyHigh + wick
+            val low = (bodyLow - wick * 0.9).coerceAtLeast(0.01)
+            val vol = 50_000.0 + ((i * 1_913 + kotlin.math.abs(seed.toInt())) % 140_000)
+            candles += Candle(
+                timestamp = Instant.ofEpochSecond(nowSec - (barCount - 1 - i) * stepSeconds),
+                open = open,
+                high = high,
+                low = low,
+                close = targetClose,
+                volume = vol
+            )
+            prevClose = targetClose
+        }
+        return candles
     }
 
     private fun fetchYahooFundamentalSummary(snapshot: StockMarketSnapshot): LiveFundamentalDetails? {

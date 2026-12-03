@@ -99,6 +99,10 @@ object VolatilityDashboardEngine {
 
         // Annualization scale factor based on timeframe
         val barsPerYear = when (timeframe) {
+            Timeframe.S1 -> 252.0 * 375.0 * 60.0
+            Timeframe.S5 -> 252.0 * 375.0 * 12.0
+            Timeframe.S15 -> 252.0 * 375.0 * 4.0
+            Timeframe.S30 -> 252.0 * 375.0 * 2.0
             Timeframe.M1 -> 252.0 * 375.0
             Timeframe.M3 -> 252.0 * 125.0
             Timeframe.M5 -> 252.0 * 75.0

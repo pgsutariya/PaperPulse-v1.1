@@ -378,12 +378,14 @@ class FeedSettingsViewModel @Inject constructor(
                     put(MarketSegment.BSE, SegmentFeedConfig(MarketSegment.BSE, FeedType.ANGEL_ONE_LIVE, true))
                     put(MarketSegment.MCX, SegmentFeedConfig(MarketSegment.MCX, FeedType.ANGEL_ONE_LIVE, true))
                     put(MarketSegment.CRYPTO, SegmentFeedConfig(MarketSegment.CRYPTO, FeedType.BINANCE_LIVE, true))
+                    put(MarketSegment.US_STOCK, SegmentFeedConfig(MarketSegment.US_STOCK, FeedType.US_STOCKS_LIVE, true))
+                    put(MarketSegment.FOREX, SegmentFeedConfig(MarketSegment.FOREX, FeedType.FOREX_LIVE, true))
                 }
                 marketDataRepository.updateBrokerSettings(draftSettings.copy(segmentConfigs = liveSegments))
             } else {
                 marketDataRepository.enableLiveForAllSupportedSegments()
             }
-            _messages.emit("Enabled Angel One (NSE/BSE/MCX) + Binance (Crypto)")
+            _messages.emit("Enabled Angel One (NSE/BSE/MCX) + Binance L2 (Crypto) + US/FX Public Feeds")
         }
     }
 

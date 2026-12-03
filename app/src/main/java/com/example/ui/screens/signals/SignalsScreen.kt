@@ -192,6 +192,8 @@ fun SignalsScreen(
             SignalsTab.entries.forEach { tab ->
                 val tabText = when (tab) {
                     SignalsTab.ACTIVE -> "${tab.label} (${state.activeCount})"
+                    SignalsTab.SETUPS -> "${tab.label} (${state.patternSetupsCount})"
+                    SignalsTab.SCANNER -> "${tab.label} (${state.alertScanner.events.size})"
                     SignalsTab.SAVED -> "${tab.label} (${state.savedCount})"
                     SignalsTab.HISTORY -> "${tab.label} (${state.historyCount})"
                     SignalsTab.VOLATILITY -> "${tab.label} • ${state.volatilityDashboard.snapshot.regime.shortLabel}"
@@ -217,6 +219,43 @@ fun SignalsScreen(
                     )
                 )
             }
+        }
+
+        if (state.filters.tab == SignalsTab.SETUPS) {
+            PatternSetupsTab(
+                setups = state.patternSetups,
+                selectedFilter = state.selectedPatternFilter,
+                feedSkippedReason = state.patternFeedSkippedReason,
+                isScanning = state.isScanningSetups,
+                onSelectFilter = viewModel::setPatternFilter,
+                onScanClosedBars = viewModel::scanPatternSetups,
+                onPrepareOrder = { setup, useT2 ->
+                    onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(setup, useT2))
+                },
+                onOpenChart = onOpenChart,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+            return@Column
+        }
+
+        if (state.filters.tab == SignalsTab.SCANNER) {
+            AlertScannerTab(
+                state = state.alertScanner,
+                onScanNow = viewModel::runAlertScannerNow,
+                onSaveRule = viewModel::saveAlertRule,
+                onToggleRule = viewModel::toggleAlertRule,
+                onDeleteRule = viewModel::deleteAlertRule,
+                onClearHistory = viewModel::clearAlertHistory,
+                onCreateOrderFromEvent = { event ->
+                    onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(event))
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+            return@Column
         }
 
         if (state.filters.tab == SignalsTab.VOLATILITY) {

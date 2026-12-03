@@ -12,6 +12,10 @@ import java.time.Instant
  * [com.example.domain.analysis.SessionCalendar.bucketStart].
  */
 enum class Timeframe(val label: String, val durationMillis: Long) {
+    S1("1s", 1_000L),
+    S5("5s", 5_000L),
+    S15("15s", 15_000L),
+    S30("30s", 30_000L),
     M1("1m", 60_000L),
     M3("3m", 180_000L),
     M5("5m", 300_000L),
@@ -25,15 +29,26 @@ enum class Timeframe(val label: String, val durationMillis: Long) {
     W1("1W", 604_800_000L),
     MN1("1Mo", 2_592_000_000L);
 
+    val isSubMinute: Boolean get() = durationMillis < M1.durationMillis
+
     val isIntraday: Boolean get() = durationMillis < D1.durationMillis
 
     /**
-     * Higher-timeframe overlay choices for this chart timeframe
-     * (1m -> 3m/5m/10m, 3m -> 5m/10m/15m, 5m -> 10m/15m/30m, 15m -> 30m/45m/1H,
-     * 30m -> 45m/1H/4H, 45m -> 1H/4H/1D, 1H -> 4H/1D/1W, 4H -> 1D/1W/1Mo ...).
+     * Second-based intervals (`1s`, `5s`, `15s`, `30s`) require a sub-minute tick feed and are
+     * enabled only for [MarketSegment.CRYPTO] (Binance `@trade`).
+     */
+    fun isSupportedFor(segment: MarketSegment?): Boolean =
+        !isSubMinute || segment == MarketSegment.CRYPTO
+
+    /**
+     * Higher-timeframe overlay choices for this chart timeframe.
      */
     val higherTimeframes: List<Timeframe>
         get() = when (this) {
+            S1 -> listOf(S5, S15, M1)
+            S5 -> listOf(S15, S30, M1)
+            S15 -> listOf(S30, M1, M3)
+            S30 -> listOf(M1, M3, M5)
             M1 -> listOf(M3, M5, M10)
             M3 -> listOf(M5, M10, M15)
             M5 -> listOf(M10, M15, M30)

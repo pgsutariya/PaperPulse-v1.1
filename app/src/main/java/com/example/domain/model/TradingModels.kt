@@ -6,7 +6,9 @@ enum class MarketSegment(val label: String, val currencySymbol: String) {
     NSE("NSE", "₹"),
     BSE("BSE", "₹"),
     CRYPTO("CRYPTO", "$"),
-    MCX("MCX", "₹")
+    MCX("MCX", "₹"),
+    US_STOCK("US", "$"),
+    FOREX("FX", "$")
 }
 
 enum class InstrumentType(val shortLabel: String, val fullLabel: String) {

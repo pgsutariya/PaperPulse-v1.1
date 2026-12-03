@@ -49,6 +49,8 @@ internal class SharedFeedSlot(
 
         override val ticks: Flow<PriceTick> get() = delegate.ticks
         override val connectionState: StateFlow<FeedConnectionState> get() = delegate.connectionState
+        override val depthCapability get() = delegate.depthCapability
+        override val isDelayedSource: Boolean get() = delegate.isDelayedSource
 
         override fun start() {
             if (started.compareAndSet(false, true)) {
@@ -178,6 +180,20 @@ class DefaultLiveFeedFactory private constructor(
                 val slot = sharedSlots.computeIfAbsent(FeedType.KITE_STUB) {
                     val kite = KitePriceFeed(okHttpClient, credentialsStore, appScope)
                     SharedFeedSlot(kite, kite.liveStatus, kite.statusDetail)
+                }
+                FeedInstanceBundle(slot.createHandle(), slot.liveStatusSource, slot.statusDetailSource)
+            }
+            FeedType.US_STOCKS_LIVE -> {
+                val slot = sharedSlots.computeIfAbsent(FeedType.US_STOCKS_LIVE) {
+                    val usFeed = UsStocksPriceFeed(okHttpClient, appScope)
+                    SharedFeedSlot(usFeed, usFeed.liveStatus, usFeed.statusDetail)
+                }
+                FeedInstanceBundle(slot.createHandle(), slot.liveStatusSource, slot.statusDetailSource)
+            }
+            FeedType.FOREX_LIVE -> {
+                val slot = sharedSlots.computeIfAbsent(FeedType.FOREX_LIVE) {
+                    val fxFeed = ForexPriceFeed(okHttpClient, appScope)
+                    SharedFeedSlot(fxFeed, fxFeed.liveStatus, fxFeed.statusDetail)
                 }
                 FeedInstanceBundle(slot.createHandle(), slot.liveStatusSource, slot.statusDetailSource)
             }

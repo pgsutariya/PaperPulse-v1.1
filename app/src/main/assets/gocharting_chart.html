@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>GoCharting Open-Source Chart</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0B1220;
+      color: #E2E8F0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+      touch-action: none;
+    }
+    #gc-root {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+    #gc-sdk-host {
+      position: absolute;
+      inset: 0;
+      display: none;
+    }
+    #gc-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <div id="gc-root">
+    <div id="gc-sdk-host"></div>
+    <canvas id="gc-canvas"></canvas>
+  </div>
+  <script>
+    /**
+     * GoCharting Open-Source Chart Host
+     *
+     * Supports:
+     * 1. Connecting to @gocharting/chart-sdk UMD bundle (window.GoChartingSDK.createChart) when a
+     *    user configures a GoCharting SDK URL + licenseKey.
+     * 2. Built-in open-source Canvas financial renderer (Candles, Heikin-Ashi, Line, Volume,
+     *    Lipi Script overlay plots, Horizontal/Trendline/Ray/Fibonacci/Zone drawings, crosshair HUD,
+     *    pan & pinch-zoom) so the chart works smoothly offline and online alongside Lightweight Charts.
+     */
+    (function () {
+      const canvas = document.getElementById("gc-canvas");
+      const sdkHost = document.getElementById("gc-sdk-host");
+      const ctx = canvas.getContext("2d");
+
+      const state = {
+        symbol: "RELIANCE",
+        timeframe: "15m",
+        style: "CANDLES", // CANDLES | HEIKIN_ASHI | LINE
+        dark: true,
+        candles: [],
+        overlays: [], // [{ title, color, values: [number|null] }]
+        drawings: { horizontalLevels: [], trendSegments: [], zones: [] },
+        visibleCount: 70,
+        rightOffset: 0, // bars from end
+        crosshair: null, // { x, y }
+        engineLabel: "GoCharting OSS Canvas",
+        externalChart: null
+      };
+
+      const palette = () => state.dark
+        ? {
+            bg: "#0B1220",
+            grid: "rgba(148, 163, 184, 0.12)",
+            text: "#94A3B8",
+            textStrong: "#F8FAFC",
+            up: "#22C55E",
+            down: "#EF4444",
+            volUp: "rgba(34, 197, 94, 0.25)",
+            volDown: "rgba(239, 68, 68, 0.25)",
+            crosshair: "rgba(148, 163, 184, 0.55)",
+            hudBg: "rgba(15, 23, 42, 0.88)",
+            line: "#38BDF8"
+          }
+        : {
+            bg: "#F8FAFC",
+            grid: "rgba(100, 116, 139, 0.16)",
+            text: "#475569",
+            textStrong: "#0F172A",
+            up: "#16A34A",
+            down: "#DC2626",
+            volUp: "rgba(22, 163, 74, 0.22)",
+            volDown: "rgba(220, 38, 38, 0.22)",
+            crosshair: "rgba(71, 85, 105, 0.55)",
+            hudBg: "rgba(255, 255, 255, 0.92)",
+            line: "#0284C7"
+          };
+
+      function resize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const w = canvas.clientWidth || window.innerWidth;
+        const h = canvas.clientHeight || window.innerHeight;
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        render();
+      }
+
+      function computeDisplayCandles() {
+        const src = state.candles;
+        if (state.style !== "HEIKIN_ASHI" || src.length === 0) return src;
+        const ha = [];
+        for (let i = 0; i < src.length; i++) {
+          const c = src[i];
+          const haClose = (c.open + c.high + c.low + c.close) / 4;
+          const haOpen = i === 0 ? (c.open + c.close) / 2 : (ha[i - 1].open + ha[i - 1].close) / 2;
+          const haHigh = Math.max(c.high, haOpen, haClose);
+          const haLow = Math.min(c.low, haOpen, haClose);
+          ha.push({ time: c.time, open: haOpen, high: haHigh, low: haLow, close: haClose, volume: c.volume });
+        }
+        return ha;
+      }
+
+      function render() {
+        if (state.externalChart) return;
+        const p = palette();
+        const w = canvas.clientWidth || window.innerWidth;
+        const h = canvas.clientHeight || window.innerHeight;
+        ctx.fillStyle = p.bg;
+        ctx.fillRect(0, 0, w, h);
+
+        const bars = computeDisplayCandles();
+        if (!bars || bars.length === 0) {
+          ctx.fillStyle = p.text;
+          ctx.font = "13px sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText("Waiting for candle feed (" + state.symbol + ")...", w / 2, h / 2);
+          return;
+        }
+
+        const padTop = 34;
+        const padBottom = 26;
+        const padLeft = 8;
+        const padRight = 64;
+        const plotW = Math.max(40, w - padLeft - padRight);
+        const plotH = Math.max(40, h - padTop - padBottom);
+        const volH = plotH * 0.18;
+        const priceH = plotH - volH - 8;
+
+        const visCount = Math.max(15, Math.min(bars.length, state.visibleCount));
+        const maxOffset = Math.max(0, bars.length - visCount);
+        const rightOff = Math.max(0, Math.min(maxOffset, Math.round(state.rightOffset)));
+        const endIdx = bars.length - rightOff;
+        const startIdx = Math.max(0, endIdx - visCount);
+        const slice = bars.slice(startIdx, endIdx);
+        if (slice.length === 0) return;
+
+        let minPrice = Infinity;
+        let maxPrice = -Infinity;
+        let maxVol = 1;
+        for (let i = 0; i < slice.length; i++) {
+          minPrice = Math.min(minPrice, slice[i].low);
+          maxPrice = Math.max(maxPrice, slice[i].high);
+          maxVol = Math.max(maxVol, slice[i].volume || 0);
+        }
+        // Include overlay lines in price bounds
+        state.overlays.forEach((ov) => {
+          for (let i = startIdx; i < endIdx; i++) {
+            const v = ov.values[i];
+            if (typeof v === "number" && isFinite(v)) {
+              minPrice = Math.min(minPrice, v);
+              maxPrice = Math.max(maxPrice, v);
+            }
+          }
+        });
+        if (!isFinite(minPrice) || !isFinite(maxPrice) || maxPrice <= minPrice) {
+          minPrice = slice[0].close * 0.98;
+          maxPrice = slice[0].close * 1.02;
+        }
+        const padRange = (maxPrice - minPrice) * 0.08;
+        minPrice -= padRange;
+        maxPrice += padRange;
+
+        const stepX = plotW / Math.max(1, slice.length);
+        const xAt = (localIdx) => padLeft + (localIdx + 0.5) * stepX;
+        const yAt = (price) => padTop + priceH * (1 - (price - minPrice) / (maxPrice - minPrice));
+
+        // 1. Price Grid & Right-Axis Labels
+        ctx.strokeStyle = p.grid;
+        ctx.lineWidth = 1;
+        ctx.font = "10px monospace";
+        ctx.fillStyle = p.text;
+        ctx.textAlign = "left";
+        const gridLines = 5;
+        for (let g = 0; g <= gridLines; g++) {
+          const y = padTop + (priceH * g) / gridLines;
+          const priceVal = maxPrice - ((maxPrice - minPrice) * g) / gridLines;
+          ctx.beginPath();
+          ctx.moveTo(padLeft, y);
+          ctx.lineTo(padLeft + plotW, y);
+          ctx.stroke();
+          ctx.fillText(priceVal.toFixed(2), padLeft + plotW + 6, y + 3);
+        }
+
+        // 2. Drawing Zones (shaded rectangles behind candles)
+        (state.drawings.zones || []).forEach((z) => {
+          const yHi = yAt(z.priceHigh);
+          const yLo = yAt(z.priceLow);
+          ctx.fillStyle = hexToRgba(z.color || "#EC4899", 0.16);
+          ctx.strokeStyle = z.color || "#EC4899";
+          ctx.lineWidth = 1;
+          ctx.fillRect(padLeft, Math.min(yHi, yLo), plotW, Math.abs(yLo - yHi));
+          ctx.strokeRect(padLeft, Math.min(yHi, yLo), plotW, Math.abs(yLo - yHi));
+          ctx.fillStyle = z.color || "#EC4899";
+          ctx.fillText(z.label || "Zone", padLeft + 6, Math.min(yHi, yLo) + 12);
+        });
+
+        // 3. Volume Histogram
+        const volBottom = padTop + plotH;
+        const barW = Math.max(1.5, stepX * 0.68);
+        for (let i = 0; i < slice.length; i++) {
+          const c = slice[i];
+          const vh = ((c.volume || 0) / maxVol) * volH;
+          const x = xAt(i) - barW / 2;
+          ctx.fillStyle = c.close >= c.open ? p.volUp : p.volDown;
+          ctx.fillRect(x, volBottom - vh, barW, vh);
+        }
+
+        // 4. Candles or Line Series
+        if (state.style === "LINE") {
+          ctx.beginPath();
+          ctx.strokeStyle = p.line;
+          ctx.lineWidth = 2;
+          slice.forEach((c, i) => {
+            const x = xAt(i);
+            const y = yAt(c.close);
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+        } else {
+          for (let i = 0; i < slice.length; i++) {
+            const c = slice[i];
+            const cx = xAt(i);
+            const isUp = c.close >= c.open;
+            const col = isUp ? p.up : p.down;
+            ctx.strokeStyle = col;
+            ctx.fillStyle = col;
+            ctx.lineWidth = 1.2;
+            // Wick
+            ctx.beginPath();
+            ctx.moveTo(cx, yAt(c.high));
+            ctx.lineTo(cx, yAt(c.low));
+            ctx.stroke();
+            // Body
+            const yO = yAt(c.open);
+            const yC = yAt(c.close);
+            const top = Math.min(yO, yC);
+            const bodyH = Math.max(1.5, Math.abs(yC - yO));
+            ctx.fillRect(cx - barW / 2, top, barW, bodyH);
+          }
+        }
+
+        // 5. Lipi Script / Indicator Overlay Curves
+        state.overlays.forEach((ov) => {
+          ctx.beginPath();
+          ctx.strokeStyle = ov.color || "#38BDF8";
+          ctx.lineWidth = 1.9;
+          let started = false;
+          for (let i = 0; i < slice.length; i++) {
+            const v = ov.values[startIdx + i];
+            if (typeof v === "number" && isFinite(v)) {
+              const x = xAt(i);
+              const y = yAt(v);
+              if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+            }
+          }
+          if (started) ctx.stroke();
+        });
+
+        // 6. Horizontal & Fibonacci Drawing Levels
+        (state.drawings.horizontalLevels || []).forEach((lvl) => {
+          const y = yAt(lvl.price);
+          if (y < padTop - 4 || y > padTop + priceH + 4) return;
+          ctx.save();
+          ctx.strokeStyle = lvl.color || "#F59E0B";
+          ctx.lineWidth = 1.3;
+          if (lvl.dashed) ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(padLeft, y);
+          ctx.lineTo(padLeft + plotW, y);
+          ctx.stroke();
+          ctx.fillStyle = lvl.color || "#F59E0B";
+          ctx.font = "10px monospace";
+          ctx.fillText(lvl.label || lvl.price.toFixed(2), padLeft + 6, y - 3);
+          ctx.restore();
+        });
+
+        // 7. Trendlines & Rays
+        (state.drawings.trendSegments || []).forEach((seg) => {
+          const i1 = findClosestIndex(slice, seg.timeStartSec);
+          const i2 = findClosestIndex(slice, seg.timeEndSec);
+          if (i1 < 0 || i2 < 0) return;
+          const x1 = xAt(i1), y1 = yAt(seg.priceStart);
+          let x2 = xAt(i2), y2 = yAt(seg.priceEnd);
+          if (seg.extendRight && x2 > x1) {
+            const slope = (y2 - y1) / (x2 - x1);
+            x2 = padLeft + plotW;
+            y2 = y1 + slope * (x2 - x1);
+          }
+          ctx.save();
+          ctx.strokeStyle = seg.color || "#38BDF8";
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+          ctx.restore();
+        });
+
+        // 8. Top-left In-Canvas OHLC + Lipi Legend HUD (strictly inside WebView canvas!)
+        let focusIdx = slice.length - 1;
+        if (state.crosshair) {
+          const rawIdx = Math.floor((state.crosshair.x - padLeft) / stepX);
+          focusIdx = Math.max(0, Math.min(slice.length - 1, rawIdx));
+          const cx = xAt(focusIdx);
+          const cy = Math.max(padTop, Math.min(padTop + priceH, state.crosshair.y));
+          ctx.save();
+          ctx.strokeStyle = p.crosshair;
+          ctx.setLineDash([4, 4]);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(cx, padTop);
+          ctx.lineTo(cx, padTop + plotH);
+          ctx.moveTo(padLeft, cy);
+          ctx.lineTo(padLeft + plotW, cy);
+          ctx.stroke();
+          ctx.restore();
+        }
+        const fc = slice[focusIdx];
+        ctx.fillStyle = p.hudBg;
+        ctx.fillRect(padLeft, 4, Math.min(plotW, 480), 24);
+        ctx.font = "11px monospace";
+        ctx.fillStyle = p.textStrong;
+        const hudText = `${state.symbol} ${state.timeframe}  O:${fc.open.toFixed(2)} H:${fc.high.toFixed(2)} L:${fc.low.toFixed(2)} C:${fc.close.toFixed(2)}`;
+        ctx.fillText(hudText, padLeft + 6, 20);
+
+        // Watermark badge (bottom-left inside canvas)
+        ctx.fillStyle = p.text;
+        ctx.font = "10px sans-serif";
+        ctx.fillText(state.engineLabel, padLeft + 6, h - 8);
+      }
+
+      function findClosestIndex(slice, epochSec) {
+        if (!slice.length) return -1;
+        let best = 0;
+        let bestDiff = Infinity;
+        for (let i = 0; i < slice.length; i++) {
+          const d = Math.abs(slice[i].time - epochSec);
+          if (d < bestDiff) { bestDiff = d; best = i; }
+        }
+        return best;
+      }
+
+      function hexToRgba(hex, alpha) {
+        const clean = hex.replace("#", "");
+        if (clean.length !== 6) return `rgba(236,72,153,${alpha})`;
+        const r = parseInt(clean.substring(0, 2), 16);
+        const g = parseInt(clean.substring(2, 4), 16);
+        const b = parseInt(clean.substring(4, 6), 16);
+        return `rgba(${r},${g},${b},${alpha})`;
+      }
+
+      // Touch pan + pinch zoom + crosshair gestures
+      let dragStartX = null;
+      let dragStartOffset = 0;
+      let pinchStartDist = null;
+      let pinchStartVisible = 70;
+
+      canvas.addEventListener("touchstart", (e) => {
+        if (e.touches.length === 1) {
+          dragStartX = e.touches[0].clientX;
+          dragStartOffset = state.rightOffset;
+          const rect = canvas.getBoundingClientRect();
+          state.crosshair = { x: e.touches[0].clientX - rect.left, y: e.touches[0].clientY - rect.top };
+          render();
+        } else if (e.touches.length === 2) {
+          pinchStartDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+          pinchStartVisible = state.visibleCount;
+        }
+      }, { passive: true });
+
+      canvas.addEventListener("touchmove", (e) => {
+        if (e.touches.length === 1 && dragStartX !== null) {
+          const dx = e.touches[0].clientX - dragStartX;
+          const w = Math.max(100, canvas.clientWidth - 72);
+          const barsPerPx = state.visibleCount / w;
+          state.rightOffset = Math.max(0, dragStartOffset + dx * barsPerPx);
+          const rect = canvas.getBoundingClientRect();
+          state.crosshair = { x: e.touches[0].clientX - rect.left, y: e.touches[0].clientY - rect.top };
+          render();
+        } else if (e.touches.length === 2 && pinchStartDist) {
+          const dist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+          const scale = pinchStartDist / Math.max(10, dist);
+          state.visibleCount = Math.max(15, Math.min(240, Math.round(pinchStartVisible * scale)));
+          render();
+        }
+      }, { passive: true });
+
+      canvas.addEventListener("touchend", () => {
+        dragStartX = null;
+        pinchStartDist = null;
+      }, { passive: true });
+
+      window.GoChartingHost = {
+        setCandles: function (symbol, timeframe, candlesJson) {
+          try {
+            state.symbol = symbol || state.symbol;
+            state.timeframe = timeframe || state.timeframe;
+            state.candles = JSON.parse(candlesJson) || [];
+            render();
+          } catch (e) {}
+        },
+        setOverlayLines: function (overlaysJson) {
+          try {
+            state.overlays = JSON.parse(overlaysJson) || [];
+            render();
+          } catch (e) {}
+        },
+        setDrawings: function (drawingsJson) {
+          try {
+            state.drawings = JSON.parse(drawingsJson) || { horizontalLevels: [], trendSegments: [], zones: [] };
+            render();
+          } catch (e) {}
+        },
+        setChartStyle: function (style) {
+          state.style = style || "CANDLES";
+          render();
+        },
+        setChartTheme: function (isDark) {
+          state.dark = !!isDark;
+          document.body.style.background = state.dark ? "#0B1220" : "#F8FAFC";
+          render();
+        },
+        fitContent: function () {
+          state.visibleCount = Math.min(90, Math.max(30, state.candles.length));
+          state.rightOffset = 0;
+          render();
+        },
+        /**
+         * Optional GoCharting SDK UMD connector: when user supplies an official @gocharting/chart-sdk
+         * UMD script URL + licenseKey, initializes window.GoChartingSDK.createChart() with our live
+         * PaperPulse candles as the custom datafeed; falls back cleanly to the built-in OSS Canvas renderer.
+         */
+        connectExternalSdk: function (sdkUrl, licenseKey) {
+          if (!sdkUrl) return;
+          const script = document.createElement("script");
+          script.src = sdkUrl;
+          script.onload = function () {
+            if (window.GoChartingSDK && typeof window.GoChartingSDK.createChart === "function") {
+              try {
+                sdkHost.style.display = "block";
+                canvas.style.display = "none";
+                state.externalChart = window.GoChartingSDK.createChart("#gc-sdk-host", {
+                  symbol: state.symbol,
+                  interval: state.timeframe,
+                  theme: state.dark ? "dark" : "light",
+                  licenseKey: licenseKey || ""
+                });
+                state.engineLabel = "@gocharting/chart-sdk";
+                if (window.GoChartingBridge && window.GoChartingBridge.onEngineStatus) {
+                  window.GoChartingBridge.onEngineStatus("Connected @gocharting/chart-sdk");
+                }
+              } catch (err) {
+                sdkHost.style.display = "none";
+                canvas.style.display = "block";
+                state.externalChart = null;
+                render();
+              }
+            }
+          };
+          script.onerror = function () {
+            sdkHost.style.display = "none";
+            canvas.style.display = "block";
+            state.externalChart = null;
+            render();
+          };
+          document.head.appendChild(script);
+        }
+      };
+
+      window.addEventListener("resize", resize);
+      resize();
+      if (window.GoChartingBridge && window.GoChartingBridge.onChartReady) {
+        window.GoChartingBridge.onChartReady();
+      }
+    })();
+  </script>
+</body>
+</html>

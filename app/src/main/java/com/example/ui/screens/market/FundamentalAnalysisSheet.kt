@@ -8,30 +8,31 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,19 +43,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.domain.engine.RiskMath
 import com.example.domain.market.FundamentalVerdict
 import com.example.domain.market.LiveFundamentalDetails
 import com.example.domain.market.QuarterlyFinancialResult
 import com.example.domain.market.StockMarketSnapshot
 import com.example.domain.model.MarketSegment
+import com.example.ui.screens.heatmaps.HeatmapActionFooter
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceMedium
 import com.example.ui.theme.MonoPriceSmall
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FundamentalAnalysisDialog(
     stock: StockMarketSnapshot,
@@ -64,6 +65,39 @@ fun FundamentalAnalysisDialog(
     onOpenChart: () -> Unit,
     onTradeNow: () -> Unit,
     onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.testTag("fundamental_analysis_sheet_${stock.symbol}")
+    ) {
+        FundamentalAnalysisSheetContent(
+            stock = stock,
+            liveDetails = liveDetails,
+            isLoadingDetails = isLoadingDetails,
+            onRefreshDetails = onRefreshDetails,
+            onOpenChart = onOpenChart,
+            onTradeNow = onTradeNow,
+            onDismiss = onDismiss,
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.86f)
+        )
+    }
+}
+
+@Composable
+fun FundamentalAnalysisSheetContent(
+    stock: StockMarketSnapshot,
+    liveDetails: LiveFundamentalDetails? = null,
+    isLoadingDetails: Boolean = false,
+    onRefreshDetails: (() -> Unit)? = null,
+    onOpenChart: () -> Unit,
+    onTradeNow: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
     val p = stock.profile
@@ -85,26 +119,28 @@ fun FundamentalAnalysisDialog(
         FundamentalVerdict.CAUTION -> tradingColors.bearish
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
+    Scaffold(
+        modifier = modifier.testTag("fundamental_analysis_dialog_${stock.symbol}"),
+        containerColor = MaterialTheme.colorScheme.surface,
+        bottomBar = {
+            HeatmapActionFooter(
+                symbolLabel = stock.symbol,
+                chartTestTag = "fundamental_open_chart_${stock.symbol}",
+                tradeTestTag = "fundamental_trade_now_${stock.symbol}",
+                onOpenChart = onOpenChart,
+                onTradeNow = onTradeNow
+            )
+        }
+    ) { innerPadding ->
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 18.dp)
-                .testTag("fundamental_analysis_dialog_${stock.symbol}"),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, tradingColors.border)
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .testTag("fundamental_sheet_scroll_body")
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
                 // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -547,35 +583,7 @@ fun FundamentalAnalysisDialog(
                     }
                 }
 
-                HorizontalDivider(color = tradingColors.border)
-
-                // Direct Actions
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onOpenChart,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("fundamental_open_chart_${stock.symbol}"),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Rounded.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Open Chart")
-                    }
-                    Button(
-                        onClick = onTradeNow,
-                        modifier = Modifier
-                            .weight(1.2f)
-                            .testTag("fundamental_trade_now_${stock.symbol}"),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Trade ${stock.symbol}", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

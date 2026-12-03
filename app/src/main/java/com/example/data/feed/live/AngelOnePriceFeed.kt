@@ -2,6 +2,7 @@ package com.example.data.feed.live
 
 import android.util.Log
 import com.example.data.feed.PriceFeed
+import com.example.domain.depth.DepthCapability
 import com.example.domain.engine.OptionChainRow
 import com.example.domain.engine.OptionChainSnapshot
 import com.example.domain.engine.OptionGreeks
@@ -97,9 +98,23 @@ data class AngelQuoteSnapshot(
  * wss://smartapisocket.angelone.in/smart-stream, paired with a periodic per-exchange
  * FULL quote refresh loop and streaming OpenAPIScripMaster lookup for complete MCX
  * commodities, stocks, and live Option Chain (Greeks + OI). Never places real orders.
+ *
+ * ### Market Depth Capability (Phase-Gated)
+ * SmartStream currently subscribes in LTP mode (`DepthCapability.L1_ONLY`).
+ * Upgrading NSE/BSE/MCX to live Level 2/3 DOM requires switching the SmartStream
+ * subscription mode to **Full / Quote mode** (which requires an Angel One SmartAPI
+ * subscription mode change and binary best-five packet parsing). Until that upgrade
+ * is implemented, this adapter truthfully advertises [DepthCapability.L1_ONLY] and
+ * never fabricates order-book depth.
  */
 @Singleton
 class AngelOnePriceFeed : PriceFeed {
+
+    /**
+     * Returns [DepthCapability.L1_ONLY] because SmartStream runs in LTP mode.
+     * Upgrading to Level 2/3 DOM requires an Angel One Full/Quote subscription change.
+     */
+    override val depthCapability: DepthCapability = DepthCapability.L1_ONLY
 
     private val okHttpClient: OkHttpClient
     private val credentialsStore: SecureBrokerCredentialsStore
@@ -1500,7 +1515,7 @@ class AngelOnePriceFeed : PriceFeed {
                 upper.contains("MENTHA") || upper.contains("BULLDEX")
 
             return when (segmentFilter) {
-                MarketSegment.CRYPTO -> emptyList()
+                MarketSegment.CRYPTO, MarketSegment.US_STOCK, MarketSegment.FOREX -> emptyList()
                 MarketSegment.MCX -> listOf("MCX")
                 MarketSegment.BSE -> when (typeFilter) {
                     InstrumentType.OPTIONS, InstrumentType.FUTURES -> listOf("BFO")
