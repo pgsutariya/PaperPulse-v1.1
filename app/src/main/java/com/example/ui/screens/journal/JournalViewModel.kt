@@ -22,7 +22,6 @@ import com.example.domain.engine.RiskMath
 import com.example.domain.model.AccountState
 import com.example.domain.model.CapitalTransaction
 import com.example.domain.model.Instrument
-import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderSide
 import com.example.domain.model.Position
 import com.example.domain.model.TradeJournalEntry
@@ -194,7 +193,8 @@ class JournalViewModel @Inject constructor(
                 quantity = pos.quantity,
                 isLong = pos.side == OrderSide.BUY
             )
-            if (pos.segment == MarketSegment.CRYPTO) {
+            // USD books (CRYPTO + US_STOCK + FOREX) accumulate into the USD wallet, not the INR one.
+            if (pos.segment.isUsdDenominated) {
                 cryptoUnrealised = cryptoUnrealised.add(pnl)
             } else {
                 indiaUnrealised = indiaUnrealised.add(pnl)
@@ -206,8 +206,8 @@ class JournalViewModel @Inject constructor(
         val filteredEntries = filterEntriesByTag(entries, aux.selectedTagFilter)
 
         // All historical performance metrics respect the active Strategy Tag filter when selected
-        val filteredIndia = filteredEntries.filter { it.segment != MarketSegment.CRYPTO }
-        val filteredCrypto = filteredEntries.filter { it.segment == MarketSegment.CRYPTO }
+        val filteredIndia = filteredEntries.filter { !it.segment.isUsdDenominated }
+        val filteredCrypto = filteredEntries.filter { it.segment.isUsdDenominated }
 
         val gross = filteredIndia.fold(BigDecimal.ZERO) { acc, e -> acc.add(e.grossPnl) }
         val charges = filteredIndia.fold(BigDecimal.ZERO) { acc, e -> acc.add(e.charges) }
@@ -601,8 +601,8 @@ class JournalViewModel @Inject constructor(
                 val wins = list.count { it.netPnl > BigDecimal.ZERO }
                 val losses = list.count { it.netPnl < BigDecimal.ZERO }
                 val winRate = (wins * 100.0) / list.size.toDouble()
-                val indiaList = list.filter { it.segment != MarketSegment.CRYPTO }
-                val cryptoList = list.filter { it.segment == MarketSegment.CRYPTO }
+                val indiaList = list.filter { !it.segment.isUsdDenominated }
+                val cryptoList = list.filter { it.segment.isUsdDenominated }
                 val indiaNet = indiaList.fold(BigDecimal.ZERO) { acc, e -> acc.add(e.netPnl) }
                 val cryptoNet = cryptoList.fold(BigDecimal.ZERO) { acc, e -> acc.add(e.netPnl) }
 

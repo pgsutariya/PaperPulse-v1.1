@@ -14,6 +14,14 @@ import java.util.concurrent.TimeUnit
 
 object MarketClock {
     val IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
+
+    /**
+     * US equities are scheduled in exchange local time, so their boundaries must be evaluated in
+     * America/New_York. Pinning them to fixed IST clock times (19:00–01:30 IST) is only right
+     * during US daylight saving — from early November to mid March the same session is
+     * 20:00–02:30 IST, and every fixed-IST check silently drifts by an hour.
+     */
+    val NEW_YORK_ZONE: ZoneId = ZoneId.of("America/New_York")
     val INDIA_MARKET_OPEN_TIME: LocalTime = LocalTime.of(9, 15)
     val INTRADAY_SQUARE_OFF_TIME: LocalTime = LocalTime.of(15, 15)
     val SESSION_CLOSE_TIME: LocalTime = LocalTime.of(15, 30)
@@ -23,6 +31,17 @@ object MarketClock {
     val MCX_SESSION_CLOSE_TIME: LocalTime = LocalTime.of(23, 30)
     val MCX_SQUARE_OFF_TIME: LocalTime = LocalTime.of(23, 15)
 
+    /** US cash session in exchange local time (America/New_York). */
+    val US_SESSION_OPEN_ET: LocalTime = LocalTime.of(9, 30)
+    val US_SQUARE_OFF_ET: LocalTime = LocalTime.of(15, 45)
+    val US_SESSION_CLOSE_ET: LocalTime = LocalTime.of(16, 0)
+
+    /** 24x5 / 24x7 books (FOREX, CRYPTO) roll their intraday book over just before IST midnight. */
+    val CONTINUOUS_BOOK_SQUARE_OFF_TIME: LocalTime = LocalTime.of(23, 55)
+
+    /** FX week in New York time: Sunday 17:00 ET open through Friday 17:00 ET close. */
+    val FX_WEEK_BOUNDARY_ET: LocalTime = LocalTime.of(17, 0)
+
     private val dateFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy")
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
     private val shortTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
@@ -31,31 +50,50 @@ object MarketClock {
         return Instant.ofEpochMilli(nowMillis).atZone(IST_ZONE)
     }
 
+    /** Same instant seen from the US exchange floor; handles EST/EDT automatically. */
+    fun nowNewYork(nowMillis: Long = System.currentTimeMillis()): ZonedDateTime {
+        return Instant.ofEpochMilli(nowMillis).atZone(NEW_YORK_ZONE)
+    }
+
     fun isIntradaySquareOffTime(
         segment: MarketSegment,
         nowMillis: Long = System.currentTimeMillis()
     ): Boolean = isIntradaySquareOffTime(segment, InstrumentType.STOCK, nowMillis)
 
+    /**
+     * Auto square-off window for INTRADAY positions, per segment.
+     *
+     * Every branch here must agree with [intradaySquareOffLabel] and [sessionWindowLabel], which is
+     * what the order ticket shows the user. US_STOCK and FOREX used to fall through to the India
+     * Equity branch, so US and FX intraday positions were squared off at 15:15 IST — hours before
+     * the US session even opens — while the UI promised a US close / 23:55 IST.
+     */
     fun isIntradaySquareOffTime(
         segment: MarketSegment,
         instrumentType: InstrumentType,
         nowMillis: Long = System.currentTimeMillis()
     ): Boolean {
-        if (segment == MarketSegment.CRYPTO) {
-            val time = nowIst(nowMillis).toLocalTime()
-            return time >= LocalTime.of(23, 55)
+        val time = nowIst(nowMillis).toLocalTime()
+        return when (segment) {
+            // Continuous books: roll the intraday book over just before IST midnight.
+            MarketSegment.CRYPTO, MarketSegment.FOREX -> time >= CONTINUOUS_BOOK_SQUARE_OFF_TIME
+            MarketSegment.MCX -> time >= MCX_SQUARE_OFF_TIME && time <= MCX_SESSION_CLOSE_TIME
+            // Last 15 minutes of the US cash session, read on the New York clock.
+            MarketSegment.US_STOCK -> {
+                val ny = nowNewYork(nowMillis)
+                isWeekday(ny.dayOfWeek) &&
+                    ny.toLocalTime() >= US_SQUARE_OFF_ET &&
+                    ny.toLocalTime() <= US_SESSION_CLOSE_ET
+            }
+            MarketSegment.NSE, MarketSegment.BSE ->
+                if (instrumentType == InstrumentType.OPTIONS) {
+                    // India Options remain tradable until 15:40 IST and auto square-off at 15:40 IST
+                    time >= OPTIONS_SQUARE_OFF_TIME && time <= OPTIONS_SESSION_CLOSE_TIME
+                } else {
+                    // India Equity & Futures square-off at 15:15 IST
+                    time >= INTRADAY_SQUARE_OFF_TIME && time <= SESSION_CLOSE_TIME
+                }
         }
-        val ist = nowIst(nowMillis)
-        val time = ist.toLocalTime()
-        if (segment == MarketSegment.MCX) {
-            return time >= MCX_SQUARE_OFF_TIME && time <= MCX_SESSION_CLOSE_TIME
-        }
-        if (instrumentType == InstrumentType.OPTIONS) {
-            // India Options remain tradable until 15:40 IST and auto square-off at 15:40 IST
-            return time >= OPTIONS_SQUARE_OFF_TIME && time <= OPTIONS_SESSION_CLOSE_TIME
-        }
-        // India Equity & Futures square-off at 15:15 IST
-        return time >= INTRADAY_SQUARE_OFF_TIME && time <= SESSION_CLOSE_TIME
     }
 
     fun isMarketSessionOpen(
@@ -65,9 +103,30 @@ object MarketClock {
     ): Boolean {
         if (segment == MarketSegment.CRYPTO) return true
         val ist = nowIst(nowMillis)
-        val day = ist.dayOfWeek
-        if (day == DayOfWeek.SATURDAY || day == DayOfWeek.SUNDAY) return false
         val time = ist.toLocalTime()
+
+        // The two overnight books below are scheduled on the New York clock. Deciding them in IST
+        // both drifts with US daylight saving and mislabels the post-midnight IST tail of a US
+        // session as "the weekend".
+        if (segment == MarketSegment.US_STOCK) {
+            val ny = nowNewYork(nowMillis)
+            val nyTime = ny.toLocalTime()
+            return isWeekday(ny.dayOfWeek) &&
+                !nyTime.isBefore(US_SESSION_OPEN_ET) &&
+                !nyTime.isAfter(US_SESSION_CLOSE_ET)
+        }
+        if (segment == MarketSegment.FOREX) {
+            val ny = nowNewYork(nowMillis)
+            val nyTime = ny.toLocalTime()
+            return when (ny.dayOfWeek) {
+                DayOfWeek.SATURDAY -> false
+                DayOfWeek.SUNDAY -> !nyTime.isBefore(FX_WEEK_BOUNDARY_ET)
+                DayOfWeek.FRIDAY -> nyTime.isBefore(FX_WEEK_BOUNDARY_ET)
+                else -> true
+            }
+        }
+
+        if (!isWeekday(ist.dayOfWeek)) return false
         return when (segment) {
             MarketSegment.MCX -> !time.isBefore(MCX_OPEN_TIME) && !time.isAfter(MCX_SESSION_CLOSE_TIME)
             MarketSegment.NSE, MarketSegment.BSE -> {
@@ -78,11 +137,12 @@ object MarketClock {
                 }
                 !time.isBefore(INDIA_MARKET_OPEN_TIME) && !time.isAfter(close)
             }
-            MarketSegment.CRYPTO -> true
-            MarketSegment.US_STOCK -> !time.isBefore(LocalTime.of(19, 0)) || !time.isAfter(LocalTime.of(1, 30))
-            MarketSegment.FOREX -> true
+            MarketSegment.CRYPTO, MarketSegment.US_STOCK, MarketSegment.FOREX -> true
         }
     }
+
+    private fun isWeekday(day: DayOfWeek): Boolean =
+        day != DayOfWeek.SATURDAY && day != DayOfWeek.SUNDAY
 
     fun intradaySquareOffLabel(segment: MarketSegment, instrumentType: InstrumentType): String {
         return when (segment) {
@@ -90,7 +150,7 @@ object MarketClock {
             MarketSegment.MCX -> "23:15 IST"
             MarketSegment.NSE, MarketSegment.BSE ->
                 if (instrumentType == InstrumentType.OPTIONS) "15:40 IST (Options)" else "15:15 IST"
-            MarketSegment.US_STOCK -> "01:15 IST (US Close)"
+            MarketSegment.US_STOCK -> "15:45 ET (US Close)"
             MarketSegment.FOREX -> "23:55 IST (24/5 FX)"
         }
     }
@@ -101,7 +161,7 @@ object MarketClock {
             MarketSegment.MCX -> "09:00–23:30 IST"
             MarketSegment.NSE, MarketSegment.BSE ->
                 if (instrumentType == InstrumentType.OPTIONS) "09:15–15:40 IST" else "09:15–15:15 IST"
-            MarketSegment.US_STOCK -> "19:00–01:30 IST (US)"
+            MarketSegment.US_STOCK -> "09:30–16:00 ET (US)"
             MarketSegment.FOREX -> "24/5 FX Global"
         }
     }
@@ -115,10 +175,19 @@ object MarketClock {
         instrumentType: InstrumentType = InstrumentType.STOCK
     ): Long {
         val istNow = nowIst(nowMillis)
+        // US DAY orders expire at the New York close of the session they were placed in.
+        if (validityType == ValidityType.DAY && segment == MarketSegment.US_STOCK) {
+            val ny = nowNewYork(nowMillis)
+            var closeNy = ny.toLocalDate().atTime(US_SESSION_CLOSE_ET).atZone(NEW_YORK_ZONE)
+            if (closeNy.toInstant().toEpochMilli() <= nowMillis) {
+                closeNy = closeNy.plusDays(1)
+            }
+            return closeNy.toInstant().toEpochMilli()
+        }
         val closeTime = when (segment) {
             MarketSegment.MCX -> MCX_SESSION_CLOSE_TIME
             MarketSegment.CRYPTO, MarketSegment.FOREX -> LocalTime.of(23, 59, 59)
-            MarketSegment.US_STOCK -> LocalTime.of(1, 30, 0)
+            MarketSegment.US_STOCK -> LocalTime.of(23, 59, 59)
             MarketSegment.NSE, MarketSegment.BSE ->
                 if (instrumentType == InstrumentType.OPTIONS) OPTIONS_SQUARE_OFF_TIME else INTRADAY_SQUARE_OFF_TIME
         }

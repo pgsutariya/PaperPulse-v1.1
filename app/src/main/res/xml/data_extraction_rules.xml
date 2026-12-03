@@ -1,19 +1,23 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Backup / device-transfer rules for Android 12+ (API 31+).
+
+  See backup_rules.xml: the EncryptedSharedPreferences MasterKey never leaves the device
+  AndroidKeyStore, so restoring these files elsewhere yields undecryptable ciphertext and makes
+  EncryptedSharedPreferences throw on read. They are excluded from both cloud backup and
+  device-to-device transfer so broker credentials and AI provider keys stay on this device only.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="sharedpref" path="paperpulse_secure_broker_prefs.xml" />
+        <exclude domain="sharedpref" path="paperpulse_secure_ai_prefs.xml" />
+        <exclude domain="sharedpref" path="paperpulse_secure_broker_prefs_test.xml" />
+        <exclude domain="sharedpref" path="paperpulse_secure_ai_prefs_test.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="paperpulse_secure_broker_prefs.xml" />
+        <exclude domain="sharedpref" path="paperpulse_secure_ai_prefs.xml" />
+        <exclude domain="sharedpref" path="paperpulse_secure_broker_prefs_test.xml" />
+        <exclude domain="sharedpref" path="paperpulse_secure_ai_prefs_test.xml" />
     </device-transfer>
-    -->
 </data-extraction-rules>

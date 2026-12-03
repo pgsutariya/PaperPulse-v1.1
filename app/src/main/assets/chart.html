@@ -3,6 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <!--
+    This page is granted a native JS bridge (`PaperPulseBridge`), so it must not be allowed to run
+    arbitrary third-party script. The bundled copy of Lightweight Charts next to this file is the
+    normal path; the CDN fallback below is restricted to the two official hosts, and nothing here
+    may open sockets, frames, plugins or navigate away.
+  -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none';
+                 script-src 'self' file: 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net;
+                 style-src 'unsafe-inline';
+                 img-src data:;
+                 connect-src 'none';
+                 frame-src 'none';
+                 object-src 'none';
+                 base-uri 'none';
+                 form-action 'none';" />
   <title>PaperPulse Lightweight Chart</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -55,7 +71,8 @@
       display: none;
     }
   </style>
-  <!-- Load bundled TradingView Lightweight Charts (Apache-2.0) via relative URL first. -->
+  <!-- Bundled TradingView Lightweight Charts v4.2.3 (Apache-2.0), shipped in app/src/main/assets
+       so the chart renders offline. Keep this file and the CDN fallback versions in sync. -->
   <script src="lightweight-charts.standalone.production.js"></script>
 </head>
 <body>

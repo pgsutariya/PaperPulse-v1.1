@@ -1,13 +1,17 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Auto Backup rules for Android 11 and below (API <= 30).
+
+  The two EncryptedSharedPreferences files below are sealed with a MasterKey that lives in the
+  device AndroidKeyStore and is NEVER part of a backup. Restoring the ciphertext onto a new device
+  (or after a reinstall) therefore produces an undecryptable file, which makes
+  EncryptedSharedPreferences.create()/get*() throw. Excluding them keeps restore working and keeps
+  broker API keys / PIN / TOTP secrets and AI provider keys off Google's backup servers.
+  The user simply re-enters credentials in Feed Settings after a restore.
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="sharedpref" path="paperpulse_secure_broker_prefs.xml" />
+    <exclude domain="sharedpref" path="paperpulse_secure_ai_prefs.xml" />
+    <exclude domain="sharedpref" path="paperpulse_secure_broker_prefs_test.xml" />
+    <exclude domain="sharedpref" path="paperpulse_secure_ai_prefs_test.xml" />
 </full-backup-content>

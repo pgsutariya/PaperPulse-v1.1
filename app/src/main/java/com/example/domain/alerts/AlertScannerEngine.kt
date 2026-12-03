@@ -58,6 +58,13 @@ class AlertScannerEngine(
             return emptyList()
         }
 
+        // The gate message is sticky otherwise: once any segment reported FEED_LOST/DELAYED the
+        // "Scanner paused" banner stayed on screen for the rest of the session even though
+        // scanning had resumed.
+        if (_lastSkippedReason.value != null) {
+            _lastSkippedReason.value = null
+        }
+
         val canonicalSymbol = symbol.trim().uppercase(Locale.US)
         val canonicalWatchlist = watchlistSymbols.map { it.trim().uppercase(Locale.US) }.toSet()
         val latestCandle = closedCandles.last()

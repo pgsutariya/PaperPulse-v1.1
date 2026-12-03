@@ -62,6 +62,13 @@ class PatternSignalService @Inject constructor(
         subscriptionJob = engine.start(appScope, closedStream)
     }
 
+    /**
+     * No-op confirmation hook: construction already wired the closed-candle subscription.
+     * Called from [com.example.PaperPulseApplication] so the application scope — not whichever
+     * screen happens to be opened first — is what brings this service to life.
+     */
+    fun ensureStarted(): Boolean = subscriptionJob.isActive
+
     fun observeZones(symbol: String, timeframe: Timeframe? = null): Flow<List<PatternZone>> =
         engine.observeZones(symbol, timeframe)
 

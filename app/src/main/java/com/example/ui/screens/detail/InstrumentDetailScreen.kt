@@ -156,7 +156,7 @@ fun InstrumentDetailScreen(
     val ticketRiskSummary = remember(inst, draft, state.accountState) {
         if (inst == null) null
         else {
-            val isCrypto = inst.segment == MarketSegment.CRYPTO
+            val isCrypto = inst.segment.isUsdDenominated
             val equity = state.accountState?.let {
                 if (isCrypto) it.cryptoVirtualCapital.add(it.cryptoRealisedPnl)
                 else it.virtualCapital.add(it.realisedPnl)
@@ -187,7 +187,7 @@ fun InstrumentDetailScreen(
     if (showOrderConfirmDialog && inst != null && ticketRiskSummary != null) {
         OrderConfirmationModal(
             symbol = inst.symbol,
-            currencySymbol = if (inst.segment == MarketSegment.CRYPTO) "$" else "₹",
+            currencySymbol = inst.segment.currencySymbol,
             draft = draft,
             riskSummary = ticketRiskSummary,
             onConfirm = {
@@ -923,7 +923,7 @@ fun InstrumentDetailScreen(
             } else {
                 notional
             }
-            val isCrypto = inst.segment == com.example.domain.model.MarketSegment.CRYPTO
+            val isCrypto = inst.segment.isUsdDenominated
             val availableMargin = state.accountState?.let {
                 if (isCrypto) it.cryptoAvailableMargin else it.availableMargin
             }

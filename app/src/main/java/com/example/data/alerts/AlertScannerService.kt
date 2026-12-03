@@ -108,6 +108,13 @@ class AlertScannerService @Inject constructor(
     }
 
     /**
+     * No-op confirmation hook: construction already wired the rule, pattern and closed-candle
+     * subscriptions. Called from [com.example.PaperPulseApplication] so alert rules are scanned
+     * for the whole process lifetime instead of only after the Signals screen has been opened.
+     */
+    fun ensureStarted(): Boolean = true
+
+    /**
      * Runs an on-demand sweep of all enabled [AlertRule]s across all currently known instruments'
      * closed candles, strictly honoring the multi-feed safety gate (`FEED_LOST`/`DELAYED`).
      */

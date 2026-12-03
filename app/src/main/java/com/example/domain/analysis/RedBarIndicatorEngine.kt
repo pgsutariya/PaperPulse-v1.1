@@ -110,15 +110,21 @@ object RedBarIndicatorEngine {
         val latestPriceRed = lastCandle.close < lastCandle.open
         val latestVolRed = lastCandle.close < prevCandle.close
 
-        // Identify the latest trading session date in IST
+        // Session dates and intraday minutes are read in the segment's own calendar zone
+        // (America/New_York for US_STOCK / FOREX, UTC for crypto, IST for NSE/BSE/MCX).
+        // `segment == null` keeps the historical IST behaviour for callers that do not know the
+        // exchange yet, rather than silently switching those candles to UTC.
+        val sessionZone = if (segment == null) MarketClock.IST_ZONE else SessionCalendar.zoneFor(segment)
+
+        // Identify the latest trading session date in the segment's calendar zone
         val latestSessionDate = Instant.ofEpochMilli(lastCandle.timestamp.toEpochMilli())
-            .atZone(MarketClock.IST_ZONE)
+            .atZone(sessionZone)
             .toLocalDate()
 
         val sessionIndices = mutableListOf<Int>()
         for (i in candles.indices) {
             val zdt = Instant.ofEpochMilli(candles[i].timestamp.toEpochMilli())
-                .atZone(MarketClock.IST_ZONE)
+                .atZone(sessionZone)
             if (zdt.toLocalDate() == latestSessionDate) {
                 sessionIndices.add(i)
             }
@@ -126,14 +132,17 @@ object RedBarIndicatorEngine {
         // Fallback for daily/weekly timeframes where latest session has only 1 candle: use last 20 candles
         val activeIndices = if (sessionIndices.size >= 3) sessionIndices else (maxOf(0, candles.size - 20) until candles.size).toList()
 
-        val isIndianMarket = segment != MarketSegment.CRYPTO
+        // Only the Indian exchanges open at 09:15 IST. US_STOCK / FOREX used to be treated as
+        // Indian here, which anchored their "first red candle after the open" to 09:15 IST —
+        // the middle of the night for a US session.
+        val isIndianMarket = segment == null || segment.isIndianExchange
         val openMinuteOfDay = if (isIndianMarket) 9 * 60 + 15 else 0
         val middayMinuteOfDay = 12 * 60 + 45
 
         // 1. First Red Candle after market/session open
         val firstRedIndex = activeIndices.firstOrNull { idx ->
             val c = candles[idx]
-            val zdt = Instant.ofEpochMilli(c.timestamp.toEpochMilli()).atZone(MarketClock.IST_ZONE)
+            val zdt = Instant.ofEpochMilli(c.timestamp.toEpochMilli()).atZone(sessionZone)
             val minuteOfDay = zdt.hour * 60 + zdt.minute
             val afterOpen = !timeframe.isIntraday || minuteOfDay >= openMinuteOfDay
             afterOpen && c.close < c.open
@@ -158,7 +167,7 @@ object RedBarIndicatorEngine {
         // 2. 12:45 IST Midday Reference Candle (intraday timeframes)
         val middayIndex = if (timeframe.isIntraday) {
             activeIndices.firstOrNull { idx ->
-                val zdt = Instant.ofEpochMilli(candles[idx].timestamp.toEpochMilli()).atZone(MarketClock.IST_ZONE)
+                val zdt = Instant.ofEpochMilli(candles[idx].timestamp.toEpochMilli()).atZone(sessionZone)
                 val minuteOfDay = zdt.hour * 60 + zdt.minute
                 minuteOfDay in middayMinuteOfDay..(middayMinuteOfDay + 30)
             }

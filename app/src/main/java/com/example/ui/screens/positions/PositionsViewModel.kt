@@ -144,7 +144,8 @@ class PositionsViewModel @Inject constructor(
                 quantity = pos.quantity,
                 isLong = pos.side == OrderSide.BUY
             )
-            if (pos.segment == MarketSegment.CRYPTO) {
+            // USD books (CRYPTO + US_STOCK + FOREX) accumulate into the USD wallet, not the INR one.
+            if (pos.segment.isUsdDenominated) {
                 cryptoUnrealised = cryptoUnrealised.add(pnl)
             } else {
                 indiaUnrealised = indiaUnrealised.add(pnl)
