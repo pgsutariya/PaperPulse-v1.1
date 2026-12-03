@@ -151,6 +151,33 @@
   let averagePosId = null;
   let fundsMode = "ADD";
 
+  // Option Chain catalog & runtime state (NSE Indices + NSE F&O Stocks)
+  const OPTION_CHAIN_UNDERLYINGS = [
+    { key: "NIFTY", label: "NIFTY 50", nseSym: "NIFTY", kind: "index", marketSym: "NIFTY50", yahooSym: "^NSEI", strikeStep: 50, lotSize: 75, baseIv: 13.5, fallbackSpot: 24380.5 },
+    { key: "BANKNIFTY", label: "BANK NIFTY", nseSym: "BANKNIFTY", kind: "index", marketSym: "BANKNIFTY", yahooSym: "^NSEBANK", strikeStep: 100, lotSize: 30, baseIv: 15.8, fallbackSpot: 52140.0 },
+    { key: "FINNIFTY", label: "FIN NIFTY", nseSym: "FINNIFTY", kind: "index", marketSym: null, yahooSym: "NIFTY_FIN_SERVICE.NS", strikeStep: 50, lotSize: 65, baseIv: 14.6, fallbackSpot: 23950.0 },
+    { key: "MIDCPNIFTY", label: "MIDCAP NIFTY", nseSym: "MIDCPNIFTY", kind: "index", marketSym: null, yahooSym: "NIFTY_MIDCAP_100.NS", strikeStep: 25, lotSize: 120, baseIv: 16.2, fallbackSpot: 12450.0 },
+    { key: "RELIANCE", label: "RELIANCE (F&O)", nseSym: "RELIANCE", kind: "equity", marketSym: "RELIANCE", yahooSym: "RELIANCE.NS", strikeStep: 20, lotSize: 500, baseIv: 22.0, fallbackSpot: 1324.4 },
+    { key: "TCS", label: "TCS (F&O)", nseSym: "TCS", kind: "equity", marketSym: "TCS", yahooSym: "TCS.NS", strikeStep: 50, lotSize: 175, baseIv: 20.5, fallbackSpot: 4128.75 },
+    { key: "HDFCBANK", label: "HDFCBANK (F&O)", nseSym: "HDFCBANK", kind: "equity", marketSym: "HDFCBANK", yahooSym: "HDFCBANK.NS", strikeStep: 20, lotSize: 550, baseIv: 19.2, fallbackSpot: 1742.5 },
+    { key: "INFY", label: "INFY (F&O)", nseSym: "INFY", kind: "equity", marketSym: "INFY", yahooSym: "INFY.NS", strikeStep: 20, lotSize: 400, baseIv: 23.0, fallbackSpot: 1864.2 },
+    { key: "TATAMOTORS", label: "TATAMOTORS (F&O)", nseSym: "TATAMOTORS", kind: "equity", marketSym: "TATAMOTORS", yahooSym: "TATAMOTORS.NS", strikeStep: 10, lotSize: 550, baseIv: 28.5, fallbackSpot: 896.3 },
+    { key: "SBIN", label: "SBIN (F&O)", nseSym: "SBIN", kind: "equity", marketSym: "SBIN-BSE", yahooSym: "SBIN.NS", strikeStep: 10, lotSize: 750, baseIv: 24.0, fallbackSpot: 824.8 },
+    { key: "BHARTIARTL", label: "BHARTIARTL (F&O)", nseSym: "BHARTIARTL", kind: "equity", marketSym: "BHARTIARTL-BSE", yahooSym: "BHARTIARTL.NS", strikeStep: 20, lotSize: 475, baseIv: 21.5, fallbackSpot: 1654.1 },
+  ];
+
+  const ocState = {
+    isOpen: false,
+    underlyingKey: "NIFTY",
+    selectedExpiry: null,
+    strikeRadius: 5,
+    isLoading: false,
+    requestSeq: 0,
+    snapshot: null,
+    refreshTimer: null,
+    spotCache: new Map(), // key -> { price, isLive, ts }
+  };
+
   // Signals runtime
   let activeSignals = [];
   let binanceWs = null;
@@ -1970,6 +1997,7 @@
             <div class="action-cell">
               <button class="btn btn-buy btn-xs" data-action="trade" data-symbol="${esc(inst.symbol)}" data-side="BUY">Buy</button>
               <button class="btn btn-sell btn-xs" data-action="trade" data-symbol="${esc(inst.symbol)}" data-side="SELL">Sell</button>
+              ${resolveOptionChainUnderlying(inst.symbol) ? `<button class="btn btn-ghost btn-xs" data-action="option-chain" data-symbol="${esc(inst.symbol)}" title="Open Option Chain">OC</button>` : ""}
               <button class="btn btn-ghost btn-xs" data-action="chart" data-symbol="${esc(inst.symbol)}">Chart</button>
             </div>
           </td>
@@ -2559,6 +2587,555 @@
   }
 
   // =========================================================================
+  // 11B. REAL-TIME OPTION CHAIN MODAL (NSE INDICES & F&O STOCKS)
+  // =========================================================================
+  function getOcConfig(key) {
+    return OPTION_CHAIN_UNDERLYINGS.find((u) => u.key === key) || OPTION_CHAIN_UNDERLYINGS[0];
+  }
+
+  function resolveOptionChainUnderlying(symbol) {
+    if (!symbol) return null;
+    const raw = String(symbol).trim().toUpperCase();
+    const direct = OPTION_CHAIN_UNDERLYINGS.find(
+      (u) => u.key === raw || u.marketSym === raw || u.nseSym === raw
+    );
+    if (direct) return direct.key;
+
+    const inst = market.get(raw);
+    if (inst && inst.underlyingSym) {
+      return resolveOptionChainUnderlying(inst.underlyingSym);
+    }
+    const base = raw.replace(/(-BSE|-FUT|-EQ|FUT|\d{2}[A-Z]{3}.*)$/i, "");
+    const byBase = OPTION_CHAIN_UNDERLYINGS.find((u) => u.key === base || u.nseSym === base);
+    return byBase ? byBase.key : null;
+  }
+
+  function fmtCompactInt(val) {
+    const n = Number(val) || 0;
+    const abs = Math.abs(n);
+    if (abs >= 1e7) return `${(n / 1e7).toFixed(2)}Cr`;
+    if (abs >= 1e5) return `${(n / 1e5).toFixed(2)}L`;
+    if (abs >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+    return String(Math.round(n));
+  }
+
+  function fmtSignedCompact(val) {
+    const n = Number(val) || 0;
+    if (n === 0) return "0";
+    return (n > 0 ? "+" : "") + fmtCompactInt(n);
+  }
+
+  function formatExpiryLabel(dateObj) {
+    const day = String(dateObj.getDate()).padStart(2, "0");
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return `${day}-${months[dateObj.getMonth()]}-${dateObj.getFullYear()}`;
+  }
+
+  function getUpcomingExpiries(cfg) {
+    const { date: istNow } = getIstParts(new Date());
+    const today = new Date(istNow.getFullYear(), istNow.getMonth(), istNow.getDate());
+    const expiries = [];
+
+    if (cfg.kind === "index") {
+      // Weekly Thursdays for NSE Indices (next 4 expiries)
+      const cursor = new Date(today.getTime());
+      const daysToThu = (4 - cursor.getDay() + 7) % 7;
+      cursor.setDate(cursor.getDate() + (daysToThu === 0 && istNow.getHours() >= 16 ? 7 : daysToThu));
+      for (let i = 0; i < 4; i++) {
+        expiries.push(formatExpiryLabel(new Date(cursor.getTime())));
+        cursor.setDate(cursor.getDate() + 7);
+      }
+    } else {
+      // Monthly last Thursday for NSE F&O Stocks (next 3 months)
+      let y = today.getFullYear();
+      let m = today.getMonth();
+      while (expiries.length < 3) {
+        const lastDay = new Date(y, m + 1, 0);
+        const offset = (lastDay.getDay() - 4 + 7) % 7;
+        lastDay.setDate(lastDay.getDate() - offset);
+        if (lastDay >= today) {
+          expiries.push(formatExpiryLabel(lastDay));
+        }
+        m += 1;
+        if (m > 11) { m = 0; y += 1; }
+      }
+    }
+    return expiries;
+  }
+
+  function daysUntilExpiry(expiryStr) {
+    if (!expiryStr) return 5;
+    const parsed = Date.parse(expiryStr.replace(/-/g, " "));
+    if (!Number.isFinite(parsed)) return 5;
+    const diffDays = (parsed - Date.now()) / 86400000;
+    return Math.max(0.25, diffDays + 0.65);
+  }
+
+  // Standard Normal CDF approximation (Abramowitz & Stegun 7.1.26)
+  function normalCdf(x) {
+    const sign = x < 0 ? -1 : 1;
+    const ax = Math.abs(x) / Math.SQRT2;
+    const t = 1 / (1 + 0.3275911 * ax);
+    const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-ax * ax);
+    return 0.5 * (1 + sign * y);
+  }
+
+  function blackScholesPrice(spot, strike, tYears, ivPct, isCall) {
+    const S = Math.max(0.05, spot);
+    const K = Math.max(0.05, strike);
+    const r = 0.068; // India 91-day T-bill risk-free proxy
+    const sigma = Math.max(0.06, ivPct / 100);
+    const T = Math.max(1 / 365 / 24, tYears);
+    const sqrtT = Math.sqrt(T);
+    const d1 = (Math.log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * sqrtT);
+    const d2 = d1 - sigma * sqrtT;
+    if (isCall) {
+      return Math.max(0.05, S * normalCdf(d1) - K * Math.exp(-r * T) * normalCdf(d2));
+    }
+    return Math.max(0.05, K * Math.exp(-r * T) * normalCdf(-d2) - S * normalCdf(-d1));
+  }
+
+  function hashSeed(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0) / 4294967295;
+  }
+
+  function parseNseOptionChainPayload(json, cfg, requestedExpiry) {
+    if (!json || !json.records || !Array.isArray(json.records.data) || json.records.data.length === 0) {
+      return null;
+    }
+    const records = json.records;
+    const expiries = Array.isArray(records.expiryDates) && records.expiryDates.length > 0
+      ? records.expiryDates
+      : getUpcomingExpiries(cfg);
+    const activeExpiry = requestedExpiry && expiries.includes(requestedExpiry) ? requestedExpiry : expiries[0];
+    const spotPrice = Number(records.underlyingValue) || (cfg.marketSym && market.get(cfg.marketSym)?.ltp) || cfg.fallbackSpot;
+    if (!Number.isFinite(spotPrice) || spotPrice <= 0) return null;
+
+    const byStrike = new Map();
+    records.data.forEach((row) => {
+      if (row.expiryDate !== activeExpiry) return;
+      const strike = Number(row.strikePrice);
+      if (!Number.isFinite(strike) || strike <= 0) return;
+      const ce = row.CE || null;
+      const pe = row.PE || null;
+      byStrike.set(strike, {
+        strike,
+        call: ce ? {
+          ltp: Number(ce.lastPrice) || 0,
+          oi: Number(ce.openInterest) || 0,
+          chgOi: Number(ce.changeinOpenInterest) || 0,
+          volume: Number(ce.totalTradedVolume) || 0,
+          iv: Number(ce.impliedVolatility) || 0,
+        } : null,
+        put: pe ? {
+          ltp: Number(pe.lastPrice) || 0,
+          oi: Number(pe.openInterest) || 0,
+          chgOi: Number(pe.changeinOpenInterest) || 0,
+          volume: Number(pe.totalTradedVolume) || 0,
+          iv: Number(pe.impliedVolatility) || 0,
+        } : null,
+      });
+    });
+
+    const rows = Array.from(byStrike.values()).sort((a, b) => a.strike - b.strike);
+    if (rows.length === 0) return null;
+
+    let atmStrike = rows[0].strike;
+    let minDiff = Math.abs(rows[0].strike - spotPrice);
+    rows.forEach((r) => {
+      const d = Math.abs(r.strike - spotPrice);
+      if (d < minDiff) {
+        minDiff = d;
+        atmStrike = r.strike;
+      }
+    });
+
+    return {
+      underlyingKey: cfg.key,
+      nseSym: cfg.nseSym,
+      lotSize: cfg.lotSize,
+      spotPrice,
+      atmStrike,
+      expiry: activeExpiry,
+      expiries,
+      rows,
+      source: "NSE_LIVE",
+      sourceLabel: "● NSE LIVE",
+      isLive: true,
+      updatedAt: Date.now(),
+    };
+  }
+
+  function buildSpotAnchoredOptionChain(cfg, spotPrice, isLiveSpot, requestedExpiry) {
+    const expiries = getUpcomingExpiries(cfg);
+    const activeExpiry = requestedExpiry && expiries.includes(requestedExpiry) ? requestedExpiry : expiries[0];
+    const step = cfg.strikeStep;
+    const atmStrike = Math.round(spotPrice / step) * step;
+    const dte = daysUntilExpiry(activeExpiry);
+    const tYears = dte / 365;
+    const rows = [];
+
+    // Generate 25 strikes (±12 around ATM) so radius toggles (±5/±8/±12) work seamlessly
+    for (let offset = -12; offset <= 12; offset++) {
+      const strike = Math.max(step, atmStrike + offset * step);
+      const moneyness = (strike - spotPrice) / Math.max(1, spotPrice);
+      const skew = Math.abs(moneyness) * 28 + (moneyness < 0 ? 1.8 : 0.6);
+      const callIv = Math.max(8, cfg.baseIv + skew + (hashSeed(`${cfg.key}_${strike}_CIV`) - 0.5) * 1.4);
+      const putIv = Math.max(8, cfg.baseIv + skew + 0.9 + (hashSeed(`${cfg.key}_${strike}_PIV`) - 0.5) * 1.4);
+
+      const callLtp = roundTick(blackScholesPrice(spotPrice, strike, tYears, callIv, true), 0.05);
+      const putLtp = roundTick(blackScholesPrice(spotPrice, strike, tYears, putIv, false), 0.05);
+
+      const distWeight = Math.exp(-Math.abs(offset) / 4.2);
+      const scaleFactor = cfg.kind === "index" ? 180000 : 28000;
+      const ceWallBoost = offset > 0 && offset <= 4 ? 1.45 : 0.85;
+      const peWallBoost = offset < 0 && offset >= -4 ? 1.45 : 0.85;
+      const roundBoost = strike % (step * 5) === 0 ? 1.35 : 1.0;
+
+      const callOi = Math.round(scaleFactor * distWeight * ceWallBoost * roundBoost * (0.65 + hashSeed(`${cfg.key}_${activeExpiry}_${strike}_COI`) * 0.9));
+      const putOi = Math.round(scaleFactor * distWeight * peWallBoost * roundBoost * (0.65 + hashSeed(`${cfg.key}_${activeExpiry}_${strike}_POI`) * 0.9));
+      const callChgOi = Math.round(callOi * ((hashSeed(`${cfg.key}_${strike}_CCHG`) - 0.36) * 0.24));
+      const putChgOi = Math.round(putOi * ((hashSeed(`${cfg.key}_${strike}_PCHG`) - 0.36) * 0.24));
+      const callVol = Math.round(callOi * (1.2 + hashSeed(`${cfg.key}_${strike}_CVOL`) * 2.8));
+      const putVol = Math.round(putOi * (1.2 + hashSeed(`${cfg.key}_${strike}_PVOL`) * 2.8));
+
+      rows.push({
+        strike,
+        call: { ltp: callLtp, oi: callOi, chgOi: callChgOi, volume: callVol, iv: Number(callIv.toFixed(1)) },
+        put: { ltp: putLtp, oi: putOi, chgOi: putChgOi, volume: putVol, iv: Number(putIv.toFixed(1)) },
+      });
+    }
+
+    return {
+      underlyingKey: cfg.key,
+      nseSym: cfg.nseSym,
+      lotSize: cfg.lotSize,
+      spotPrice,
+      atmStrike,
+      expiry: activeExpiry,
+      expiries,
+      rows,
+      source: isLiveSpot ? "LIVE_SPOT_ANCHORED" : "SIM_MODEL",
+      sourceLabel: isLiveSpot ? "● LIVE SPOT" : "SIM MODEL",
+      isLive: Boolean(isLiveSpot),
+      updatedAt: Date.now(),
+    };
+  }
+
+  async function resolveLiveSpotForUnderlying(cfg) {
+    if (cfg.marketSym && market.has(cfg.marketSym)) {
+      const inst = market.get(cfg.marketSym);
+      if (inst && Number.isFinite(inst.ltp) && inst.ltp > 0) {
+        return { price: inst.ltp, isLive: Boolean(inst.isLive) };
+      }
+    }
+    const cached = ocState.spotCache.get(cfg.key);
+    if (cached && Date.now() - cached.ts < 15000) {
+      return { price: cached.price, isLive: cached.isLive };
+    }
+    if (cfg.yahooSym) {
+      const q = await fetchYahooQuote(cfg.yahooSym);
+      if (q && Number.isFinite(q.price) && q.price > 0) {
+        ocState.spotCache.set(cfg.key, { price: q.price, isLive: true, ts: Date.now() });
+        return { price: q.price, isLive: true };
+      }
+    }
+    return { price: cfg.fallbackSpot, isLive: false };
+  }
+
+  async function fetchOptionChainData(underlyingKey, requestedExpiry = null) {
+    const cfg = getOcConfig(underlyingKey);
+    const reqId = ++ocState.requestSeq;
+    ocState.underlyingKey = cfg.key;
+    ocState.selectedExpiry = requestedExpiry;
+    ocState.isLoading = true;
+    renderOptionChainLoadingState(cfg);
+
+    // 1. Attempt live NSE Option Chain API via CORS relay
+    const nseUrl = cfg.kind === "index"
+      ? `https://www.nseindia.com/api/option-chain-indices?symbol=${encodeURIComponent(cfg.nseSym)}`
+      : `https://www.nseindia.com/api/option-chain-equities?symbol=${encodeURIComponent(cfg.nseSym)}`;
+
+    let snapshot = null;
+    try {
+      const json = await fetchJsonWithCorsRelay(nseUrl, 5000);
+      snapshot = parseNseOptionChainPayload(json, cfg, requestedExpiry);
+    } catch (_) {
+      snapshot = null;
+    }
+
+    // 2. Fallback to real-time live spot-anchored Black-Scholes option chain
+    if (!snapshot) {
+      const spotInfo = await resolveLiveSpotForUnderlying(cfg);
+      snapshot = buildSpotAnchoredOptionChain(cfg, spotInfo.price, spotInfo.isLive, requestedExpiry);
+    }
+
+    if (reqId !== ocState.requestSeq) return; // stale response guard
+    ocState.isLoading = false;
+    ocState.selectedExpiry = snapshot.expiry;
+    ocState.snapshot = snapshot;
+    renderOptionChainModal();
+  }
+
+  function renderOptionChainLoadingState(cfg) {
+    const tag = document.getElementById("ocSourceTag");
+    if (tag) {
+      tag.textContent = "SYNCING…";
+      tag.className = "feed-tag sim";
+    }
+    const lotChip = document.getElementById("ocLotChip");
+    if (lotChip) lotChip.textContent = `LOT ${cfg.lotSize}`;
+    const title = document.getElementById("optionChainModalTitle");
+    if (title) title.textContent = `${cfg.label} Option Chain`;
+    if (!ocState.snapshot || ocState.snapshot.underlyingKey !== cfg.key) {
+      const tbody = document.getElementById("optionChainBody");
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="11" class="empty-state">Fetching real-time near-the-money strikes for ${esc(cfg.label)}…</td></tr>`;
+      }
+    }
+  }
+
+  function renderOptionChainModal() {
+    const snap = ocState.snapshot;
+    if (!snap) return;
+    const cfg = getOcConfig(snap.underlyingKey);
+
+    // Header metadata
+    const titleEl = document.getElementById("optionChainModalTitle");
+    const subEl = document.getElementById("ocModalSub");
+    const tagEl = document.getElementById("ocSourceTag");
+    const lotEl = document.getElementById("ocLotChip");
+    const underlyingSel = document.getElementById("ocUnderlyingSelect");
+    const expirySel = document.getElementById("ocExpirySelect");
+
+    if (titleEl) titleEl.textContent = `${cfg.label} Option Chain`;
+    if (lotEl) lotEl.textContent = `LOT ${snap.lotSize}`;
+    if (tagEl) {
+      tagEl.textContent = snap.sourceLabel;
+      tagEl.className = `feed-tag ${snap.isLive ? "live" : "sim"}`;
+    }
+    if (subEl) {
+      subEl.textContent = `Spot: ${fmtPrice(snap.spotPrice, "₹")} • ATM: ${snap.atmStrike.toLocaleString("en-IN")} • Expiry: ${snap.expiry}`;
+    }
+    if (underlyingSel && underlyingSel.value !== snap.underlyingKey) {
+      underlyingSel.value = snap.underlyingKey;
+    }
+    if (expirySel) {
+      const existingOpts = Array.from(expirySel.options).map((o) => o.value).join("|");
+      const nextOpts = snap.expiries.join("|");
+      if (existingOpts !== nextOpts) {
+        expirySel.innerHTML = snap.expiries
+          .map((exp) => `<option value="${esc(exp)}"${exp === snap.expiry ? " selected" : ""}>${esc(exp)}</option>`)
+          .join("");
+      } else {
+        expirySel.value = snap.expiry;
+      }
+    }
+
+    // Slice near-the-money rows centered on ATM
+    const allRows = snap.rows;
+    let atmIdx = 0;
+    let bestDist = Infinity;
+    allRows.forEach((r, idx) => {
+      const d = Math.abs(r.strike - snap.atmStrike);
+      if (d < bestDist) { bestDist = d; atmIdx = idx; }
+    });
+    const radius = Math.max(3, Number(ocState.strikeRadius) || 5);
+    const startIdx = Math.max(0, atmIdx - radius);
+    const endIdx = Math.min(allRows.length, atmIdx + radius + 1);
+    const ntmRows = allRows.slice(startIdx, endIdx);
+
+    // Aggregate OI, PCR, Call Wall (Resistance), Put Wall (Support)
+    let totalCallOi = 0;
+    let totalPutOi = 0;
+    let maxRowOi = 1;
+    let maxCallOi = -1;
+    let maxCallStrike = null;
+    let maxPutOi = -1;
+    let maxPutStrike = null;
+
+    ntmRows.forEach((r) => {
+      const cOi = r.call ? r.call.oi : 0;
+      const pOi = r.put ? r.put.oi : 0;
+      totalCallOi += cOi;
+      totalPutOi += pOi;
+      if (cOi > maxRowOi) maxRowOi = cOi;
+      if (pOi > maxRowOi) maxRowOi = pOi;
+      if (cOi > maxCallOi) { maxCallOi = cOi; maxCallStrike = r.strike; }
+      if (pOi > maxPutOi) { maxPutOi = pOi; maxPutStrike = r.strike; }
+    });
+
+    const pcr = totalCallOi > 0 ? totalPutOi / totalCallOi : 1;
+    const biasText = pcr >= 1.15 ? "Bullish (Put Support)" : pcr <= 0.85 ? "Bearish (Call Resistance)" : "Neutral / Rangebound";
+    const biasCls = pcr >= 1.15 ? "text-pos" : pcr <= 0.85 ? "text-neg" : "text-warn";
+
+    document.getElementById("ocSpotVal").textContent = fmtPrice(snap.spotPrice, "₹");
+    document.getElementById("ocAtmVal").textContent = snap.atmStrike.toLocaleString("en-IN");
+    const pcrEl = document.getElementById("ocPcrVal");
+    pcrEl.textContent = pcr.toFixed(2);
+    pcrEl.className = `oc-stat-val mono ${biasCls}`;
+    document.getElementById("ocCallWallVal").textContent = maxCallStrike != null
+      ? `${maxCallStrike.toLocaleString("en-IN")} (${fmtCompactInt(maxCallOi)})`
+      : "--";
+    document.getElementById("ocPutWallVal").textContent = maxPutStrike != null
+      ? `${maxPutStrike.toLocaleString("en-IN")} (${fmtCompactInt(maxPutOi)})`
+      : "--";
+    const biasEl = document.getElementById("ocBiasVal");
+    biasEl.textContent = biasText;
+    biasEl.className = `oc-stat-val ${biasCls}`;
+    document.getElementById("ocUpdatedHint").textContent = `Updated: ${fmtIstTime(snap.updatedAt)} IST`;
+
+    // Render Call / Strike / Put table rows
+    const tbody = document.getElementById("optionChainBody");
+    if (ntmRows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="11" class="empty-state">No near-the-money strikes available for this expiry.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = ntmRows.map((r) => {
+      const isAtm = r.strike === snap.atmStrike;
+      const callItm = r.strike < snap.spotPrice;
+      const putItm = r.strike > snap.spotPrice;
+      const c = r.call;
+      const p = r.put;
+      const callOiPct = c ? Math.min(100, Math.round((c.oi / maxRowOi) * 100)) : 0;
+      const putOiPct = p ? Math.min(100, Math.round((p.oi / maxRowOi) * 100)) : 0;
+      const cChgCls = c && c.chgOi > 0 ? "text-pos" : c && c.chgOi < 0 ? "text-neg" : "text-muted";
+      const pChgCls = p && p.chgOi > 0 ? "text-pos" : p && p.chgOi < 0 ? "text-neg" : "text-muted";
+
+      return `
+        <tr class="${isAtm ? "oc-atm-row" : ""}">
+          <td class="num mono oc-oi-cell ${callItm ? "oc-itm-call" : ""}">
+            <span class="oc-oi-bar call" style="width:${callOiPct}%"></span>
+            <span class="oc-oi-val">${c ? fmtCompactInt(c.oi) : "--"}</span>
+          </td>
+          <td class="num mono hide-sm ${cChgCls} ${callItm ? "oc-itm-call" : ""}">${c ? fmtSignedCompact(c.chgOi) : "--"}</td>
+          <td class="num mono ${callItm ? "oc-itm-call" : ""}">${c ? fmtCompactInt(c.volume) : "--"}</td>
+          <td class="num mono hide-sm text-muted ${callItm ? "oc-itm-call" : ""}">${c && c.iv > 0 ? c.iv.toFixed(1) : "--"}</td>
+          <td class="num ${callItm ? "oc-itm-call" : ""}">
+            ${c ? `<button class="oc-ltp-btn call" data-action="oc-trade-leg" data-strike="${r.strike}" data-opt-type="CE" title="Paper trade ${esc(snap.nseSym)} ${r.strike} CE">${c.ltp.toFixed(2)}</button>` : "--"}
+          </td>
+          <td class="mono oc-strike-cell">
+            ${r.strike.toLocaleString("en-IN")}${isAtm ? `<span class="oc-atm-badge">ATM</span>` : ""}
+          </td>
+          <td class="num ${putItm ? "oc-itm-put" : ""}">
+            ${p ? `<button class="oc-ltp-btn put" data-action="oc-trade-leg" data-strike="${r.strike}" data-opt-type="PE" title="Paper trade ${esc(snap.nseSym)} ${r.strike} PE">${p.ltp.toFixed(2)}</button>` : "--"}
+          </td>
+          <td class="num mono hide-sm text-muted ${putItm ? "oc-itm-put" : ""}">${p && p.iv > 0 ? p.iv.toFixed(1) : "--"}</td>
+          <td class="num mono ${putItm ? "oc-itm-put" : ""}">${p ? fmtCompactInt(p.volume) : "--"}</td>
+          <td class="num mono hide-sm ${pChgCls} ${putItm ? "oc-itm-put" : ""}">${p ? fmtSignedCompact(p.chgOi) : "--"}</td>
+          <td class="num mono oc-oi-cell ${putItm ? "oc-itm-put" : ""}">
+            <span class="oc-oi-bar put" style="width:${putOiPct}%"></span>
+            <span class="oc-oi-val">${p ? fmtCompactInt(p.oi) : "--"}</span>
+          </td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  function openOptionChainModal(symbolOrKey = null) {
+    const resolved = resolveOptionChainUnderlying(symbolOrKey) || ocState.underlyingKey || "NIFTY";
+    ocState.isOpen = true;
+    ocState.underlyingKey = resolved;
+
+    const backdrop = document.getElementById("optionChainModalBackdrop");
+    if (backdrop) {
+      backdrop.classList.add("open");
+      backdrop.setAttribute("aria-hidden", "false");
+    }
+    const sel = document.getElementById("ocUnderlyingSelect");
+    if (sel) sel.value = resolved;
+
+    fetchOptionChainData(resolved, null);
+
+    if (ocState.refreshTimer) clearInterval(ocState.refreshTimer);
+    ocState.refreshTimer = setInterval(() => {
+      if (ocState.isOpen && !ocState.isLoading) {
+        fetchOptionChainData(ocState.underlyingKey, ocState.selectedExpiry);
+      }
+    }, 12000);
+  }
+
+  function closeOptionChainModal() {
+    ocState.isOpen = false;
+    if (ocState.refreshTimer) {
+      clearInterval(ocState.refreshTimer);
+      ocState.refreshTimer = null;
+    }
+    const backdrop = document.getElementById("optionChainModalBackdrop");
+    if (backdrop) {
+      backdrop.classList.remove("open");
+      backdrop.setAttribute("aria-hidden", "true");
+    }
+  }
+
+  function openOptionContractTicket(strike, optionType) {
+    const snap = ocState.snapshot;
+    if (!snap) return;
+    const row = snap.rows.find((r) => r.strike === Number(strike));
+    const leg = row && (optionType === "CE" ? row.call : row.put);
+    if (!leg) return;
+
+    const cfg = getOcConfig(snap.underlyingKey);
+    const expShort = String(snap.expiry || "").split("-").slice(0, 2).join("").toUpperCase();
+    const contractSym = `${cfg.nseSym}${expShort}${Math.round(strike)}${optionType}`;
+
+    if (!market.has(contractSym)) {
+      const ltp = Math.max(0.05, Number(leg.ltp) || 1);
+      market.set(contractSym, {
+        symbol: contractSym,
+        name: `${cfg.nseSym} ${snap.expiry} ${strike} ${optionType}`,
+        segment: "NSE",
+        type: "OPTIONS",
+        category: "FNO",
+        currency: "₹",
+        lotSize: cfg.lotSize,
+        tickSize: 0.05,
+        ltp,
+        prevClose: ltp,
+        high: ltp * 1.04,
+        low: Math.max(0.05, ltp * 0.96),
+        open: ltp,
+        underlyingSym: cfg.marketSym || cfg.key,
+        optionType,
+        strike: Number(strike),
+        volPct: 0.004,
+        isLive: snap.isLive,
+        source: snap.sourceLabel,
+        lastUpdated: Date.now(),
+      });
+    } else {
+      applyPriceUpdate(contractSym, leg.ltp, { isLive: snap.isLive, source: snap.sourceLabel });
+    }
+
+    closeOptionChainModal();
+    openOrderModal(contractSym, "BUY");
+  }
+
+  function syncChartOptionChainButton() {
+    const btn = document.getElementById("chartOptionChainBtn");
+    if (!btn) return;
+    const ocKey = resolveOptionChainUnderlying(currentChartSymbol);
+    btn.style.display = ocKey ? "inline-flex" : "none";
+  }
+
+  function syncOpenOptionChainWithLiveSpot() {
+    if (!ocState.isOpen || !ocState.snapshot) return;
+    if (ocState.snapshot.source === "NSE_LIVE") return;
+    const cfg = getOcConfig(ocState.snapshot.underlyingKey);
+    const inst = cfg.marketSym ? market.get(cfg.marketSym) : null;
+    if (!inst || !Number.isFinite(inst.ltp) || inst.ltp <= 0) return;
+    if (Math.abs(inst.ltp - ocState.snapshot.spotPrice) < 0.05) return;
+    ocState.snapshot = buildSpotAnchoredOptionChain(cfg, inst.ltp, Boolean(inst.isLive), ocState.selectedExpiry);
+    renderOptionChainModal();
+  }
+
+  // =========================================================================
   // 12. EVENT LISTENERS & CHART INTERACTION
   // =========================================================================
   function bindEvents() {
@@ -2568,15 +3145,33 @@
       .map((i) => `<option value="${esc(i.symbol)}">${esc(i.symbol)} (${esc(i.segment)} • Lot ${i.lotSize})</option>`)
       .join("");
     chartSel.value = currentChartSymbol;
+    syncChartOptionChainButton();
 
     chartSel.addEventListener("change", (e) => {
       currentChartSymbol = e.target.value;
       chartPanOffset = 0;
       measurePointA = null;
       measurePointB = null;
+      syncChartOptionChainButton();
       loadRealCandlesForChart(currentChartSymbol, currentTf);
       drawChart();
     });
+
+    // Populate Option Chain underlying selector (NSE Indices + F&O Stocks)
+    const ocSel = document.getElementById("ocUnderlyingSelect");
+    if (ocSel) {
+      const indices = OPTION_CHAIN_UNDERLYINGS.filter((u) => u.kind === "index");
+      const equities = OPTION_CHAIN_UNDERLYINGS.filter((u) => u.kind === "equity");
+      ocSel.innerHTML = `
+        <optgroup label="NSE Indices">
+          ${indices.map((u) => `<option value="${esc(u.key)}">${esc(u.label)}</option>`).join("")}
+        </optgroup>
+        <optgroup label="NSE F&amp;O Stocks">
+          ${equities.map((u) => `<option value="${esc(u.key)}">${esc(u.label)}</option>`).join("")}
+        </optgroup>
+      `;
+      ocSel.value = ocState.underlyingKey;
+    }
 
     // Main Tabs
     document.querySelectorAll(".nav-tab").forEach((btn) => {
@@ -2598,6 +3193,13 @@
     document.getElementById("refreshLiveBtn").addEventListener("click", () => {
       pollBinanceRest();
       pollPublicIndiaAndMcxQuotes(true);
+    });
+    document.getElementById("openOptionChainModalBtn").addEventListener("click", () => {
+      const activeKey = resolveOptionChainUnderlying(currentChartSymbol) || ocState.underlyingKey || "NIFTY";
+      openOptionChainModal(activeKey);
+    });
+    document.getElementById("chartOptionChainBtn").addEventListener("click", () => {
+      openOptionChainModal(currentChartSymbol);
     });
     document.getElementById("openBrokerModalBtn").addEventListener("click", openBrokerModal);
     document.getElementById("openFundsModalBtn").addEventListener("click", openFundsModal);
@@ -2859,9 +3461,14 @@
 
       if (action === "trade") {
         openOrderModal(btn.dataset.symbol, btn.dataset.side || "BUY");
+      } else if (action === "option-chain") {
+        openOptionChainModal(btn.dataset.symbol);
+      } else if (action === "oc-trade-leg") {
+        openOptionContractTicket(btn.dataset.strike, btn.dataset.optType);
       } else if (action === "chart") {
         currentChartSymbol = btn.dataset.symbol;
         document.getElementById("chartSymbolSelect").value = currentChartSymbol;
+        syncChartOptionChainButton();
         document.querySelector('.nav-tab[data-tab="chart"]').click();
       } else if (action === "signal-trade") {
         const sig = activeSignals.find((s) => s.id === btn.dataset.sigId);
@@ -3040,6 +3647,41 @@
       updateFeedStatusPill();
       showToast("Broker settings saved.", "success");
       closeBrokerModal();
+    });
+
+    // Option Chain Modal bindings
+    document.getElementById("closeOptionChainModal").addEventListener("click", closeOptionChainModal);
+    document.getElementById("cancelOptionChainModalBtn").addEventListener("click", closeOptionChainModal);
+    document.getElementById("optionChainModalBackdrop").addEventListener("click", (e) => {
+      if (e.target.id === "optionChainModalBackdrop") closeOptionChainModal();
+    });
+    document.getElementById("ocUnderlyingSelect").addEventListener("change", (e) => {
+      fetchOptionChainData(e.target.value, null);
+    });
+    document.getElementById("ocExpirySelect").addEventListener("change", (e) => {
+      fetchOptionChainData(ocState.underlyingKey, e.target.value);
+    });
+    document.getElementById("ocRangeSelect").addEventListener("change", (e) => {
+      ocState.strikeRadius = Number(e.target.value) || 5;
+      renderOptionChainModal();
+    });
+    document.getElementById("ocRefreshBtn").addEventListener("click", () => {
+      fetchOptionChainData(ocState.underlyingKey, ocState.selectedExpiry);
+    });
+    document.getElementById("ocOpenChartBtn").addEventListener("click", () => {
+      const cfg = getOcConfig(ocState.underlyingKey);
+      closeOptionChainModal();
+      if (cfg.marketSym && market.has(cfg.marketSym)) {
+        currentChartSymbol = cfg.marketSym;
+        document.getElementById("chartSymbolSelect").value = currentChartSymbol;
+        syncChartOptionChainButton();
+        document.querySelector('.nav-tab[data-tab="chart"]').click();
+      } else {
+        showToast(`${cfg.label} spot chart is tracked via NSE option chain spot price.`, "info");
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && ocState.isOpen) closeOptionChainModal();
     });
   }
 
@@ -4139,6 +4781,7 @@
       else if (currentTab === "positions") renderPositions();
       else if (currentTab === "chart") drawChart();
       else if (currentTab === "signals") renderSignals();
+      syncOpenOptionChainWithLiveSpot();
     }, 1200);
 
     setInterval(() => {

@@ -1379,3 +1379,270 @@ body {
   color: var(--sell-text);
   border-color: var(--sell);
 }
+
+/* =========================================================================
+   OPTION CHAIN MODAL (NSE Indices & F&O Stocks)
+   Matches existing modal-card, table-wrap and dark/light theme tokens.
+   ========================================================================= */
+.modal-card.modal-card-wide {
+  max-width: 1120px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.oc-modal-header {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.oc-header-title-group {
+  min-width: 210px;
+}
+
+.oc-header-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oc-select-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.oc-select-wrap .select-input {
+  padding: 5px 9px;
+  font-size: 12px;
+}
+
+.oc-modal-body {
+  overflow-y: auto;
+  gap: 10px;
+}
+
+.oc-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 8px;
+}
+
+.oc-stat-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.oc-stat-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.oc-stat-val {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.oc-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oc-table-wrap {
+  max-height: 50vh;
+  overflow: auto;
+}
+
+.oc-table {
+  font-size: 12px;
+}
+
+.oc-table thead th {
+  position: sticky;
+  z-index: 2;
+  padding: 7px 9px;
+}
+
+.oc-table thead tr.oc-group-row th {
+  top: 0;
+  text-align: center;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  border-bottom: 1px solid var(--border);
+}
+
+.oc-table thead tr:nth-child(2) th {
+  top: 29px;
+}
+
+.oc-group-call {
+  color: var(--buy-text) !important;
+  background: var(--buy-soft) !important;
+}
+
+.oc-group-put {
+  color: var(--sell-text) !important;
+  background: var(--sell-soft) !important;
+}
+
+.oc-group-strike,
+.oc-strike-head {
+  text-align: center !important;
+  color: var(--info-text) !important;
+  background: var(--surface-2) !important;
+}
+
+.oc-table td {
+  padding: 7px 9px;
+  white-space: nowrap;
+}
+
+.oc-itm-call {
+  background: rgba(22, 163, 74, 0.055);
+}
+
+.oc-itm-put {
+  background: rgba(220, 38, 38, 0.055);
+}
+
+.oc-strike-cell {
+  text-align: center;
+  font-weight: 700;
+  background: var(--surface-2);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  color: var(--text);
+}
+
+.oc-atm-row td {
+  border-top: 1.5px solid var(--primary);
+  border-bottom: 1.5px solid var(--primary);
+}
+
+.oc-atm-row .oc-strike-cell {
+  background: var(--info-soft);
+  color: var(--info-text);
+}
+
+.oc-atm-badge {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--primary-strong);
+  color: #ffffff;
+  vertical-align: middle;
+}
+
+.oc-oi-cell {
+  position: relative;
+  min-width: 78px;
+}
+
+.oc-oi-bar {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.oc-oi-bar.call {
+  right: 3px;
+  background: var(--sell-soft);
+}
+
+.oc-oi-bar.put {
+  left: 3px;
+  background: var(--buy-soft);
+}
+
+.oc-oi-val {
+  position: relative;
+  z-index: 1;
+}
+
+.oc-ltp-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  min-width: 66px;
+  text-align: right;
+  transition: transform 0.1s, border-color 0.15s, background 0.15s;
+}
+
+.oc-ltp-btn.call {
+  background: var(--buy-soft);
+  color: var(--buy-text);
+  border-color: rgba(22, 163, 74, 0.25);
+}
+
+.oc-ltp-btn.call:hover {
+  background: var(--buy-strong);
+  color: #ffffff;
+}
+
+.oc-ltp-btn.put {
+  background: var(--sell-soft);
+  color: var(--sell-text);
+  border-color: rgba(220, 38, 38, 0.25);
+}
+
+.oc-ltp-btn.put:hover {
+  background: var(--sell-strong);
+  color: #ffffff;
+}
+
+.oc-modal-footer {
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.oc-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 820px) {
+  .modal-card.modal-card-wide {
+    max-height: 95vh;
+  }
+  .oc-table td,
+  .oc-table thead th {
+    padding: 6px 6px;
+    font-size: 11px;
+  }
+  .oc-ltp-btn {
+    min-width: 54px;
+    padding: 3px 6px;
+    font-size: 11px;
+  }
+}
+

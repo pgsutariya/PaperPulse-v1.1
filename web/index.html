@@ -78,6 +78,7 @@
 
       <div class="topbar-actions">
         <button class="btn btn-ghost btn-sm" id="refreshLiveBtn" title="Refresh live NSE, BSE, MCX & Crypto quotes">↻ Live</button>
+        <button class="btn btn-ghost btn-sm" id="openOptionChainModalBtn" title="Open Near-the-Money Option Chain for NSE Indices & F&O Stocks">⛓ Option Chain</button>
         <button class="btn btn-ghost btn-sm" id="openBrokerModalBtn" title="1-Click Broker Login (Angel One, Kite, Upstox)">🔗 Broker</button>
         <button class="btn btn-ghost btn-sm" id="openFundsModalBtn" title="Add, Reduce or Reset Paper Capital">💰 Funds</button>
         <button class="btn btn-ghost btn-sm" id="toggleNotifBtn" title="Toggle Trade & Signal Browser Notifications">🔕 Alerts</button>
@@ -162,6 +163,7 @@
               </div>
               <label class="toggle-chip"><input type="checkbox" id="toggleEma" checked /> EMA 9/21/50</label>
               <label class="toggle-chip"><input type="checkbox" id="toggleVwap" checked /> VWAP</label>
+              <button class="btn btn-ghost btn-sm" id="chartOptionChainBtn" title="Open Option Chain for this instrument">⛓ Option Chain</button>
               <button class="btn btn-buy btn-sm" id="chartBuyBtn">Buy</button>
               <button class="btn btn-sell btn-sm" id="chartSellBtn">Sell</button>
             </div>
@@ -848,6 +850,117 @@
       <div class="modal-footer">
         <button class="btn btn-ghost" id="disconnectBrokerBtn">Use Free Public Feed</button>
         <button class="btn btn-primary" id="saveBrokerBtn">Save &amp; Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- OPTION CHAIN MODAL (NSE INDICES & F&O STOCKS) -->
+  <div class="modal-backdrop" id="optionChainModalBackdrop" aria-hidden="true">
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="optionChainModalTitle">
+      <div class="modal-header oc-modal-header">
+        <div class="oc-header-title-group">
+          <div class="sym-title-row">
+            <h3 id="optionChainModalTitle">Option Chain</h3>
+            <span class="feed-tag sim" id="ocSourceTag">LOADING</span>
+            <span class="lot-chip" id="ocLotChip">LOT 75</span>
+          </div>
+          <div class="modal-sub mono" id="ocModalSub">Spot: -- • ATM: -- • Near-the-Money Strikes</div>
+        </div>
+
+        <div class="oc-header-controls">
+          <label class="oc-select-wrap" for="ocUnderlyingSelect">
+            <span>Index / F&amp;O</span>
+            <select id="ocUnderlyingSelect" class="select-input" aria-label="Select Index or F&O Stock"></select>
+          </label>
+          <label class="oc-select-wrap" for="ocExpirySelect">
+            <span>Expiry</span>
+            <select id="ocExpirySelect" class="select-input" aria-label="Select Option Expiry"></select>
+          </label>
+          <label class="oc-select-wrap" for="ocRangeSelect">
+            <span>NTM Strikes</span>
+            <select id="ocRangeSelect" class="select-input" aria-label="Near-the-money strike count">
+              <option value="5" selected>±5 Strikes</option>
+              <option value="8">±8 Strikes</option>
+              <option value="12">±12 Strikes</option>
+            </select>
+          </label>
+          <button class="btn btn-ghost btn-sm" id="ocRefreshBtn" title="Refresh Option Chain Data">↻</button>
+          <button class="icon-close" id="closeOptionChainModal" aria-label="Close Option Chain">✕</button>
+        </div>
+      </div>
+
+      <div class="modal-body oc-modal-body">
+        <!-- Derivative Summary Strip (PCR, Max OI Walls, Bias) -->
+        <div class="oc-summary-strip" id="ocSummaryStrip">
+          <div class="oc-stat-card">
+            <span class="oc-stat-label">Spot Price</span>
+            <span class="oc-stat-val mono" id="ocSpotVal">--</span>
+          </div>
+          <div class="oc-stat-card">
+            <span class="oc-stat-label">ATM Strike</span>
+            <span class="oc-stat-val mono" id="ocAtmVal">--</span>
+          </div>
+          <div class="oc-stat-card">
+            <span class="oc-stat-label">PCR (OI)</span>
+            <span class="oc-stat-val mono" id="ocPcrVal">--</span>
+          </div>
+          <div class="oc-stat-card">
+            <span class="oc-stat-label">Call Wall (Res)</span>
+            <span class="oc-stat-val mono text-neg" id="ocCallWallVal">--</span>
+          </div>
+          <div class="oc-stat-card">
+            <span class="oc-stat-label">Put Wall (Sup)</span>
+            <span class="oc-stat-val mono text-pos" id="ocPutWallVal">--</span>
+          </div>
+          <div class="oc-stat-card">
+            <span class="oc-stat-label">Derivative Bias</span>
+            <span class="oc-stat-val" id="ocBiasVal">--</span>
+          </div>
+        </div>
+
+        <div class="oc-status-row">
+          <span class="hint-text" id="ocHintText">Click any Call (CE) or Put (PE) LTP to open the paper order ticket for that strike.</span>
+          <span class="hint-text mono" id="ocUpdatedHint">Updated: --</span>
+        </div>
+
+        <!-- Call & Put Option Chain Table -->
+        <div class="table-wrap oc-table-wrap">
+          <table class="data-table oc-table" aria-label="Near-the-Money Option Chain Table">
+            <thead>
+              <tr class="oc-group-row">
+                <th colspan="5" class="oc-group-call">CALLS (CE)</th>
+                <th class="oc-group-strike">STRIKE</th>
+                <th colspan="5" class="oc-group-put">PUTS (PE)</th>
+              </tr>
+              <tr>
+                <th class="num">OI</th>
+                <th class="num hide-sm">Chg OI</th>
+                <th class="num">Volume</th>
+                <th class="num hide-sm">IV %</th>
+                <th class="num">CE LTP</th>
+                <th class="oc-strike-head">Strike Price</th>
+                <th class="num">PE LTP</th>
+                <th class="num hide-sm">IV %</th>
+                <th class="num">Volume</th>
+                <th class="num hide-sm">Chg OI</th>
+                <th class="num">OI</th>
+              </tr>
+            </thead>
+            <tbody id="optionChainBody">
+              <tr>
+                <td colspan="11" class="empty-state">Select an NSE index or F&amp;O stock to load near-the-money strikes…</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="modal-footer oc-modal-footer">
+        <span class="hint-text" id="ocFooterNote">Near-the-money contracts centered on ATM • Auto-refreshes while open</span>
+        <div class="oc-footer-actions">
+          <button class="btn btn-ghost btn-sm" id="ocOpenChartBtn">Analyze Spot Chart</button>
+          <button class="btn btn-primary btn-sm" id="cancelOptionChainModalBtn">Close</button>
+        </div>
       </div>
     </div>
   </div>
