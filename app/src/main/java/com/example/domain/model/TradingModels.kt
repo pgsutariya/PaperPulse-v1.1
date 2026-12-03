@@ -8,7 +8,23 @@ enum class MarketSegment(val label: String, val currencySymbol: String) {
     CRYPTO("CRYPTO", "$"),
     MCX("MCX", "₹"),
     US_STOCK("US", "$"),
-    FOREX("FX", "$")
+    FOREX("FX", "$");
+
+    /**
+     * True for the USD-quoted books (CRYPTO, US_STOCK, FOREX), i.e. the ones whose P&L, margin and
+     * charges belong to the USD wallet rather than the INR wallet.
+     *
+     * Single source of truth for what used to be written as `segment == MarketSegment.CRYPTO`
+     * everywhere. US_STOCK and FOREX were added after that idiom spread, so USD-priced US and FX
+     * trades were being margined against the INR wallet, charged Indian STT / stamp duty / GST and
+     * rendered with a ₹ sign even though [currencySymbol] is "$".
+     */
+    val isUsdDenominated: Boolean
+        get() = this == CRYPTO || this == US_STOCK || this == FOREX
+
+    /** True for the three Indian exchanges, which carry SEBI/STT/GST statutory charges. */
+    val isIndianExchange: Boolean
+        get() = this == NSE || this == BSE || this == MCX
 }
 
 enum class InstrumentType(val shortLabel: String, val fullLabel: String) {

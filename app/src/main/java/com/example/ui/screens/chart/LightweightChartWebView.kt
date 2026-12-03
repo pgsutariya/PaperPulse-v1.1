@@ -5,6 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.horizontalScroll
@@ -162,6 +164,15 @@ fun LightweightChartWebView(
 
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                // chart.html is a local asset holding the `PaperPulseBridge` native interface.
+                // Lock down everything it does not need so a (CDN-fallback) script can never
+                // navigate, open a window, phone home over cleartext or touch local content.
+                settings.databaseEnabled = false
+                settings.allowContentAccess = false
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                settings.setGeolocationEnabled(false)
+                settings.javaScriptCanOpenWindowsAutomatically = false
+                settings.setSupportMultipleWindows(false)
                 settings.setSupportZoom(false)
                 settings.builtInZoomControls = false
                 settings.displayZoomControls = false
@@ -188,6 +199,11 @@ fun LightweightChartWebView(
                         isPageReady = true
                         view?.let { latestPush.value(it) }
                     }
+
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean = true // Block every navigation away from the bundled chart page.
                 }
                 loadUrl("file:///android_asset/chart.html")
                 webViewRef = this

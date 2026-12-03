@@ -651,7 +651,7 @@ class InstrumentDetailViewModel @Inject constructor(
         val entry = resolveEntry(inst, d)
         if (entry <= BigDecimal.ZERO) return null
 
-        val isCrypto = inst.segment == MarketSegment.CRYPTO
+        val isCrypto = inst.segment.isUsdDenominated
         val capital = if (isCrypto) account.cryptoVirtualCapital else account.virtualCapital
         val cash = if (isCrypto) account.cryptoAvailableMargin else account.availableMargin
         if (capital <= BigDecimal.ZERO) return null

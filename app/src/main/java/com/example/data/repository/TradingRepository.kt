@@ -163,7 +163,8 @@ class TradingRepository private constructor(
             instrumentType = instrument.type
         )
         val account = accountDao.getAccount() ?: SeedData.defaultAccount()
-        val isCrypto = instrument.segment == com.example.domain.model.MarketSegment.CRYPTO
+        // USD wallet covers CRYPTO, US_STOCK and FOREX — all three are quoted in USD.
+        val isCrypto = instrument.segment.isUsdDenominated
         val availableMargin = if (isCrypto) account.cryptoAvailableMargin else account.availableMargin
         if (availableMargin < requiredMargin) {
             return Result.failure(
@@ -628,7 +629,7 @@ class TradingRepository private constructor(
             )
             val extraMarginNeeded = newMargin.subtract(oldMargin).max(BigDecimal.ZERO)
             val account = accountDao.getAccount() ?: SeedData.defaultAccount()
-            val isCrypto = pos.segment == com.example.domain.model.MarketSegment.CRYPTO
+            val isCrypto = pos.segment.isUsdDenominated
             val availableMargin = if (isCrypto) account.cryptoAvailableMargin else account.availableMargin
             if (availableMargin < extraMarginNeeded) {
                 result = Result.failure(
@@ -902,7 +903,7 @@ class TradingRepository private constructor(
                 instrumentType = pos.instrumentType
             )
             val account = accountDao.getAccount() ?: SeedData.defaultAccount()
-            val isCrypto = pos.segment == com.example.domain.model.MarketSegment.CRYPTO
+            val isCrypto = pos.segment.isUsdDenominated
             val availableMargin = if (isCrypto) account.cryptoAvailableMargin else account.availableMargin
             if (availableMargin < extraMargin) {
                 result = Result.failure(

@@ -75,7 +75,6 @@ import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.CapitalTransaction
 import com.example.domain.model.InstrumentType
-import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderSide
 import com.example.domain.model.ProductType
 import com.example.domain.model.TrailMode
@@ -426,7 +425,7 @@ fun PositionsScreen(
         if (item == null) {
             averagingPositionId = null
         } else {
-            val segAvailable = if (item.position.segment == MarketSegment.CRYPTO) {
+            val segAvailable = if (item.position.segment.isUsdDenominated) {
                 state.cryptoAvailableMargin
             } else {
                 state.availableMargin

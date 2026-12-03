@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Alert webhooks (OpenAlgo and friends) are normally reached over plain HTTP on the local network,
+  but Android blocks cleartext by default from API 28 on. Without this file every `http://` webhook
+  configured in the Alert Builder failed with
+  `CLEARTEXT communication to <host> not permitted by network security policy`, even though
+  AlertScannerEngine.isValidWebhookUrl() accepts http:// URLs.
+
+  Cleartext stays OFF for the whole app (so Binance / Angel One / Yahoo traffic is always TLS) and
+  is enabled only for loopback plus the Android-emulator host alias.
+
+  >>> Using OpenAlgo on another machine on your LAN? Add its host here, e.g.
+  >>>   <domain includeSubdomains="false">192.168.1.50</domain>
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <!-- Host machine as seen from the Android emulator -->
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

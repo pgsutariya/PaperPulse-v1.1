@@ -67,6 +67,25 @@ object InstrumentSectorClassifier {
             }
         }
 
+        if (segment == MarketSegment.FOREX) {
+            return when {
+                raw.startsWith("XAU") || raw.startsWith("XAG") || raw.startsWith("GOLD") ||
+                    raw.startsWith("SILVER") -> "FX Metals"
+                else -> "FX Majors"
+            }
+        }
+
+        if (segment == MarketSegment.US_STOCK) {
+            return when {
+                raw.startsWith("AAPL") || raw.startsWith("MSFT") || raw.startsWith("GOOG") ||
+                    raw.startsWith("META") || raw.startsWith("NVDA") || raw.startsWith("AMD") ||
+                    raw.startsWith("AMZN") || raw.startsWith("TSLA") -> "US Mega-Cap Tech"
+                raw.startsWith("SPY") || raw.startsWith("QQQ") || raw.startsWith("DIA") ||
+                    raw.startsWith("IWM") -> "US Index ETFs"
+                else -> "US Equities"
+            }
+        }
+
         if (segment == MarketSegment.MCX) {
             return when {
                 raw.startsWith("GOLD") || raw.startsWith("SILVER") || raw.startsWith("COPPER") ||

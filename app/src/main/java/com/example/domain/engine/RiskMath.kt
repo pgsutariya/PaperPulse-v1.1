@@ -217,13 +217,13 @@ object RiskMath {
         cryptoFeePercent: BigDecimal
     ): BigDecimal {
         // Two legs (entry + exit)
-        return when (segment) {
-            MarketSegment.CRYPTO, MarketSegment.US_STOCK, MarketSegment.FOREX -> {
+        return when {
+            segment.isUsdDenominated -> {
                 turnover.multiply(cryptoFeePercent)
                     .divide(HUNDRED, 2, RoundingMode.HALF_UP)
                     .max(BigDecimal("0.01"))
             }
-            MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX -> {
+            else -> {
                 val brokerage = flatBrokeragePerOrder.multiply(BigDecimal("2"))
                 val regulatory = turnover.multiply(BigDecimal("0.00035"))
                     .setScale(2, RoundingMode.HALF_UP)
@@ -274,7 +274,10 @@ object RiskMath {
     ): OrderChargeBreakdown {
         if (turnover <= BigDecimal.ZERO) return OrderChargeBreakdown()
 
-        if (segment == MarketSegment.CRYPTO) {
+        // CRYPTO / US_STOCK / FOREX: flat percentage commission only. The itemized block below is
+        // the Indian statutory stack (STT, SEBI turnover fee, state stamp duty, 18% GST) and must
+        // never be billed to a USD-quoted trade — US and FX orders used to fall through to it.
+        if (segment.isUsdDenominated) {
             val fee = turnover.multiply(cryptoFeePercent)
                 .divide(HUNDRED, 2, RoundingMode.HALF_UP)
                 .max(BigDecimal("0.01"))
@@ -383,11 +386,14 @@ object RiskMath {
 
     fun formatPrice(price: BigDecimal, segment: MarketSegment): String {
         val decimals = when {
+            // Sub-10 crypto and every FX pair need 4 dp (EURUSD 1.0550, not 1.06).
+            segment == MarketSegment.FOREX -> 4
             segment == MarketSegment.CRYPTO && price < BigDecimal("10") -> 4
             else -> 2
         }
         val pattern = if (decimals == 4) "#,##0.0000" else "#,##0.00"
-        val locale = if (segment == MarketSegment.CRYPTO) Locale.US else Locale.forLanguageTag("en-IN")
+        // Lakh/crore digit grouping only applies to the INR books.
+        val locale = if (segment.isUsdDenominated) Locale.US else Locale.forLanguageTag("en-IN")
         val df = DecimalFormat(pattern, DecimalFormatSymbols(locale))
         return "${segment.currencySymbol}${df.format(price)}"
     }
@@ -399,7 +405,7 @@ object RiskMath {
             else -> ""
         }
         val absVal = amount.abs().setScale(2, RoundingMode.HALF_UP)
-        val locale = if (segment == MarketSegment.CRYPTO) Locale.US else Locale.forLanguageTag("en-IN")
+        val locale = if (segment.isUsdDenominated) Locale.US else Locale.forLanguageTag("en-IN")
         val df = DecimalFormat("#,##0.00", DecimalFormatSymbols(locale))
         return "$sign${segment.currencySymbol}${df.format(absVal)}"
     }
@@ -429,7 +435,7 @@ object RiskMath {
     }
 
     fun formatCurrency(amount: BigDecimal, segment: MarketSegment, signed: Boolean = false): String {
-        return if (segment == MarketSegment.CRYPTO) {
+        return if (segment.isUsdDenominated) {
             formatPortfolioUsd(amount, signed)
         } else {
             formatPortfolioInr(amount, signed)

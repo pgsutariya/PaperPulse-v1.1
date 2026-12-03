@@ -85,8 +85,11 @@ class TradingLedgerService @Inject constructor(
                 quantity = order.quantity,
                 instrumentType = order.instrumentType
             )
-            val isCrypto = order.segment == com.example.domain.model.MarketSegment.CRYPTO
-            val availableMargin = if (isCrypto) account.cryptoAvailableMargin else account.availableMargin
+            // CRYPTO / US_STOCK / FOREX are quoted in USD and must be margined against the USD
+            // wallet. Previously only CRYPTO was, so a $220 AAPL order reserved ₹220 of the INR
+            // wallet and its P&L landed in the INR realised bucket.
+            val isUsdWallet = order.segment.isUsdDenominated
+            val availableMargin = if (isUsdWallet) account.cryptoAvailableMargin else account.availableMargin
             if (availableMargin < requiredMargin) {
                 orderDao.upsert(
                     order.copy(
@@ -283,7 +286,7 @@ class TradingLedgerService @Inject constructor(
                 )
             )
 
-            if (isCrypto) {
+            if (isUsdWallet) {
                 accountDao.updateCryptoBalances(
                     margin = account.cryptoAvailableMargin.subtract(requiredMargin).max(BigDecimal.ZERO),
                     realised = account.cryptoRealisedPnl
@@ -496,7 +499,7 @@ class TradingLedgerService @Inject constructor(
                 quantity = currentPos.quantity,
                 instrumentType = currentPos.instrumentType
             )
-            if (currentPos.segment == com.example.domain.model.MarketSegment.CRYPTO) {
+            if (currentPos.segment.isUsdDenominated) {
                 accountDao.updateCryptoBalances(
                     margin = account.cryptoAvailableMargin.add(releasedMargin).add(netPnl).max(BigDecimal.ZERO),
                     realised = account.cryptoRealisedPnl.add(netPnl)

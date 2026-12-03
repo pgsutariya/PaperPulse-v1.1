@@ -443,7 +443,7 @@ class StrategyWorkbenchViewModel @Inject constructor(
             return
         }
 
-        val isCrypto = inst.segment == MarketSegment.CRYPTO
+        val isCrypto = inst.segment.isUsdDenominated
         val capital = if (isCrypto) {
             s.account?.cryptoVirtualCapital ?: BigDecimal("10000")
         } else {
