@@ -204,6 +204,64 @@ object InstitutionalCandleFilters {
     }
 
     /**
+     * Morning Star: a down candle, a small-bodied indecision candle gapping/stalling below it, then
+     * an up candle closing back into the first candle's body. The manual's bullish confirmation
+     * pattern for Breaker Blocks, Mitigation Blocks, Golden Zone taps and QFL lower-band entries.
+     */
+    fun isMorningStar(first: Candle, middle: Candle, last: Candle): Boolean {
+        if (!isBearish(first) || !isBullish(last)) return false
+        val firstBody = body(first)
+        val lastBody = body(last)
+        if (firstBody <= EPS || lastBody <= EPS) return false
+        val middleBody = body(middle)
+        // The star must be the small indecisive candle between two decisive ones.
+        if (middleBody > firstBody * 0.5 || middleBody > lastBody * 0.5) return false
+        if (bodyHigh(middle) > bodyLow(first)) return false
+        return last.close > (first.open + first.close) / 2.0
+    }
+
+    /**
+     * Evening Star: the bearish mirror of [isMorningStar]. Confirmation for supply-side taps and
+     * QFL upper-band exhaustion entries.
+     */
+    fun isEveningStar(first: Candle, middle: Candle, last: Candle): Boolean {
+        if (!isBullish(first) || !isBearish(last)) return false
+        val firstBody = body(first)
+        val lastBody = body(last)
+        if (firstBody <= EPS || lastBody <= EPS) return false
+        val middleBody = body(middle)
+        if (middleBody > firstBody * 0.5 || middleBody > lastBody * 0.5) return false
+        if (bodyLow(middle) < bodyHigh(first)) return false
+        return last.close < (first.open + first.close) / 2.0
+    }
+
+    /**
+     * Authoritative bullish confirmation inside a demand zone: a Hammer, a bullish engulfing of the
+     * prior candle, or a Morning Star completing on [index].
+     */
+    fun hasBullishConfirmation(candles: List<Candle>, index: Int): Boolean {
+        val current = candles.getOrNull(index) ?: return false
+        if (isHammer(current)) return true
+        val prev = candles.getOrNull(index - 1) ?: return false
+        if (CandleQuality.isBullishEngulfing(prev, current)) return true
+        val prev2 = candles.getOrNull(index - 2) ?: return false
+        return isMorningStar(prev2, prev, current)
+    }
+
+    /**
+     * Authoritative bearish confirmation inside a supply zone: a Shooting Star, a bearish engulfing
+     * of the prior candle, or an Evening Star completing on [index].
+     */
+    fun hasBearishConfirmation(candles: List<Candle>, index: Int): Boolean {
+        val current = candles.getOrNull(index) ?: return false
+        if (isShootingStar(current)) return true
+        val prev = candles.getOrNull(index - 1) ?: return false
+        if (CandleQuality.isBearishEngulfing(prev, current)) return true
+        val prev2 = candles.getOrNull(index - 2) ?: return false
+        return isEveningStar(prev2, prev, current)
+    }
+
+    /**
      * Count of consecutive candles immediately before [endIndexExclusive] that share [bullish]
      * body direction. Used for the manual's "minimum 3 consecutive green/red candles" impulse test.
      */
