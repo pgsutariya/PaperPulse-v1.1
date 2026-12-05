@@ -24,12 +24,20 @@ data class GoChartTradeLine(
 )
 
 /**
- * GoCharting Open-Source Charting surface rendering Candlesticks, Heikin-Ashi, Line, Volume,
+ * Chart surface for the GoCharting-style desk screen: Candlesticks, Heikin-Ashi, Line, Volume,
  * Lipi Script overlay plots, Drawing Tools (H-Lines, Trendlines, Fibonacci, Zones), Trade-on-Chart
- * horizontal lines, and tap-to-price gestures natively via [NativeFinancialChartCanvas].
+ * horizontal lines, and tap-to-price gestures, all rendered natively via
+ * [NativeFinancialChartCanvas].
  *
  * Rendering natively in Compose Canvas eliminates WebView GPU surface black-screens on Android
  * emulators and low-memory devices while delivering instant 60fps pan & pinch-zoom.
+ *
+ * **This is PaperPulse's own renderer, not GoCharting's library.** No GoCharting SDK, script
+ * bundle or license is loaded, and nothing here talks to gocharting.com. The screen is named after
+ * the layout it imitates. Two parameters (`externalSdkUrl`, `externalLicenseKey`) used to be
+ * declared here and silently discarded — they were removed rather than left to imply an
+ * integration that does not exist. Wiring the real commercial SDK would mean loading it in a
+ * WebView with its own license key and is a separate piece of work.
  */
 @Composable
 fun GoChartingWebView(
@@ -42,14 +50,12 @@ fun GoChartingWebView(
     isDarkTheme: Boolean,
     fitSignal: Int,
     tradeLines: List<GoChartTradeLine> = emptyList(),
-    externalSdkUrl: String = "",
-    externalLicenseKey: String = "",
     onEngineStatus: (String) -> Unit = {},
     onPriceTap: (Double) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     LaunchedEffect(Unit) {
-        onEngineStatus("GoCharting Native Canvas")
+        onEngineStatus("Native Canvas renderer")
     }
 
     NativeFinancialChartCanvas(
@@ -59,7 +65,7 @@ fun GoChartingWebView(
         symbol = symbol,
         timeframeLabel = timeframeLabel,
         showHud = true,
-        watermarkLabel = "GoCharting OSS",
+        watermarkLabel = "PaperPulse Charts",
         showVolume = true,
         lipiOverlays = overlayPlots,
         compiledDrawings = compiledDrawings,

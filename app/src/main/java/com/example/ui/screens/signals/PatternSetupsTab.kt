@@ -206,19 +206,24 @@ private fun PatternFilterDropdown(
 ) {
     var expanded by remember { mutableStateOf(false) }
 
-    fun displayLabelFor(type: PatternType?): String = when (type) {
-        null -> "ALL (${setups.size})"
-        PatternType.KL_STRATEGY -> "KL_STRATEGY (${setups.count { it.patternType == PatternType.KL_STRATEGY }})"
-        PatternType.CZC -> "CZC (${setups.count { it.patternType == PatternType.CZC }})"
-        PatternType.BLOCK -> "BLOCK_STRATEGIES (${setups.count { it.patternType == PatternType.BLOCK }})"
+    // Chip labels are derived from the enum so every newly registered detector shows up in the
+    // filter automatically instead of needing a hand-edited branch here.
+    fun chipNameFor(type: PatternType): String = when (type) {
+        PatternType.KL_STRATEGY -> "KL_STRATEGY"
+        PatternType.BLOCK -> "BLOCK_STRATEGIES"
+        else -> type.shortLabel
     }
 
-    val options: List<Pair<PatternType?, String>> = listOf(
-        null to "ALL",
-        PatternType.KL_STRATEGY to "KL_STRATEGY",
-        PatternType.CZC to "CZC",
-        PatternType.BLOCK to "BLOCK_STRATEGIES"
-    )
+    fun displayLabelFor(type: PatternType?): String =
+        if (type == null) {
+            "ALL (${setups.size})"
+        } else {
+            "${chipNameFor(type)} (${setups.count { it.patternType == type }})"
+        }
+
+    val options: List<Pair<PatternType?, String>> =
+        listOf<Pair<PatternType?, String>>(null to "ALL") +
+            PatternType.entries.map { it to chipNameFor(it) }
 
     ExposedDropdownMenuBox(
         expanded = expanded,

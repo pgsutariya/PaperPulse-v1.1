@@ -41,11 +41,12 @@ class GrowthvistaAndThreeContinuationTest {
         assertNotNull("Expected bearish 3-continuation setup", setup)
         setup!!
         assertEquals(OrderSide.SELL, setup.side)
-        assertEquals(0, BigDecimal("140.00").compareTo(setup.entryPrice))
-        // 50% midpoint of [140.0, 152.0] = 146.00
+        // Manual §3.3: market entry at the exact close of the 3rd continuation candle.
+        assertEquals(0, BigDecimal("140.50").compareTo(setup.entryPrice))
+        // 50% midpoint of the formation: (open of Candle 1 151.50 + close of Candle 3 140.50) / 2.
         assertEquals(0, BigDecimal("146.00").compareTo(setup.stopLossPrice))
-        // Risk = 6.00 -> 1:2 Target = 140.00 - 12.00 = 128.00
-        assertEquals(0, BigDecimal("128.00").compareTo(setup.targetPrice))
+        // Risk = 5.50 -> fixed 1:2 Target = 140.50 - 11.00 = 129.50
+        assertEquals(0, BigDecimal("129.50").compareTo(setup.targetPrice))
         assertEquals(2.0, setup.riskRewardRatio, 1e-6)
     }
 

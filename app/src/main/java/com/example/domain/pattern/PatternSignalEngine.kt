@@ -174,7 +174,30 @@ class PatternSignalEngine(
         fun defaultDetectors(): List<PatternDetector> = listOf(
             KLStrategyDetector(),
             CzcDetector(),
-            BlockDetector()
+            BlockDetector(),
+            // Master Institutional Supply-Demand & Price Action manual setups.
+            // Section 3 - momentum & continuation.
+            CentralZoneDetector(),
+            Ema30DualModelDetector(),
+            CandleCharacterDetector(),
+            BodySeamScalpDetector(),
+            // Section 4 - institutional blocks, breakers and liquidity traps.
+            BreakerBlockDetector(),
+            BfvgTrapDetector(),
+            PdhPdlSweepDetector(),
+            NeededVolumeDetector(),
+            IrlErlGapDetector(),
+            // Section 5 - advanced key levels and structural seams.
+            OpenCloseLevelDetector(),
+            ClassicAvLevelDetector(),
+            NecklineMitigationDetector(),
+            DoubleChochRangeDetector(),
+            // Section 6 - geometric, time-based and non-linear projections.
+            CurveLineDetector(),
+            TimeMatchedRangeDetector(),
+            QflFlotationDetector(),
+            // Section 7 - the author's synthesised execution framework.
+            SrProFrameworkDetector()
         )
     }
 }

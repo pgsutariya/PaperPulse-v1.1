@@ -20,8 +20,11 @@ import kotlin.math.min
  * @property symbol Instrument symbol (e.g. `"NIFTY"`, `"RELIANCE"`).
  * @property timeframe Active candle timeframe (strategy works on all timeframes).
  * @property side Directional trade bias ([OrderSide.BUY] or [OrderSide.SELL]).
- * @property entryPrice Trigger/entry price at the break of the 3rd continuation candle's extreme.
- * @property stopLossPrice Exact 50% midpoint of the 3 continuation candles' combined range.
+ * @property entryPrice Market entry at the **closing print of the 3rd continuation candle**, as the
+ *   manual's Triple Candle Continuation workflow specifies ("Execute a market order immediately at
+ *   the exact closing second of the 3rd continuation candle").
+ * @property stopLossPrice Exact **50% mathematical midpoint of the three-candle formation**,
+ *   measured from the open of Candle 1 to the close of Candle 3.
  * @property targetPrice Exact 1:2 Risk-to-Reward target from [entryPrice] and [stopLossPrice].
  * @property riskRewardRatio Computed reward-to-risk multiple (2.0).
  * @property adxValue ADX(14) reading confirming non-sideways trending regime.
@@ -50,16 +53,20 @@ data class ContinuationSetup(
  *
  * Rules:
  * 1. **Trending Regime Filter**: Rejects sideways/choppy markets (`ADX < 18` AND flat EMA9/EMA20).
- * 2. **SELL Setup**: 2 consecutive bullish (green) candles immediately followed by 3 consecutive
- *    strong bearish (red) continuation candles with progressive lower closes.
- *    - Entry: Break of the 3rd red candle's low.
- *    - Stop-Loss: Exact **50% midpoint** of the 3 red candles' combined high-to-low range.
+ * 2. **SELL Setup**: exactly 2 consecutive bullish (green) pullback candles immediately followed by
+ *    3 consecutive strong bearish (red) continuation candles, where Candle 3 closes **beyond the
+ *    body extreme of Candle 2** (manual: "Candle 3 must close beyond the extreme body of Candle 2").
+ *    - Entry: **close of the 3rd red candle**.
+ *    - Stop-Loss: Exact **50% midpoint from the open of Candle 1 to the close of Candle 3**.
  *    - Target: **1:2 Risk-to-Reward**.
- * 3. **BUY Setup**: 2 consecutive bearish (red) candles immediately followed by 3 consecutive
- *    strong bullish (green) continuation candles with progressive higher closes.
- *    - Entry: Break of the 3rd green candle's high.
- *    - Stop-Loss: Exact **50% midpoint** of the 3 green candles' combined high-to-low range.
+ * 3. **BUY Setup**: exactly 2 consecutive bearish (red) pullback candles immediately followed by 3
+ *    consecutive strong bullish (green) continuation candles, where Candle 3 closes beyond the body
+ *    extreme of Candle 2.
+ *    - Entry: **close of the 3rd green candle**.
+ *    - Stop-Loss: Exact **50% midpoint from the open of Candle 1 to the close of Candle 3**.
  *    - Target: **1:2 Risk-to-Reward**.
+ * 4. **Displacement purity** (manual §7.3): none of the three continuation candles may be a Neutral
+ *    Marubozu — a news-spike print with extreme wicks and a collapsed body.
  */
 object ThreeContinuationDetector {
 
@@ -115,18 +122,21 @@ object ThreeContinuationDetector {
             // Bearish: 2 Green followed by 3 strong Red continuation candles
             if (isBullish(s1) && isBullish(s2) &&
                 isStrongBearish(c1) && isStrongBearish(c2) && isStrongBearish(c3) &&
-                c2.close < c1.close && c3.close < c2.close
+                c2.close < c1.close &&
+                // Manual: Candle 3 must close beyond the BODY extreme of Candle 2.
+                c3.close < min(c2.open, c2.close) &&
+                isPureContinuation(candles, c3Idx)
             ) {
-                val threeHigh = max(c1.high, max(c2.high, c3.high))
-                val threeLow = min(c1.low, min(c2.low, c3.low))
-                val slDouble = (threeHigh + threeLow) / 2.0
-                val entryDouble = c3.low
+                // Manual: 50% mathematical midpoint of the three-candle formation, measured from
+                // the open of Candle 1 to the close of Candle 3.
+                val slDouble = (c1.open + c3.close) / 2.0
+                // Manual: market order at the exact closing second of the 3rd candle.
+                val entryDouble = c3.close
                 if (slDouble <= entryDouble) continue
 
                 val risk = slDouble - entryDouble
                 val targetDouble = max(0.05, entryDouble - TARGET_RR_MULTIPLE * risk)
-                val triggered = (c3Idx < lastIdx) && candles.subList(c3Idx + 1, candles.size)
-                    .any { it.low <= entryDouble }
+                val triggered = true
 
                 return ContinuationSetup(
                     symbol = symbol,
@@ -140,25 +150,28 @@ object ThreeContinuationDetector {
                     patternStartIndex = c3Idx - 4,
                     triggerBarIndex = c3Idx,
                     isTriggered = triggered,
-                    summary = "2 Green → 3 Red continuation on ${timeframe.label}. Entry below 3rd low (${bd(entryDouble)}), 50% SL (${bd(slDouble)}), 1:2 Target (${bd(targetDouble)})."
+                    summary = "2 Green → 3 Red continuation on ${timeframe.label}. Entry at 3rd close (${bd(entryDouble)}), 50% formation midpoint SL (${bd(slDouble)}), 1:2 Target (${bd(targetDouble)})."
                 )
             }
 
             // Bullish: 2 Red followed by 3 strong Green continuation candles
             if (isBearish(s1) && isBearish(s2) &&
                 isStrongBullish(c1) && isStrongBullish(c2) && isStrongBullish(c3) &&
-                c2.close > c1.close && c3.close > c2.close
+                c2.close > c1.close &&
+                // Manual: Candle 3 must close beyond the BODY extreme of Candle 2.
+                c3.close > max(c2.open, c2.close) &&
+                isPureContinuation(candles, c3Idx)
             ) {
-                val threeHigh = max(c1.high, max(c2.high, c3.high))
-                val threeLow = min(c1.low, min(c2.low, c3.low))
-                val slDouble = (threeHigh + threeLow) / 2.0
-                val entryDouble = c3.high
+                // Manual: 50% mathematical midpoint of the three-candle formation, measured from
+                // the open of Candle 1 to the close of Candle 3.
+                val slDouble = (c1.open + c3.close) / 2.0
+                // Manual: market order at the exact closing second of the 3rd candle.
+                val entryDouble = c3.close
                 if (entryDouble <= slDouble) continue
 
                 val risk = entryDouble - slDouble
                 val targetDouble = entryDouble + TARGET_RR_MULTIPLE * risk
-                val triggered = (c3Idx < lastIdx) && candles.subList(c3Idx + 1, candles.size)
-                    .any { it.high >= entryDouble }
+                val triggered = true
 
                 return ContinuationSetup(
                     symbol = symbol,
@@ -172,11 +185,31 @@ object ThreeContinuationDetector {
                     patternStartIndex = c3Idx - 4,
                     triggerBarIndex = c3Idx,
                     isTriggered = triggered,
-                    summary = "2 Red → 3 Green continuation on ${timeframe.label}. Entry above 3rd high (${bd(entryDouble)}), 50% SL (${bd(slDouble)}), 1:2 Target (${bd(targetDouble)})."
+                    summary = "2 Red → 3 Green continuation on ${timeframe.label}. Entry at 3rd close (${bd(entryDouble)}), 50% formation midpoint SL (${bd(slDouble)}), 1:2 Target (${bd(targetDouble)})."
                 )
             }
         }
         return null
+    }
+
+    /**
+     * Manual §7.3 displacement purity: reject the formation when any of the three continuation
+     * candles is a Neutral Marubozu (news spike with extreme wicks and a collapsed body, or a
+     * symmetric-wick consolidation print).
+     */
+    private fun isPureContinuation(candles: List<Candle>, thirdIndex: Int): Boolean {
+        val avgRange = com.example.domain.pattern.CandleQuality.averageRange(
+            candles = candles,
+            endIndex = thirdIndex,
+            lookback = 14
+        )
+        for (i in (thirdIndex - 2)..thirdIndex) {
+            val c = candles.getOrNull(i) ?: return false
+            if (com.example.domain.pattern.InstitutionalCandleFilters.isNeutralMarubozu(c, avgRange)) {
+                return false
+            }
+        }
+        return true
     }
 
     private fun isBullish(c: Candle): Boolean = c.close > c.open
