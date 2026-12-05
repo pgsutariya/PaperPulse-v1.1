@@ -108,7 +108,10 @@ enum class SignalStrategy(val label: String, val shortLabel: String) {
     PULLBACK_SNIPER("Pullback Sniper (VWAP + EMA Bands)", "SNIPER"),
     STOCK_OPTIONS_FLOW("Stock Options Momentum & IV", "STK OPT"),
     DATA_DRIVEN_QUANT("Data-Driven Quant Edge (RVOL + ER + Z)", "DATA QUANT"),
-    ASTRO_CYCLE("Astro Cycle + Price Action Confluence", "ASTRO");
+    QUANT_DESK_ALPHA("Quant Multi-Factor Alpha", "QUANT ALPHA"),
+    GROWTHVISTA_CONFLUENCE("Growthvista Multi-MA & Confluence", "GROWTHVISTA"),
+    ASTRO_CYCLE("Astro Cycle + Price Action Confluence", "ASTRO"),
+    AMD_POC_RETEST("AMD + FRVP POC Retest + Delta", "AMD POC");
 
     /** Suggested paper-trading product for this strategy family. */
     val prefersCarryForward: Boolean

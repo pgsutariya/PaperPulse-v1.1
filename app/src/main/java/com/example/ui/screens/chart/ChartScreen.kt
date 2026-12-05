@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.CompareArrows
@@ -80,6 +81,7 @@ import com.example.domain.analysis.StyleSetupReport
 import com.example.domain.engine.MarketClock
 import com.example.domain.model.MarketSegment
 import com.example.domain.options.OptionChainEligibility
+import com.example.domain.signal.Candle
 import com.example.domain.signal.SignalDirection
 import com.example.domain.signal.Timeframe
 import com.example.ui.components.AiSecondOpinionCard
@@ -88,6 +90,10 @@ import com.example.ui.components.SegmentBadge
 import com.example.ui.navigation.InstrumentDetailRoute
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceSmall
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 
@@ -98,6 +104,23 @@ private fun f2(v: Double?): String = v?.let {
         else -> String.format(Locale.US, "%.4f", it)
     }
 } ?: "--"
+
+private val SETUP_IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
+private val SETUP_IST_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM, hh:mm a", Locale.US)
+
+private fun formatSetupTimestampIst(candles: List<Candle>, index: Int?): String? {
+    val candle = index?.let { candles.getOrNull(it) } ?: return null
+    val ts = candle.timestamp
+    val formatted = SETUP_IST_FMT.format(ts.atZone(SETUP_IST_ZONE))
+    val mins = Duration.between(ts, Instant.now()).toMinutes().coerceAtLeast(0L)
+    val rel = when {
+        mins < 1L -> "just now"
+        mins < 60L -> "${mins}m ago"
+        mins < 1_440L -> "${mins / 60}h ${mins % 60}m ago"
+        else -> "${mins / 1_440}d ago"
+    }
+    return "$formatted IST • $rel"
+}
 
 private fun big(v: Double): String = when {
     abs(v) >= 1e7 -> String.format(Locale.US, "%.2fCr", v / 1e7)
@@ -124,6 +147,21 @@ fun ChartScreen(
     val optionChainUnderlying = remember(state.symbol, state.instrument) {
         state.instrument?.let(OptionChainEligibility::resolveUnderlying)
             ?: OptionChainEligibility.resolveUnderlyingForSymbol(state.symbol)
+    }
+    val tradeOverlayLines = remember(
+        state.openPosition,
+        state.pendingOrders,
+        state.instrument?.ltp,
+        state.tradeOnChart,
+        state.instrument?.segment
+    ) {
+        buildTradeOverlayLines(
+            position = state.openPosition,
+            ltp = state.instrument?.ltp,
+            tradeState = state.tradeOnChart,
+            segment = state.instrument?.segment ?: MarketSegment.NSE,
+            pendingOrders = state.pendingOrders
+        )
     }
     // TradingView-inspired high-contrast chart palette. The canvas is a raw drawing
     // surface, so it has to resolve its own light/dark variant - previously it was
@@ -181,6 +219,16 @@ fun ChartScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = viewModel::toggleTradeDock,
+                        modifier = Modifier.testTag("chart_trade_on_chart_toggle")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Bolt,
+                            contentDescription = "Toggle Trade on Chart Dock",
+                            tint = if (state.tradeOnChart.expanded) colors.bullish else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                     IconButton(
                         onClick = viewModel::toggleConfluenceSidePanel,
                         modifier = Modifier.testTag("chart_confluence_panel_toggle")
@@ -328,6 +376,11 @@ fun ChartScreen(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                IndicesSpotChartStrip(
+                    spotInstruments = state.spotIndices,
+                    selectedSymbol = state.symbol,
+                    onSelectSpotSymbol = viewModel::selectSymbol
+                )
                 ChartEngineToggleRow(
                     selected = state.chartEngine,
                     onSelect = viewModel::setChartEngine
@@ -394,6 +447,7 @@ fun ChartScreen(
                                     onToggleLogScale = viewModel::toggleTvLogScale,
                                     onToggleMagnetCrosshair = viewModel::toggleTvMagnetCrosshair,
                                     onFallbackToCanvas = { viewModel.setChartEngine(ChartEngineMode.CANVAS) },
+                                    tradeOverlayLines = tradeOverlayLines,
                                     modifier = Modifier.fillMaxSize().padding(2.dp)
                                 )
                             } else {
@@ -413,6 +467,11 @@ fun ChartScreen(
                                         onMeasureTap = viewModel::onMeasureTap,
                                         onPinchZoom = viewModel::zoomByScale,
                                         onPanBars = { delta -> viewModel.panByBars(delta, analysis.candles.size) },
+                                        tradeOverlayLines = tradeOverlayLines,
+                                        pricePickActive = state.tradeOnChart.activePickTarget != ChartTapPickTarget.NONE ||
+                                            state.tradeOnChart.directTapTradeMode,
+                                        onPriceTap = viewModel::onChartPriceTapped,
+                                        amdPocAnalysis = state.amdPocAnalysis,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(if (showLower) 0.76f else 1f)
@@ -459,7 +518,45 @@ fun ChartScreen(
                                         .padding(horizontal = 10.dp, vertical = 10.dp)
                                 )
                             }
+                            if (state.chartEngine == ChartEngineMode.CANVAS) {
+                                state.tradeOnChart.tappedOrderPrice?.let { tapPx ->
+                                    ChartTapOrderOverlayBar(
+                                        symbol = state.symbol,
+                                        tappedPrice = tapPx,
+                                        ltp = state.instrument?.ltp?.toDouble(),
+                                        lots = state.tradeOnChart.lots,
+                                        lotSize = state.instrument?.lotSize ?: 1,
+                                        segment = state.instrument?.segment ?: MarketSegment.NSE,
+                                        isSubmitting = state.tradeOnChart.isSubmitting,
+                                        onPlaceOrder = viewModel::placeDirectChartPriceOrder,
+                                        onDismiss = viewModel::dismissTappedOrderBar,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
                         }
+                    }
+                    if (state.tradeOnChart.expanded) {
+                        TradeOnChartDock(
+                            symbol = state.symbol,
+                            instrument = state.instrument,
+                            openPosition = state.openPosition,
+                            state = state.tradeOnChart,
+                            onAdjustLots = viewModel::setTradeLots,
+                            onSelectOrderType = viewModel::setTradeOrderType,
+                            onToggleProduct = viewModel::toggleTradeProductType,
+                            onSelectRiskPreset = viewModel::setTradeRiskPreset,
+                            onSelectPickTarget = viewModel::setTradeTapPickTarget,
+                            onClearDraftLevels = viewModel::clearTradeDraftLevels,
+                            onPlaceOrder = viewModel::placeTradeOnChartOrder,
+                            onExitPosition = viewModel::exitOpenPositionOnChart,
+                            onOpenFullTicket = { onTrade(InstrumentDetailRoute(state.symbol)) },
+                            pendingOrders = state.pendingOrders,
+                            onCancelPendingOrder = viewModel::cancelPendingOrderOnChart,
+                            onToggleDirectTapTrade = viewModel::toggleDirectTapTradeMode
+                        )
                     }
                 }
             }
@@ -474,6 +571,73 @@ fun ChartScreen(
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            IndicesSpotChartStrip(
+                spotInstruments = state.spotIndices,
+                selectedSymbol = state.symbol,
+                onSelectSpotSymbol = viewModel::selectSymbol
+            )
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("chart_panel_tab_bar")
+            ) {
+                ChartPanelTab.entries.forEachIndexed { idx, tab ->
+                    val label = if (tab == ChartPanelTab.PERFORMANCE && state.instrumentPerformance.totalTrades > 0) {
+                        "${tab.label} (${state.instrumentPerformance.totalTrades})"
+                    } else {
+                        tab.label
+                    }
+                    SegmentedButton(
+                        selected = state.selectedPanelTab == tab,
+                        onClick = { viewModel.selectPanelTab(tab) },
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = ChartPanelTab.entries.size),
+                        modifier = Modifier.testTag("chart_panel_tab_${tab.name.lowercase()}")
+                    ) {
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            if (state.selectedPanelTab == ChartPanelTab.AMD_POC) {
+                AmdFrvpDeltaTabContent(
+                    analysis = state.amdPocAnalysis,
+                    anchorMode = state.amdAnchorMode,
+                    rowCount = state.amdRowCount,
+                    deltaVetoEnabled = state.amdDeltaVetoEnabled,
+                    overlayEnabled = state.overlays.amdFrvpDelta,
+                    onSelectAnchorMode = viewModel::setAmdAnchorMode,
+                    onChangeRowCount = viewModel::setAmdRowCount,
+                    onToggleDeltaVeto = viewModel::setAmdDeltaVetoEnabled,
+                    onToggleOverlay = { viewModel.toggleOverlay(OverlayKey.AMD_FRVP_DELTA) },
+                    onSwitchToUnderlying = { target ->
+                        viewModel.selectSymbol(target)
+                    },
+                    onReturnToChart = { viewModel.selectPanelTab(ChartPanelTab.CHART) },
+                    onExecuteFutures = {
+                        viewModel.buildAmdFuturesOrderRoute()?.let(onTrade)
+                            ?: onTrade(InstrumentDetailRoute(state.symbol))
+                    },
+                    onExecuteOption = { strike, optType ->
+                        viewModel.resolveAmdOptionOrderRoute(strike, optType)?.let(onTrade)
+                    },
+                    onOpenOptionChain = { underlying ->
+                        val resolved = OptionChainEligibility.resolveUnderlyingForSymbol(underlying)
+                        if (resolved != null) {
+                            viewModel.openOptionChainModal(resolved)
+                        } else {
+                            onOpenOptionChain(underlying)
+                        }
+                    }
+                )
+                return@Column
+            }
+            if (state.selectedPanelTab == ChartPanelTab.PERFORMANCE) {
+                ChartPerformanceTabContent(
+                    performance = state.instrumentPerformance,
+                    onReturnToChart = { viewModel.selectPanelTab(ChartPanelTab.CHART) },
+                    onPlaceTrade = { onTrade(InstrumentDetailRoute(state.symbol)) }
+                )
+                return@Column
+            }
             ChipRow {
                 Timeframe.entries.forEach { tf ->
                     val supported = tf.isSupportedFor(chartSegment)
@@ -598,6 +762,14 @@ fun ChartScreen(
                 onSelect = viewModel::setChartEngine
             )
 
+            state.amdPocAnalysis?.let { amdSnap ->
+                AmdPocLiveStatusStrip(
+                    analysis = amdSnap,
+                    onSwitchToUnderlying = viewModel::selectSymbol,
+                    onOpenAmdTab = { viewModel.selectPanelTab(ChartPanelTab.AMD_POC) }
+                )
+            }
+
             val analysis = state.analysis
             if (analysis == null) {
                 Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) {
@@ -667,6 +839,7 @@ fun ChartScreen(
                                     onToggleLogScale = viewModel::toggleTvLogScale,
                                     onToggleMagnetCrosshair = viewModel::toggleTvMagnetCrosshair,
                                     onFallbackToCanvas = { viewModel.setChartEngine(ChartEngineMode.CANVAS) },
+                                    tradeOverlayLines = tradeOverlayLines,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(520.dp)
@@ -689,6 +862,11 @@ fun ChartScreen(
                                         onMeasureTap = viewModel::onMeasureTap,
                                         onPinchZoom = viewModel::zoomByScale,
                                         onPanBars = { delta -> viewModel.panByBars(delta, analysis.candles.size) },
+                                        tradeOverlayLines = tradeOverlayLines,
+                                        pricePickActive = state.tradeOnChart.activePickTarget != ChartTapPickTarget.NONE ||
+                                            state.tradeOnChart.directTapTradeMode,
+                                        onPriceTap = viewModel::onChartPriceTapped,
+                                        amdPocAnalysis = state.amdPocAnalysis,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(if (showLower) 380.dp else 500.dp)
@@ -735,6 +913,24 @@ fun ChartScreen(
                                         .align(Alignment.BottomCenter)
                                         .padding(horizontal = 10.dp, vertical = 10.dp)
                                 )
+                            }
+                            if (state.chartEngine == ChartEngineMode.CANVAS) {
+                                state.tradeOnChart.tappedOrderPrice?.let { tapPx ->
+                                    ChartTapOrderOverlayBar(
+                                        symbol = state.symbol,
+                                        tappedPrice = tapPx,
+                                        ltp = state.instrument?.ltp?.toDouble(),
+                                        lots = state.tradeOnChart.lots,
+                                        lotSize = state.instrument?.lotSize ?: 1,
+                                        segment = state.instrument?.segment ?: MarketSegment.NSE,
+                                        isSubmitting = state.tradeOnChart.isSubmitting,
+                                        onPlaceOrder = viewModel::placeDirectChartPriceOrder,
+                                        onDismiss = viewModel::dismissTappedOrderBar,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -785,6 +981,34 @@ fun ChartScreen(
                     }
                 }
             }
+
+            if (state.tradeOnChart.expanded) {
+                TradeOnChartDock(
+                    symbol = state.symbol,
+                    instrument = state.instrument,
+                    openPosition = state.openPosition,
+                    state = state.tradeOnChart,
+                    onAdjustLots = viewModel::setTradeLots,
+                    onSelectOrderType = viewModel::setTradeOrderType,
+                    onToggleProduct = viewModel::toggleTradeProductType,
+                    onSelectRiskPreset = viewModel::setTradeRiskPreset,
+                    onSelectPickTarget = viewModel::setTradeTapPickTarget,
+                    onClearDraftLevels = viewModel::clearTradeDraftLevels,
+                    onPlaceOrder = viewModel::placeTradeOnChartOrder,
+                    onExitPosition = viewModel::exitOpenPositionOnChart,
+                    onOpenFullTicket = { onTrade(InstrumentDetailRoute(state.symbol)) },
+                    pendingOrders = state.pendingOrders,
+                    onCancelPendingOrder = viewModel::cancelPendingOrderOnChart,
+                    onToggleDirectTapTrade = viewModel::toggleDirectTapTradeMode
+                )
+            }
+
+            IndicesStopChartPanel(
+                state = state.indicesStopChart,
+                onSelectIndex = viewModel::selectIndicesStopIndex,
+                onRefresh = viewModel::refreshIndicesStopChart,
+                onStrikeTapped = viewModel::onIndicesStopStrikeTapped
+            )
 
             if (state.chartEngine == ChartEngineMode.CANVAS) {
                 val maxPan = (analysis.candles.size - state.visibleBars).coerceAtLeast(0)
@@ -840,6 +1064,7 @@ fun ChartScreen(
 
             SetupsPanel(
                 reports = analysis.setups,
+                candles = analysis.candles,
                 riskPercent = state.riskPercent,
                 onRiskChange = viewModel::setRiskPercent,
                 quantityFor = viewModel::suggestedQuantity,
@@ -919,6 +1144,7 @@ private fun isOverlayOn(o: ChartOverlays, key: OverlayKey): Boolean = when (key)
     OverlayKey.VP -> o.volumeProfile
     OverlayKey.DIVERGENCE -> o.divergences
     OverlayKey.SETUP -> o.setupLevels
+    OverlayKey.AMD_FRVP_DELTA -> o.amdFrvpDelta
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1049,6 +1275,7 @@ private fun KeyValue(key: String, value: String, valueColor: Color = MaterialThe
 @Composable
 private fun SetupsPanel(
     reports: List<StyleSetupReport>,
+    candles: List<Candle>,
     riskPercent: Double,
     onRiskChange: (Double) -> Unit,
     quantityFor: (EmaCrossSetup) -> Int,
@@ -1079,6 +1306,15 @@ private fun SetupsPanel(
                 val dirColor = if (isLong) colors.bullish else colors.bearish
                 KeyValue("Direction", if (isLong) "BUY (bullish cross)" else "SELL (bearish cross)", dirColor)
                 KeyValue("State", s.state.label, if (s.state == SetupState.TRIGGERED) dirColor else MaterialTheme.colorScheme.onSurface)
+                formatSetupTimestampIst(candles, s.crossIndex)?.let {
+                    KeyValue("Setup Time (Cross)", it, MaterialTheme.colorScheme.primary)
+                }
+                formatSetupTimestampIst(candles, s.retestIndex)?.let {
+                    KeyValue("Retest Time", it)
+                }
+                formatSetupTimestampIst(candles, s.triggerIndex)?.let {
+                    KeyValue("Trigger Time", it, dirColor)
+                }
                 KeyValue("Crossover candle H / L", "${f2(s.crossHigh)} / ${f2(s.crossLow)}")
                 KeyValue("Trigger (close beyond)", f2(s.triggerLevel), colors.amber)
                 s.retestExtreme?.let { KeyValue(if (isLong) "Retest swing low" else "Retest swing high", f2(it)) }

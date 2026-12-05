@@ -123,6 +123,7 @@
   let currentSearch = "";
   let currentChartSymbol = "NIFTY50";
   let currentTf = "5m";
+  let currentChartSubTab = "live";
   let currentSignalSubTab = "active";
   let currentSignalCategory = "ALL";
   let currentSignalDir = "ALL";
@@ -140,9 +141,23 @@
   let isChartExpanded = false;
   let isDraggingChart = false;
   let dragStartX = 0;
+  let dragStartY = 0;
+  let dragMovedPx = 0;
   let dragStartOffset = 0;
   let hoverCrosshair = null; // { x, y }
   let lastChartGeom = null;
+  let chartClickTradeMode = true;
+  let clickOrderDraft = null; // { symbol, price, x, y }
+
+  // Indices Stop Chart (Real-time Cumulative OI Walls & Reversal Zones)
+  const iscState = {
+    selectedIndex: "NIFTY",
+    snapshot: null,
+    isLoading: false,
+    requestSeq: 0,
+    lastFetchedAt: 0,
+    liveDeltaBoost: new Map(), // key -> Map(strike -> { callDelta, putDelta })
+  };
 
   // Modal state
   let orderModalSymbol = null;
@@ -1818,6 +1833,89 @@
     ctx.font = "bold 11px 'JetBrains Mono', monospace";
     ctx.fillText(inst.ltp.toFixed(inst.ltp >= 1000 ? 1 : 2), padLeft + plotW + 6, ltpY + 4);
 
+    // Helper: draw persistent horizontal price indicator line + left badge + right axis tag
+    const drawChartPriceLine = (price, label, color, dashed = false, lineWidth = 1.7) => {
+      if (!Number.isFinite(price) || price <= 0) return;
+      const ly = yFor(price);
+      if (ly < padTop - 4 || ly > padTop + plotH + 4) return;
+      const clampedY = Math.max(padTop + 2, Math.min(padTop + plotH - 2, ly));
+
+      ctx.save();
+      if (dashed) ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lineWidth;
+      ctx.beginPath();
+      ctx.moveTo(padLeft, clampedY);
+      ctx.lineTo(padLeft + plotW, clampedY);
+      ctx.stroke();
+      ctx.restore();
+
+      // Left badge
+      ctx.font = "bold 10.5px 'JetBrains Mono', monospace";
+      const tw = ctx.measureText(label).width;
+      const bw = Math.min(plotW * 0.65, tw + 14);
+      const by = Math.max(padTop + 2, clampedY - 19);
+      ctx.fillStyle = color;
+      ctx.fillRect(padLeft + 4, by, bw, 17);
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "left";
+      ctx.fillText(label, padLeft + 10, by + 12);
+
+      // Right axis price pill
+      ctx.fillStyle = color;
+      ctx.fillRect(padLeft + plotW + 2, clampedY - 9, padRight - 4, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "left";
+      ctx.font = "bold 10.5px 'JetBrains Mono', monospace";
+      ctx.fillText(price.toFixed(price >= 1000 ? 1 : 2), padLeft + plotW + 6, clampedY + 3.5);
+    };
+
+    // Persistent horizontal line indicators: Open Positions (Entry + SL + Target)
+    const symbolPositions = state.positions.filter((p) => p.symbol === currentChartSymbol);
+    symbolPositions.forEach((pos) => {
+      const pnl = getPositionPnl(pos);
+      const pnlStr = `${pnl >= 0 ? "+" : ""}${fmtInr(pnl)}`;
+      const posColor = pos.side === "BUY" ? "#16a34a" : "#dc2626";
+      drawChartPriceLine(
+        pos.avgEntry,
+        `POS ${pos.side} ${pos.qty} • ${pnlStr}`,
+        posColor,
+        false,
+        2.1
+      );
+      if (Number.isFinite(pos.stopLoss) && pos.stopLoss > 0) {
+        drawChartPriceLine(pos.stopLoss, `POS SL`, "#ef4444", true, 1.5);
+      }
+      if (Number.isFinite(pos.target) && pos.target > 0) {
+        drawChartPriceLine(pos.target, `POS TGT`, "#10b981", true, 1.5);
+      }
+    });
+
+    // Persistent horizontal line indicators: Pending Orders (Limit / SL-M / SL-L)
+    const symbolPendingOrders = state.orders.filter(
+      (o) => o.symbol === currentChartSymbol && o.status === "PENDING"
+    );
+    symbolPendingOrders.forEach((ord) => {
+      const ordPrice = Number(ord.limitPrice) || Number(ord.triggerPrice);
+      if (!Number.isFinite(ordPrice) || ordPrice <= 0) return;
+      const ordColor = ord.side === "BUY" ? "#0284c7" : "#d97706";
+      drawChartPriceLine(
+        ordPrice,
+        `PENDING ${ord.side} ${ord.orderType} ${ord.qty}`,
+        ordColor,
+        true,
+        1.7
+      );
+    });
+
+    // Active draft click-order preview line while popover is open
+    if (clickOrderDraft && clickOrderDraft.symbol === currentChartSymbol) {
+      drawChartPriceLine(clickOrderDraft.price, `ORDER LEVEL`, "#38bdf8", true, 1.8);
+    }
+
+    // Sync interactive quick-action pills for active positions & pending orders on chart
+    renderChartActiveLinesBar(symbolPositions, symbolPendingOrders, inst);
+
     // TradingView Time & Price Range Measure Overlay
     if (measurePointA && measurePointB) {
       const localA = measurePointA.barIdx - startIdx;
@@ -1884,17 +1982,25 @@
       ctx.stroke();
       ctx.restore();
 
+      const hoverPrice = pFor(hoverCrosshair.y);
+      ctx.fillStyle = chartClickTradeMode ? "#0284c7" : (isLight ? "#334155" : "#475569");
+      ctx.fillRect(padLeft + plotW + 2, hoverCrosshair.y - 9, padRight - 4, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "left";
+      ctx.font = "bold 10.5px 'JetBrains Mono', monospace";
+      ctx.fillText(hoverPrice.toFixed(hoverPrice >= 1000 ? 1 : 2), padLeft + plotW + 6, hoverCrosshair.y + 3.5);
+
       const localBar = Math.max(0, Math.min(slice.length - 1, Math.floor((hoverCrosshair.x - padLeft) / stepX)));
       const hc = slice[localBar];
       if (hc) {
         document.getElementById("chartLegend").textContent =
-          `${fmtIstDateTime(hc.time)} IST  |  O ${hc.open.toFixed(2)}  H ${hc.high.toFixed(2)}  L ${hc.low.toFixed(2)}  C ${hc.close.toFixed(2)}`;
+          `${fmtIstDateTime(hc.time)} IST  |  O ${hc.open.toFixed(2)}  H ${hc.high.toFixed(2)}  L ${hc.low.toFixed(2)}  C ${hc.close.toFixed(2)}  |  Cursor ${hoverPrice.toFixed(2)}${chartClickTradeMode ? " (Click to Order)" : ""}`;
       }
     } else {
       const lastC = slice[slice.length - 1];
       if (lastC) {
         document.getElementById("chartLegend").textContent =
-          `${currentChartSymbol} (${currentTf})  |  O ${lastC.open.toFixed(2)}  H ${lastC.high.toFixed(2)}  L ${lastC.low.toFixed(2)}  C ${lastC.close.toFixed(2)}  |  ${chartMeasureMode ? "Click 2 points to measure Range" : "Scroll to zoom • Drag to pan"}`;
+          `${currentChartSymbol} (${currentTf})  |  O ${lastC.open.toFixed(2)}  H ${lastC.high.toFixed(2)}  L ${lastC.low.toFixed(2)}  C ${lastC.close.toFixed(2)}  |  ${chartMeasureMode ? "Click 2 points to measure Range" : chartClickTradeMode ? "Click price level to place Buy/Sell order • Drag to pan" : "Scroll to zoom • Drag to pan"}`;
       }
     }
 
@@ -1925,6 +2031,341 @@
       <div class="ind-card"><div class="ind-card-label">VWAP</div><div class="ind-card-val mono">${vwLast ? vwLast.toFixed(2) : "--"}</div></div>
       <div class="ind-card"><div class="ind-card-label">Data Source</div><div class="ind-card-val">${esc(inst.source)}</div></div>
     `;
+  }
+
+  function renderChartActiveLinesBar(positions, pendingOrders, inst) {
+    const bar = document.getElementById("chartActiveLinesBar");
+    if (!bar) return;
+    if (positions.length === 0 && pendingOrders.length === 0) {
+      bar.innerHTML = "";
+      return;
+    }
+    const posHtml = positions.map((p) => {
+      const pnl = getPositionPnl(p);
+      const cls = p.side === "BUY" ? "pos-buy" : "pos-sell";
+      return `<span class="cal-pill ${cls} mono">POS ${esc(p.side)} ${p.qty} @ ${p.avgEntry.toFixed(2)} (${pnl >= 0 ? "+" : ""}${fmtInr(pnl)}) <button type="button" class="cal-pill-act" data-action="exit-pos" data-pos-id="${esc(p.id)}">Exit</button></span>`;
+    }).join("");
+
+    const ordHtml = pendingOrders.map((o) => {
+      const px = Number(o.limitPrice) || Number(o.triggerPrice) || inst.ltp;
+      return `<span class="cal-pill ord-pending mono">PEND ${esc(o.side)} ${esc(o.orderType)} ${o.qty} @ ${px.toFixed(2)} <button type="button" class="cal-pill-act" data-action="cancel-order" data-order-id="${esc(o.id)}">Cancel</button></span>`;
+    }).join("");
+
+    bar.innerHTML = posHtml + ordHtml;
+  }
+
+  function closeClickOrderOverlay() {
+    clickOrderDraft = null;
+    const overlay = document.getElementById("chartClickOrderOverlay");
+    if (overlay) overlay.hidden = true;
+    if (currentTab === "chart") drawChart();
+  }
+
+  function refreshClickOrderOverlayLabels() {
+    if (!clickOrderDraft) return;
+    const inst = market.get(clickOrderDraft.symbol);
+    if (!inst) return;
+    const lotsEl = document.getElementById("ccoLotsInput");
+    const lots = Math.max(1, Math.min(100, Math.floor(Number(lotsEl?.value) || 1)));
+    if (lotsEl) lotsEl.value = String(lots);
+    const qty = lots * inst.lotSize;
+    const qtyHint = document.getElementById("ccoQtyHint");
+    if (qtyHint) qtyHint.textContent = inst.lotSize > 1 ? `${qty} qty` : `${lots} qty`;
+
+    const isBelowLtp = clickOrderDraft.price <= inst.ltp;
+    const buyTypeLabel = isBelowLtp ? "Buy Limit" : "Buy SL-M";
+    const sellTypeLabel = isBelowLtp ? "Sell SL-M" : "Sell Limit";
+    const buyBtn = document.getElementById("ccoBuyBtn");
+    const sellBtn = document.getElementById("ccoSellBtn");
+    if (buyBtn) buyBtn.textContent = `${buyTypeLabel}`;
+    if (sellBtn) sellBtn.textContent = `${sellTypeLabel}`;
+    const hintEl = document.getElementById("ccoHint");
+    if (hintEl) {
+      hintEl.textContent = `${clickOrderDraft.symbol} LTP ${fmtPrice(inst.ltp, inst.currency)} • ${isBelowLtp ? "Below LTP" : "Above LTP"}`;
+    }
+  }
+
+  function openClickOrderOverlay(price, clickX, clickY) {
+    const inst = market.get(currentChartSymbol);
+    const overlay = document.getElementById("chartClickOrderOverlay");
+    const container = document.getElementById("chartCanvasContainer");
+    if (!inst || !overlay || !container) return;
+
+    const cleanPrice = roundTick(Math.max(inst.tickSize, price), inst.tickSize);
+    clickOrderDraft = { symbol: currentChartSymbol, price: cleanPrice, x: clickX, y: clickY };
+
+    const priceLabel = document.getElementById("ccoPriceLabel");
+    if (priceLabel) priceLabel.textContent = fmtPrice(cleanPrice, inst.currency);
+
+    overlay.hidden = false;
+    const cw = container.clientWidth;
+    const ch = container.clientHeight;
+    const ow = overlay.offsetWidth || 248;
+    const oh = overlay.offsetHeight || 152;
+    const left = Math.max(10, Math.min(cw - ow - 82, clickX + 12));
+    const top = Math.max(36, Math.min(ch - oh - 34, clickY - oh / 2));
+    overlay.style.left = `${left}px`;
+    overlay.style.top = `${top}px`;
+
+    refreshClickOrderOverlayLabels();
+    drawChart();
+  }
+
+  function submitClickChartOrder(side) {
+    if (!clickOrderDraft) return;
+    const inst = market.get(clickOrderDraft.symbol);
+    if (!inst) return;
+    const lots = Math.max(1, Math.min(100, Math.floor(Number(document.getElementById("ccoLotsInput")?.value) || 1)));
+    const product = document.getElementById("ccoProductSelect")?.value || "INTRADAY";
+    const px = clickOrderDraft.price;
+    const isBuy = side === "BUY";
+    const isLimit = isBuy ? px <= inst.ltp : px >= inst.ltp;
+    const orderType = isLimit ? "LIMIT" : "SL_MARKET";
+
+    const res = placeOrder({
+      symbol: clickOrderDraft.symbol,
+      side,
+      product,
+      orderType,
+      lots,
+      limitPrice: isLimit ? px : null,
+      triggerPrice: isLimit ? null : px,
+      stopLoss: null,
+      target: null,
+    });
+    if (!res.ok) {
+      showToast(res.error || "Order rejected", "error");
+    } else {
+      closeClickOrderOverlay();
+    }
+  }
+
+  // =========================================================================
+  // 9B. INDICES STOP CHART (REAL-TIME CUMULATIVE OI STRIKE WALLS)
+  // =========================================================================
+  async function loadIndicesStopChart(indexKey = iscState.selectedIndex, force = false) {
+    const cleanKey = ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"].includes(indexKey) ? indexKey : "NIFTY";
+    iscState.selectedIndex = cleanKey;
+    document.querySelectorAll("#iscIndexPills .pill").forEach((p) => {
+      p.classList.toggle("active", p.dataset.iscIdx === cleanKey);
+    });
+
+    if (!force && iscState.snapshot && iscState.snapshot.underlyingKey === cleanKey && Date.now() - iscState.lastFetchedAt < 12000) {
+      renderIndicesStopChart();
+      return;
+    }
+
+    const cfg = getOcConfig(cleanKey);
+    const reqId = ++iscState.requestSeq;
+    iscState.isLoading = true;
+    const badge = document.getElementById("iscFeedBadge");
+    if (badge) badge.textContent = "SYNCING OI…";
+
+    const nseUrl = `https://www.nseindia.com/api/option-chain-indices?symbol=${encodeURIComponent(cfg.nseSym)}`;
+    let snap = null;
+    try {
+      const json = await fetchJsonWithCorsRelay(nseUrl, 4500);
+      snap = parseNseOptionChainPayload(json, cfg, null);
+    } catch (_) {
+      snap = null;
+    }
+    if (!snap) {
+      const spotInfo = await resolveLiveSpotForUnderlying(cfg);
+      snap = buildSpotAnchoredOptionChain(cfg, spotInfo.price, spotInfo.isLive, null);
+    }
+
+    if (reqId !== iscState.requestSeq) return;
+    iscState.isLoading = false;
+    iscState.snapshot = snap;
+    iscState.lastFetchedAt = Date.now();
+    renderIndicesStopChart();
+  }
+
+  function tickIndicesStopChartLive() {
+    const snap = iscState.snapshot;
+    if (!snap || !Array.isArray(snap.rows) || snap.rows.length === 0) return;
+    const cfg = getOcConfig(snap.underlyingKey);
+    const inst = cfg.marketSym ? market.get(cfg.marketSym) : null;
+    if (inst && Number.isFinite(inst.ltp) && inst.ltp > 0) {
+      const prevSpot = snap.spotPrice || inst.ltp;
+      const move = inst.ltp - prevSpot;
+      snap.spotPrice = inst.ltp;
+      snap.atmStrike = Math.round(inst.ltp / cfg.strikeStep) * cfg.strikeStep;
+      // Nudge cumulative OI strike changes smoothly with live spot movement when using live-spot-anchored chain
+      if (snap.source !== "NSE_LIVE" && Math.abs(move) > 0) {
+        snap.rows.forEach((r) => {
+          const dist = Math.abs(r.strike - snap.atmStrike) / cfg.strikeStep;
+          if (dist <= 5) {
+            const weight = Math.max(0.2, 1 - dist * 0.14);
+            const delta = Math.round(move * 65 * weight);
+            if (r.strike >= snap.atmStrike) {
+              r.call.chgOi = Math.round((r.call.chgOi || 0) - delta * 0.6);
+              r.call.oi = Math.max(1000, (r.call.oi || 0) - Math.round(delta * 0.3));
+            }
+            if (r.strike <= snap.atmStrike) {
+              r.put.chgOi = Math.round((r.put.chgOi || 0) + delta * 0.7);
+              r.put.oi = Math.max(1000, (r.put.oi || 0) + Math.round(delta * 0.35));
+            }
+          }
+        });
+      }
+      if (currentTab === "chart") renderIndicesStopChart();
+    }
+  }
+
+  function renderIndicesStopChart() {
+    const barsEl = document.getElementById("indicesStopChartBars");
+    const kpiEl = document.getElementById("iscKpiStrip");
+    const alertEl = document.getElementById("iscReversalAlert");
+    const badgeEl = document.getElementById("iscFeedBadge");
+    if (!barsEl || !kpiEl || !alertEl) return;
+
+    const snap = iscState.snapshot;
+    if (!snap || !Array.isArray(snap.rows) || snap.rows.length === 0) {
+      barsEl.innerHTML = `<div class="empty-state" style="padding:14px;">Loading real-time NSE cumulative OI strike walls…</div>`;
+      return;
+    }
+
+    if (badgeEl) {
+      badgeEl.textContent = snap.source === "NSE_LIVE" ? "● LIVE NSE OI" : (snap.isLive ? "● LIVE SPOT OI" : "SIM OI");
+      badgeEl.className = `feed-tag ${snap.isLive || snap.source === "NSE_LIVE" ? "live" : "sim"}`;
+    }
+
+    const cfg = getOcConfig(snap.underlyingKey);
+    const atmIdx = snap.rows.reduce((bestIdx, r, idx) => {
+      return Math.abs(r.strike - snap.spotPrice) < Math.abs(snap.rows[bestIdx].strike - snap.spotPrice) ? idx : bestIdx;
+    }, 0);
+    const start = Math.max(0, atmIdx - 5);
+    const end = Math.min(snap.rows.length, atmIdx + 6);
+    const focusedRows = snap.rows.slice(start, end).sort((a, b) => b.strike - a.strike);
+
+    let cumCallOi = 0;
+    let cumPutOi = 0;
+    let cumCallChg = 0;
+    let cumPutChg = 0;
+    let resWall = focusedRows[0];
+    let supWall = focusedRows[0];
+
+    focusedRows.forEach((r) => {
+      const cOi = r.call?.oi || 0;
+      const pOi = r.put?.oi || 0;
+      const cChg = r.call?.chgOi || 0;
+      const pChg = r.put?.chgOi || 0;
+      cumCallOi += cOi;
+      cumPutOi += pOi;
+      cumCallChg += cChg;
+      cumPutChg += pChg;
+      if (cOi > (resWall?.call?.oi || 0)) resWall = r;
+      if (pOi > (supWall?.put?.oi || 0)) supWall = r;
+    });
+
+    const pcr = cumCallOi > 0 ? cumPutOi / cumCallOi : 1;
+    const netDeltaOi = cumPutChg - cumCallChg; // positive = put writers defending support (bullish)
+    const distToResPct = resWall ? ((resWall.strike - snap.spotPrice) / Math.max(1, snap.spotPrice)) * 100 : 99;
+    const distToSupPct = supWall ? ((snap.spotPrice - supWall.strike) / Math.max(1, snap.spotPrice)) * 100 : 99;
+
+    // Trend Reversal / Stop-Hunt Alert Logic
+    let alertClass = "";
+    let alertText = "";
+    if (resWall && Math.abs(distToResPct) <= 0.35 && (resWall.call?.chgOi || 0) > 0) {
+      alertClass = "bear";
+      alertText = `⚠ Resistance Wall Reversal Alert: ${cfg.label} Spot (${snap.spotPrice.toFixed(1)}) is within ${Math.abs(distToResPct).toFixed(2)}% of heavy Call OI Wall at ${resWall.strike.toLocaleString("en-IN")} (+${fmtCompactInt(resWall.call.chgOi)} ΔOI). Watch for rejection / bearish reversal.`;
+    } else if (supWall && Math.abs(distToSupPct) <= 0.35 && (supWall.put?.chgOi || 0) > 0) {
+      alertClass = "bull";
+      alertText = `▲ Support Wall Bounce Alert: ${cfg.label} Spot (${snap.spotPrice.toFixed(1)}) is testing major Put OI Wall at ${supWall.strike.toLocaleString("en-IN")} (+${fmtCompactInt(supWall.put.chgOi)} ΔOI). Watch for bullish reversal / stop-hunt bounce.`;
+    } else if (resWall && distToResPct <= 0.25 && (resWall.call?.chgOi || 0) < 0) {
+      alertClass = "warn";
+      alertText = `⚡ Short-Covering Breakout Watch: Call writers unwinding (${fmtCompactInt(resWall.call.chgOi)}) at ${resWall.strike.toLocaleString("en-IN")} wall — upside squeeze possible.`;
+    } else if (netDeltaOi > 0 && pcr >= 1.05) {
+      alertClass = "bull";
+      alertText = `▲ Bullish OI Wall Bias: Cumulative Put ΔOI (${cumPutChg >= 0 ? "+" : ""}${fmtCompactInt(cumPutChg)}) outpaces Call ΔOI (${cumCallChg >= 0 ? "+" : ""}${fmtCompactInt(cumCallChg)}) • Support ${supWall.strike.toLocaleString("en-IN")} → Resistance ${resWall.strike.toLocaleString("en-IN")}.`;
+    } else if (netDeltaOi < 0 && pcr <= 0.95) {
+      alertClass = "bear";
+      alertText = `▼ Bearish OI Wall Bias: Heavy Call writing (${cumCallChg >= 0 ? "+" : ""}${fmtCompactInt(cumCallChg)} ΔOI) capping rallies near ${resWall.strike.toLocaleString("en-IN")} • Support sits at ${supWall.strike.toLocaleString("en-IN")}.`;
+    } else {
+      alertClass = "";
+      alertText = `↔ Range-Bound Walls: ${cfg.label} trading between Put Support Wall ${supWall.strike.toLocaleString("en-IN")} and Call Resistance Wall ${resWall.strike.toLocaleString("en-IN")} (PCR ${pcr.toFixed(2)}).`;
+    }
+    alertEl.className = `isc-reversal-banner ${alertClass}`;
+    alertEl.textContent = alertText;
+
+    kpiEl.innerHTML = `
+      <div class="isc-kpi">
+        <div class="isc-kpi-label">${esc(cfg.label)} Spot • Expiry ${esc(snap.expiry)}</div>
+        <div class="isc-kpi-val mono">${snap.spotPrice.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</div>
+        <div class="isc-kpi-sub">ATM Strike: ${snap.atmStrike.toLocaleString("en-IN")}</div>
+      </div>
+      <div class="isc-kpi">
+        <div class="isc-kpi-label">Resistance Wall (Peak Call OI)</div>
+        <div class="isc-kpi-val mono text-neg">${resWall.strike.toLocaleString("en-IN")}</div>
+        <div class="isc-kpi-sub">OI ${fmtCompactInt(resWall.call.oi)} • ΔOI ${resWall.call.chgOi >= 0 ? "+" : ""}${fmtCompactInt(resWall.call.chgOi)}</div>
+      </div>
+      <div class="isc-kpi">
+        <div class="isc-kpi-label">Support Wall (Peak Put OI)</div>
+        <div class="isc-kpi-val mono text-pos">${supWall.strike.toLocaleString("en-IN")}</div>
+        <div class="isc-kpi-sub">OI ${fmtCompactInt(supWall.put.oi)} • ΔOI ${supWall.put.chgOi >= 0 ? "+" : ""}${fmtCompactInt(supWall.put.chgOi)}</div>
+      </div>
+      <div class="isc-kpi">
+        <div class="isc-kpi-label">Cumulative ΔOI (Put − Call)</div>
+        <div class="isc-kpi-val mono ${netDeltaOi >= 0 ? "text-pos" : "text-neg"}">${netDeltaOi >= 0 ? "+" : ""}${fmtCompactInt(netDeltaOi)}</div>
+        <div class="isc-kpi-sub">PCR ${pcr.toFixed(2)} • Cum Put ${fmtCompactInt(cumPutOi)} vs Call ${fmtCompactInt(cumCallOi)}</div>
+      </div>
+    `;
+
+    const maxOi = Math.max(1, ...focusedRows.flatMap((r) => [r.call?.oi || 0, r.put?.oi || 0]));
+
+    barsEl.innerHTML = focusedRows.map((r) => {
+      const putOi = r.put?.oi || 0;
+      const callOi = r.call?.oi || 0;
+      const putChg = r.put?.chgOi || 0;
+      const callChg = r.call?.chgOi || 0;
+      const putPct = Math.max(2, Math.round((putOi / maxOi) * 100));
+      const callPct = Math.max(2, Math.round((callOi / maxOi) * 100));
+      const isAtm = r.strike === snap.atmStrike;
+      const isRes = resWall && r.strike === resWall.strike;
+      const isSup = supWall && r.strike === supWall.strike;
+      const rowCls = [
+        "isc-strike-row",
+        isAtm ? "is-atm" : "",
+        isRes ? "is-res-wall" : "",
+        isSup ? "is-sup-wall" : "",
+      ].filter(Boolean).join(" ");
+
+      const tagHtml = isRes
+        ? `<span class="isc-wall-tag res">RES WALL</span>`
+        : isSup
+          ? `<span class="isc-wall-tag sup">SUP WALL</span>`
+          : isAtm
+            ? `<span class="isc-wall-tag atm">ATM SPOT</span>`
+            : "";
+
+      return `
+        <div class="${rowCls}" data-isc-strike="${r.strike}" data-isc-symbol="${esc(cfg.marketSym || cfg.key)}" title="Click to place order at ${r.strike}">
+          <div class="isc-side-col put-side">
+            <div class="isc-oi-meta put-meta mono">
+              <span>${fmtCompactInt(putOi)}</span>
+              <span class="${putChg >= 0 ? "isc-delta-pos" : "isc-delta-neg"}">${putChg >= 0 ? "+" : ""}${fmtCompactInt(putChg)}</span>
+            </div>
+            <div class="isc-bar-track put-track">
+              <div class="isc-bar-fill put" style="width:${putPct}%"></div>
+            </div>
+          </div>
+          <div class="isc-strike-center mono">
+            <span>${r.strike.toLocaleString("en-IN")}</span>
+            ${tagHtml}
+          </div>
+          <div class="isc-side-col call-side">
+            <div class="isc-bar-track">
+              <div class="isc-bar-fill call" style="width:${callPct}%"></div>
+            </div>
+            <div class="isc-oi-meta call-meta mono">
+              <span>${fmtCompactInt(callOi)}</span>
+              <span class="${callChg >= 0 ? "isc-delta-neg" : "isc-delta-pos"}">${callChg >= 0 ? "+" : ""}${fmtCompactInt(callChg)}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join("");
   }
 
   // =========================================================================
@@ -2257,12 +2698,306 @@
         </tr>
       `).join("");
     }
+    renderChartPerformanceTab();
+  }
+
+  function computeInstrumentJournalMetrics(symbol) {
+    const cleanSym = String(symbol || "").trim().toUpperCase();
+    const matched = (state.journal || []).filter(
+      (t) => String(t.symbol || "").trim().toUpperCase() === cleanSym
+    );
+    const total = matched.length;
+    if (total === 0) {
+      return {
+        symbol: cleanSym,
+        total: 0,
+        wins: 0,
+        losses: 0,
+        breakevens: 0,
+        winRate: 0,
+        profitFactor: null,
+        expectancy: 0,
+        avgWin: 0,
+        avgLoss: 0,
+        payoffRatio: null,
+        netPnl: 0,
+        grossPnl: 0,
+        totalCharges: 0,
+        bestTrade: 0,
+        worstTrade: 0,
+        longTrades: 0,
+        longWins: 0,
+        longNetPnl: 0,
+        shortTrades: 0,
+        shortWins: 0,
+        shortNetPnl: 0,
+        equityCurve: [],
+        trades: [],
+      };
+    }
+
+    const wins = matched.filter((t) => (t.netPnl || 0) > 0);
+    const losses = matched.filter((t) => (t.netPnl || 0) < 0);
+    const breakevens = total - wins.length - losses.length;
+    const netPnl = matched.reduce((s, t) => s + (t.netPnl || 0), 0);
+    const grossPnl = matched.reduce((s, t) => s + (t.grossPnl || 0), 0);
+    const totalCharges = matched.reduce((s, t) => s + (t.charges?.total || 0), 0);
+    const grossProfit = wins.reduce((s, t) => s + (t.netPnl || 0), 0);
+    const grossLoss = Math.abs(losses.reduce((s, t) => s + (t.netPnl || 0), 0));
+    const winRate = (wins.length / total) * 100;
+    const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : (grossProfit > 0 ? Infinity : 0);
+    const avgWin = wins.length > 0 ? grossProfit / wins.length : 0;
+    const avgLoss = losses.length > 0 ? grossLoss / losses.length : 0;
+    const payoffRatio = avgLoss > 0 && avgWin > 0 ? avgWin / avgLoss : (avgWin > 0 && losses.length === 0 ? Infinity : null);
+    // Expectancy = (WinRate * AvgWin) - (LossRate * AvgLoss) == netPnl / total
+    const expectancy = netPnl / total;
+    const pnls = matched.map((t) => t.netPnl || 0);
+    const bestTrade = Math.max(...pnls);
+    const worstTrade = Math.min(...pnls);
+
+    const longs = matched.filter((t) => t.side === "BUY" || t.side === "LONG");
+    const shorts = matched.filter((t) => t.side === "SELL" || t.side === "SHORT");
+    const longWins = longs.filter((t) => (t.netPnl || 0) > 0).length;
+    const shortWins = shorts.filter((t) => (t.netPnl || 0) > 0).length;
+    const longNetPnl = longs.reduce((s, t) => s + (t.netPnl || 0), 0);
+    const shortNetPnl = shorts.reduce((s, t) => s + (t.netPnl || 0), 0);
+
+    const chronological = [...matched].sort((a, b) => (a.closedAt || 0) - (b.closedAt || 0));
+    const equityCurve = [0];
+    let running = 0;
+    chronological.forEach((t) => {
+      running += (t.netPnl || 0);
+      equityCurve.push(running);
+    });
+
+    return {
+      symbol: cleanSym,
+      total,
+      wins: wins.length,
+      losses: losses.length,
+      breakevens,
+      winRate,
+      profitFactor,
+      expectancy,
+      avgWin,
+      avgLoss,
+      payoffRatio,
+      netPnl,
+      grossPnl,
+      totalCharges,
+      bestTrade,
+      worstTrade,
+      longTrades: longs.length,
+      longWins,
+      longNetPnl,
+      shortTrades: shorts.length,
+      shortWins,
+      shortNetPnl,
+      equityCurve,
+      trades: matched,
+    };
+  }
+
+  function renderChartPerformanceTab() {
+    const metrics = computeInstrumentJournalMetrics(currentChartSymbol);
+    const pill = document.getElementById("chartPerfTradeCount");
+    if (pill) pill.textContent = String(metrics.total);
+    const subHint = document.getElementById("chartPerfSubHint");
+    if (subHint) {
+      subHint.textContent = metrics.total > 0
+        ? `${metrics.symbol} • ${metrics.total} closed journal ${metrics.total === 1 ? "trade" : "trades"}`
+        : `${metrics.symbol} • No closed journal trades yet`;
+    }
+
+    const pane = document.getElementById("chartPerformancePane");
+    if (!pane) return;
+
+    const inst = market.get(currentChartSymbol) || { currency: "₹", lotSize: 1 };
+    const edgeClass = metrics.total === 0
+      ? "neutral"
+      : (metrics.expectancy > 0 && (metrics.profitFactor === Infinity || metrics.profitFactor >= 1.25)
+          ? "pos"
+          : (metrics.expectancy >= 0 ? "warn" : "neg"));
+    const edgeText = metrics.total === 0
+      ? "No Closed Trades"
+      : (edgeClass === "pos" ? "Positive Edge" : (edgeClass === "warn" ? "Breakeven+" : "Negative Edge"));
+
+    if (metrics.total === 0) {
+      pane.innerHTML = `
+        <div class="cp-banner">
+          <div>
+            <div class="cp-banner-title">${esc(metrics.symbol)} Journal Performance Summary</div>
+            <div class="cp-banner-sub">Win Rate, Profit Factor, and Expectancy computed directly from your closed journal ledger.</div>
+          </div>
+          <span class="cp-edge-pill neutral">${edgeText}</span>
+        </div>
+        <div class="cp-empty-card">
+          <h4>No Closed Trades Recorded for ${esc(metrics.symbol)}</h4>
+          <p>Close paper trades on <strong>${esc(metrics.symbol)}</strong> and this tab will automatically calculate Win Rate, Profit Factor, Expectancy per trade, Long vs Short edge, and your cumulative equity curve.</p>
+          <div class="cp-empty-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="cpBackToChartBtn">📈 Return to Live Chart</button>
+            <button type="button" class="btn btn-buy btn-sm" id="cpPlaceTradeBtn">Trade ${esc(metrics.symbol)}</button>
+          </div>
+        </div>
+      `;
+      const backBtn = document.getElementById("cpBackToChartBtn");
+      if (backBtn) backBtn.addEventListener("click", () => switchChartSubTab("live"));
+      const tradeBtn = document.getElementById("cpPlaceTradeBtn");
+      if (tradeBtn) tradeBtn.addEventListener("click", () => openOrderModal(currentChartSymbol, "BUY"));
+      return;
+    }
+
+    const pfDisplay = metrics.profitFactor === Infinity ? "∞" : `${metrics.profitFactor.toFixed(2)}x`;
+    const pfClass = (metrics.profitFactor === Infinity || metrics.profitFactor >= 1.5)
+      ? "text-pos"
+      : (metrics.profitFactor >= 1.0 ? "text-warn" : "text-neg");
+    const wrClass = metrics.winRate >= 55 ? "text-pos" : (metrics.winRate >= 45 ? "text-warn" : "text-neg");
+    const expClass = metrics.expectancy >= 0 ? "text-pos" : "text-neg";
+    const payoffText = metrics.payoffRatio === null
+      ? "Gross W / L"
+      : (metrics.payoffRatio === Infinity ? "Payoff ∞" : `Payoff ${metrics.payoffRatio.toFixed(2)}R`);
+
+    // Build SVG cumulative equity sparkline
+    const pts = metrics.equityCurve;
+    const svgW = 640;
+    const svgH = 92;
+    const minV = Math.min(0, ...pts);
+    const maxV = Math.max(0, ...pts);
+    const span = Math.max(1, maxV - minV);
+    const padY = 8;
+    const usableH = svgH - padY * 2;
+    const yFor = (v) => padY + (1 - (v - minV) / span) * usableH;
+    const zeroY = yFor(0);
+    const stepX = pts.length > 1 ? svgW / (pts.length - 1) : svgW;
+    const polyPts = pts.map((v, i) => `${(i * stepX).toFixed(1)},${yFor(v).toFixed(1)}`).join(" ");
+    const areaPts = `0,${zeroY.toFixed(1)} ${polyPts} ${svgW},${zeroY.toFixed(1)}`;
+    const strokeCol = metrics.netPnl >= 0 ? "#22c55e" : "#ef4444";
+    const fillCol = metrics.netPnl >= 0 ? "rgba(34, 197, 94, 0.16)" : "rgba(239, 68, 68, 0.16)";
+
+    const longWr = metrics.longTrades > 0 ? `${((metrics.longWins / metrics.longTrades) * 100).toFixed(0)}% WR` : "No trades";
+    const shortWr = metrics.shortTrades > 0 ? `${((metrics.shortWins / metrics.shortTrades) * 100).toFixed(0)}% WR` : "No trades";
+
+    const rowsHtml = metrics.trades.slice(0, 15).map((t) => `
+      <tr>
+        <td class="mono sym-sub">${fmtIstDateTime(t.closedAt)}<br/>${esc(t.reason || "")}</td>
+        <td><span class="status-badge status-${esc(t.side)}">${esc(t.side)}</span><div class="sym-sub mono">${fmtQtyLots(t.qty, t.lotSize || inst.lotSize)}</div></td>
+        <td class="num mono">${fmtPrice(t.entryPrice, inst.currency)} → ${fmtPrice(t.exitPrice, inst.currency)}</td>
+        <td class="num mono ${t.grossPnl >= 0 ? "text-pos" : "text-neg"}">${fmtInr(t.grossPnl, true)}</td>
+        <td class="num mono text-warn">${fmtInr(t.charges?.total || 0)}</td>
+        <td class="num mono ${t.netPnl >= 0 ? "text-pos" : "text-neg"}"><strong>${fmtInr(t.netPnl, true)}</strong></td>
+        <td class="sym-sub">${esc(t.note || "—")}</td>
+      </tr>
+    `).join("");
+
+    pane.innerHTML = `
+      <div class="cp-banner">
+        <div>
+          <div class="cp-banner-title">${esc(metrics.symbol)} Journal Performance Summary</div>
+          <div class="cp-banner-sub">Derived from ${metrics.total} closed ${metrics.total === 1 ? "trade" : "trades"} in your journal ledger</div>
+        </div>
+        <span class="cp-edge-pill ${edgeClass}">${edgeText}</span>
+      </div>
+
+      <div class="cp-hero-grid">
+        <div class="cp-hero-card">
+          <span class="cp-hero-label">Win Rate</span>
+          <span class="cp-hero-val mono ${wrClass}">${metrics.winRate.toFixed(1)}%</span>
+          <span class="cp-hero-sub">${metrics.wins}W • ${metrics.losses}L${metrics.breakevens > 0 ? ` • ${metrics.breakevens}BE` : ""}</span>
+        </div>
+        <div class="cp-hero-card">
+          <span class="cp-hero-label">Profit Factor</span>
+          <span class="cp-hero-val mono ${pfClass}">${pfDisplay}</span>
+          <span class="cp-hero-sub">${payoffText}</span>
+        </div>
+        <div class="cp-hero-card">
+          <span class="cp-hero-label">Expectancy</span>
+          <span class="cp-hero-val mono ${expClass}">${fmtInr(metrics.expectancy, true)}</span>
+          <span class="cp-hero-sub">Average net P&amp;L per trade</span>
+        </div>
+      </div>
+
+      <div class="cp-equity-card">
+        <div class="cp-equity-head">
+          <span>${esc(metrics.symbol)} Cumulative Net P&amp;L Curve</span>
+          <span class="mono ${metrics.netPnl >= 0 ? "text-pos" : "text-neg"}">${fmtInr(metrics.netPnl, true)}</span>
+        </div>
+        <svg class="cp-equity-svg" viewBox="0 0 ${svgW} ${svgH}" preserveAspectRatio="none" role="img" aria-label="Cumulative equity curve for ${esc(metrics.symbol)}">
+          <line x1="0" y1="${zeroY.toFixed(1)}" x2="${svgW}" y2="${zeroY.toFixed(1)}" stroke="rgba(148,163,184,0.35)" stroke-dasharray="4 4" stroke-width="1" />
+          <polygon points="${areaPts}" fill="${fillCol}" />
+          <polyline points="${polyPts}" fill="none" stroke="${strokeCol}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </div>
+
+      <div class="cp-breakdown-grid">
+        <div class="ind-card"><div class="ind-card-label">Net Realised P&amp;L</div><div class="ind-card-val mono ${metrics.netPnl >= 0 ? "text-pos" : "text-neg"}">${fmtInr(metrics.netPnl, true)}</div></div>
+        <div class="ind-card"><div class="ind-card-label">Gross P&amp;L</div><div class="ind-card-val mono ${metrics.grossPnl >= 0 ? "text-pos" : "text-neg"}">${fmtInr(metrics.grossPnl, true)}</div></div>
+        <div class="ind-card"><div class="ind-card-label">Charges &amp; Taxes</div><div class="ind-card-val mono text-warn">${fmtInr(metrics.totalCharges)}</div></div>
+        <div class="ind-card"><div class="ind-card-label">Avg Win</div><div class="ind-card-val mono text-pos">${fmtInr(metrics.avgWin, true)}</div></div>
+        <div class="ind-card"><div class="ind-card-label">Avg Loss</div><div class="ind-card-val mono text-neg">${metrics.avgLoss > 0 ? "-" + fmtInr(metrics.avgLoss) : fmtInr(0)}</div></div>
+        <div class="ind-card"><div class="ind-card-label">Best / Worst</div><div class="ind-card-val mono"><span class="${metrics.bestTrade >= 0 ? "text-pos" : "text-neg"}">${fmtInr(metrics.bestTrade, true)}</span> / <span class="${metrics.worstTrade >= 0 ? "text-pos" : "text-neg"}">${fmtInr(metrics.worstTrade, true)}</span></div></div>
+      </div>
+
+      <div class="cp-side-grid">
+        <div class="cp-side-card long">
+          <div>
+            <div class="cp-hero-label">Long (${metrics.longTrades})</div>
+            <div class="cp-hero-sub">${longWr}</div>
+          </div>
+          <div class="mono ${metrics.longNetPnl >= 0 ? "text-pos" : "text-neg"}"><strong>${fmtInr(metrics.longNetPnl, true)}</strong></div>
+        </div>
+        <div class="cp-side-card short">
+          <div>
+            <div class="cp-hero-label">Short (${metrics.shortTrades})</div>
+            <div class="cp-hero-sub">${shortWr}</div>
+          </div>
+          <div class="mono ${metrics.shortNetPnl >= 0 ? "text-pos" : "text-neg"}"><strong>${fmtInr(metrics.shortNetPnl, true)}</strong></div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Closed At (IST)</th>
+              <th>Side &amp; Qty</th>
+              <th class="num">Entry → Exit</th>
+              <th class="num">Gross P&amp;L</th>
+              <th class="num">Charges</th>
+              <th class="num">Net P&amp;L</th>
+              <th>Note</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function switchChartSubTab(subTab) {
+    currentChartSubTab = subTab === "performance" ? "performance" : "live";
+    document.querySelectorAll("#chartSubTabs .subtab-btn").forEach((b) => {
+      const isAct = b.dataset.csub === currentChartSubTab;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-selected", isAct ? "true" : "false");
+    });
+    const livePane = document.getElementById("chartLivePane");
+    const perfPane = document.getElementById("chartPerformancePane");
+    if (livePane) livePane.style.display = currentChartSubTab === "live" ? "block" : "none";
+    if (perfPane) perfPane.style.display = currentChartSubTab === "performance" ? "flex" : "none";
+    if (currentChartSubTab === "performance") {
+      renderChartPerformanceTab();
+    } else {
+      setTimeout(drawChart, 20);
+    }
   }
 
   function renderAllViews() {
     renderTopMetrics();
     renderWatchlist();
-    if (currentTab === "chart") drawChart();
+    if (currentTab === "chart") {
+      if (currentChartSubTab === "live") drawChart();
+      renderChartPerformanceTab();
+    }
     renderSignals();
     renderPositions();
     renderOrders();
@@ -3504,6 +4239,14 @@
       syncChartOptionChainButton();
       loadRealCandlesForChart(currentChartSymbol, currentTf);
       drawChart();
+      renderChartPerformanceTab();
+    });
+
+    // Chart panel sub-tabs (Live Chart & OI vs Performance)
+    document.querySelectorAll("#chartSubTabs .subtab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchChartSubTab(btn.dataset.csub);
+      });
     });
 
     // Populate Option Chain underlying selector (NSE Indices + F&O Stocks)
@@ -3664,12 +4407,65 @@
       }
     });
 
+    document.getElementById("chartClickTradeBtn")?.addEventListener("click", (e) => {
+      chartClickTradeMode = !chartClickTradeMode;
+      e.currentTarget.classList.toggle("active-tool", chartClickTradeMode);
+      if (!chartClickTradeMode) closeClickOrderOverlay();
+      else {
+        chartMeasureMode = false;
+        document.getElementById("chartMeasureBtn")?.classList.remove("active-tool");
+        showToast("Click-to-Trade active: Click any price level on chart to place Buy/Sell order.", "info");
+      }
+      drawChart();
+    });
+
+    document.getElementById("ccoCloseBtn")?.addEventListener("click", closeClickOrderOverlay);
+    document.getElementById("ccoLotsDec")?.addEventListener("click", () => {
+      const inp = document.getElementById("ccoLotsInput");
+      if (inp) inp.value = String(Math.max(1, (Number(inp.value) || 1) - 1));
+      refreshClickOrderOverlayLabels();
+    });
+    document.getElementById("ccoLotsInc")?.addEventListener("click", () => {
+      const inp = document.getElementById("ccoLotsInput");
+      if (inp) inp.value = String(Math.min(100, (Number(inp.value) || 1) + 1));
+      refreshClickOrderOverlayLabels();
+    });
+    document.getElementById("ccoLotsInput")?.addEventListener("input", refreshClickOrderOverlayLabels);
+    document.getElementById("ccoBuyBtn")?.addEventListener("click", () => submitClickChartOrder("BUY"));
+    document.getElementById("ccoSellBtn")?.addEventListener("click", () => submitClickChartOrder("SELL"));
+
+    // Indices Stop Chart index switcher & click-on-strike interaction
+    document.querySelectorAll("#iscIndexPills .pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        loadIndicesStopChart(pill.dataset.iscIdx, true);
+      });
+    });
+    document.getElementById("iscRefreshBtn")?.addEventListener("click", () => {
+      loadIndicesStopChart(iscState.selectedIndex, true);
+    });
+    document.getElementById("indicesStopChartBars")?.addEventListener("click", (e) => {
+      const row = e.target.closest(".isc-strike-row");
+      if (!row) return;
+      const strike = Number(row.dataset.iscStrike);
+      const sym = row.dataset.iscSymbol;
+      if (sym && market.has(sym) && currentChartSymbol !== sym) {
+        currentChartSymbol = sym;
+        chartPanOffset = 0;
+        loadRealCandlesForChart(currentChartSymbol, currentTf);
+        drawChart();
+      }
+      if (Number.isFinite(strike) && strike > 0 && lastChartGeom) {
+        const yPx = Math.max(lastChartGeom.padTop + 10, Math.min(lastChartGeom.padTop + lastChartGeom.plotH - 10, lastChartGeom.yFor(strike)));
+        openClickOrderOverlay(strike, lastChartGeom.padLeft + lastChartGeom.plotW * 0.45, yPx);
+      }
+    });
+
     document.getElementById("toggleEma").addEventListener("change", drawChart);
     document.getElementById("toggleVwap").addEventListener("change", drawChart);
     document.getElementById("chartBuyBtn").addEventListener("click", () => openOrderModal(currentChartSymbol, "BUY"));
     document.getElementById("chartSellBtn").addEventListener("click", () => openOrderModal(currentChartSymbol, "SELL"));
 
-    // Canvas wheel zoom, drag pan, crosshair & range measurement
+    // Canvas wheel zoom, drag pan, crosshair, range measurement & click-to-order overlay
     const canvas = document.getElementById("candleCanvas");
     canvas.addEventListener("wheel", (e) => {
       e.preventDefault();
@@ -3700,6 +4496,8 @@
 
       isDraggingChart = true;
       dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      dragMovedPx = 0;
       dragStartOffset = chartPanOffset;
     });
 
@@ -3709,16 +4507,34 @@
       const y = e.clientY - rect.top;
       if (isDraggingChart && lastChartGeom) {
         const dx = e.clientX - dragStartX;
-        const barsDelta = Math.round(dx / Math.max(4, lastChartGeom.stepX));
-        chartPanOffset = Math.max(0, dragStartOffset + barsDelta);
-        drawChart();
+        const dy = e.clientY - dragStartY;
+        dragMovedPx = Math.max(dragMovedPx, Math.hypot(dx, dy));
+        if (dragMovedPx >= 4) {
+          const barsDelta = Math.round(dx / Math.max(4, lastChartGeom.stepX));
+          chartPanOffset = Math.max(0, dragStartOffset + barsDelta);
+          drawChart();
+        }
       } else if (currentTab === "chart" && x >= 0 && x <= rect.width && y >= 0 && y <= rect.height) {
         hoverCrosshair = { x, y };
         drawChart();
       }
     });
 
-    window.addEventListener("mouseup", () => { isDraggingChart = false; });
+    window.addEventListener("mouseup", (e) => {
+      const wasDragging = isDraggingChart;
+      const moved = dragMovedPx;
+      isDraggingChart = false;
+      if (wasDragging && moved < 5 && chartClickTradeMode && !chartMeasureMode && lastChartGeom && e.target === canvas) {
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        if (x >= lastChartGeom.padLeft && x <= lastChartGeom.padLeft + lastChartGeom.plotW &&
+            y >= lastChartGeom.padTop && y <= lastChartGeom.padTop + lastChartGeom.plotH) {
+          const tappedPrice = lastChartGeom.pFor(y);
+          openClickOrderOverlay(tappedPrice, x, y);
+        }
+      }
+    });
     canvas.addEventListener("mouseleave", () => { hoverCrosshair = null; if (currentTab === "chart") drawChart(); });
     window.addEventListener("resize", () => { if (currentTab === "chart") drawChart(); });
 
@@ -3819,6 +4635,7 @@
         currentChartSymbol = btn.dataset.symbol;
         document.getElementById("chartSymbolSelect").value = currentChartSymbol;
         syncChartOptionChainButton();
+        renderChartPerformanceTab();
         document.querySelector('.nav-tab[data-tab="chart"]').click();
       } else if (action === "signal-trade") {
         const sig = activeSignals.find((s) => s.id === btn.dataset.sigId);
@@ -5132,10 +5949,14 @@
     pollBinanceRest();
     pollPublicIndiaAndMcxQuotes(false);
     loadRealCandlesForChart(currentChartSymbol, currentTf);
+    loadIndicesStopChart("NIFTY", true);
 
     // Periodic live polling & evaluation timers
     setInterval(pollBinanceRest, 3500);
     setInterval(() => pollPublicIndiaAndMcxQuotes(false), 15000);
+    setInterval(() => {
+      if (currentTab === "chart") loadIndicesStopChart(iscState.selectedIndex, true);
+    }, 30000);
 
     setInterval(() => {
       updateClockAndSession();
@@ -5145,7 +5966,10 @@
       renderTopMetrics();
       if (currentTab === "watchlist") renderWatchlist();
       else if (currentTab === "positions") renderPositions();
-      else if (currentTab === "chart") drawChart();
+      else if (currentTab === "chart") {
+        drawChart();
+        tickIndicesStopChartLive();
+      }
       else if (currentTab === "signals") renderSignals();
       syncOpenOptionChainWithLiveSpot();
     }, 1200);

@@ -21,11 +21,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -338,7 +340,7 @@ fun CreateOrRenameWatchlistDialog(
     )
 }
 
-/** Dialog letting the user toggle symbols from the instrument universe into/out of the active watchlist. */
+/** Dialog letting the user search ALL local + live exchange instruments and toggle them into/out of the active watchlist. */
 @Composable
 fun AddSymbolsToWatchlistDialog(
     watchlistName: String,
@@ -346,14 +348,59 @@ fun AddSymbolsToWatchlistDialog(
     memberSymbols: Set<String>,
     maxSymbols: Int,
     onToggleSymbol: (String, Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    liveSearchResults: List<com.example.data.feed.live.AngelScripSearchResult> = emptyList(),
+    isLiveSearching: Boolean = false,
+    addingToken: String? = null,
+    onRemoteSearch: ((String, com.example.domain.model.MarketSegment?) -> Unit)? = null,
+    onAddLiveSymbol: ((com.example.data.feed.live.AngelScripSearchResult) -> Unit)? = null,
+    onAddCustomSymbol: ((String, com.example.domain.model.MarketSegment) -> Unit)? = null
 ) {
+    val tradingColors = LocalTradingColors.current
     var filter by remember { mutableStateOf("") }
-    val filtered = remember(allInstruments, filter) {
-        if (filter.isBlank()) allInstruments else allInstruments.filter {
-            it.symbol.contains(filter, ignoreCase = true) ||
-                it.displayName.contains(filter, ignoreCase = true)
+    var selectedSegment by remember { mutableStateOf<com.example.domain.model.MarketSegment?>(null) }
+
+    androidx.compose.runtime.LaunchedEffect(filter, selectedSegment, onRemoteSearch) {
+        if (onRemoteSearch != null) {
+            val trimmed = filter.trim()
+            if (trimmed.length >= 2) {
+                kotlinx.coroutines.delay(260L)
+                onRemoteSearch(trimmed, selectedSegment)
+            } else {
+                onRemoteSearch("", selectedSegment)
+            }
         }
+    }
+
+    val filtered = remember(allInstruments, filter, selectedSegment) {
+        val q = filter.trim()
+        allInstruments.filter { inst ->
+            val segOk = selectedSegment == null || inst.segment == selectedSegment
+            val textOk = q.isBlank() ||
+                inst.symbol.contains(q, ignoreCase = true) ||
+                inst.displayName.contains(q, ignoreCase = true) ||
+                inst.segment.label.contains(q, ignoreCase = true)
+            segOk && textOk
+        }
+    }
+
+    val localSet = remember(allInstruments) {
+        allInstruments.map { it.symbol.uppercase(java.util.Locale.US) }.toHashSet()
+    }
+    val dedupedLive = remember(liveSearchResults, localSet, selectedSegment) {
+        liveSearchResults.filter { res ->
+            (selectedSegment == null || res.segment == selectedSegment) &&
+                res.symbol.uppercase(java.util.Locale.US) !in localSet
+        }
+    }
+    val cleanQueryUpper = remember(filter) {
+        filter.trim().uppercase(java.util.Locale.US).replace(" ", "")
+    }
+    val hasExactLocal = remember(cleanQueryUpper, localSet) {
+        cleanQueryUpper.isNotEmpty() && cleanQueryUpper in localSet
+    }
+    val inferredSeg = remember(cleanQueryUpper, selectedSegment) {
+        selectedSegment ?: com.example.ui.components.inferSegmentFromQuery(cleanQueryUpper)
     }
 
     AlertDialog(
@@ -362,7 +409,7 @@ fun AddSymbolsToWatchlistDialog(
             Column {
                 Text("Edit \"$watchlistName\"", fontWeight = FontWeight.Bold)
                 Text(
-                    text = "${memberSymbols.size} / $maxSymbols symbols",
+                    text = "${memberSymbols.size} / $maxSymbols symbols • Search local & live exchanges",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -373,17 +420,56 @@ fun AddSymbolsToWatchlistDialog(
                 OutlinedTextField(
                     value = filter,
                     onValueChange = { filter = it },
-                    placeholder = { Text("Filter symbols...") },
+                    placeholder = { Text("Search any symbol (INFY, NVDA, SOLUSDT...)") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Rounded.Search,
+                            contentDescription = "Search symbols"
+                        )
+                    },
+                    trailingIcon = {
+                        if (filter.isNotEmpty()) {
+                            IconButton(onClick = { filter = "" }) {
+                                Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Rounded.Close,
+                                    contentDescription = "Clear search"
+                                )
+                            }
+                        }
+                    },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("watchlist_add_symbols_search_input")
                 )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedSegment == null,
+                        onClick = { selectedSegment = null },
+                        label = { Text("All", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    com.example.domain.model.MarketSegment.entries.forEach { seg ->
+                        FilterChip(
+                            selected = selectedSegment == seg,
+                            onClick = { selectedSegment = if (selectedSegment == seg) null else seg },
+                            label = { Text(seg.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    items(filtered, key = { it.symbol }) { inst ->
+                    items(filtered, key = { "wl_local_${it.symbol}" }) { inst ->
                         val checked = inst.symbol in memberSymbols
                         Row(
                             modifier = Modifier
@@ -414,6 +500,103 @@ fun AddSymbolsToWatchlistDialog(
                             )
                         }
                     }
+
+                    if (filter.trim().length >= 2 && (isLiveSearching || dedupedLive.isNotEmpty())) {
+                        item(key = "wl_live_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (isLiveSearching) "SEARCHING EXCHANGES..." else "LIVE EXCHANGE MATCHES",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isLiveSearching) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                }
+                            }
+                        }
+
+                        if (onAddLiveSymbol != null) {
+                            items(dedupedLive, key = { "wl_live_${it.exchange}_${it.symbolToken}" }) { res ->
+                                val isAdding = addingToken == res.symbolToken
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, tradingColors.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = res.symbol,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${res.segment.label} • ${res.displayName}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onAddLiveSymbol(res) },
+                                            enabled = addingToken == null,
+                                            modifier = Modifier.testTag("wl_add_live_${res.symbol}")
+                                        ) {
+                                            if (isAdding) {
+                                                androidx.compose.material3.CircularProgressIndicator(
+                                                    modifier = Modifier.size(14.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                            } else {
+                                                Text("+ Add", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (onAddCustomSymbol != null && cleanQueryUpper.length >= 2 && !hasExactLocal) {
+                        item(key = "wl_custom_add") {
+                            OutlinedButton(
+                                onClick = { onAddCustomSymbol(cleanQueryUpper, inferredSeg) },
+                                enabled = addingToken == null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp)
+                                    .testTag("wl_add_custom_symbol_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Add \"$cleanQueryUpper\" (${inferredSeg.label})",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -426,7 +609,8 @@ fun AddSymbolsToWatchlistDialog(
 /**
  * Shared Room-backed Saved Workspaces dialog used from both the Watchlist screen and Multi-Chart screen.
  *
- * Persists up to [maxWorkspaces] workspace snapshots (Free-tier parity: 30) strictly in Room.
+ * Persists up to [maxWorkspaces] workspace snapshots (Free-tier parity: 30) strictly in Room,
+ * and allows users to search and customize the exact instruments saved in any workspace slot.
  */
 @Composable
 fun SavedWorkspacesDialog(
@@ -436,9 +620,28 @@ fun SavedWorkspacesDialog(
     onSaveWorkspace: (String) -> Unit,
     onLoadWorkspace: (SavedWorkspace) -> Unit,
     onDeleteWorkspace: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    allInstruments: List<Instrument> = emptyList(),
+    initialWorkspaceSymbols: List<String> = emptyList(),
+    liveSearchResults: List<com.example.data.feed.live.AngelScripSearchResult> = emptyList(),
+    isLiveSearching: Boolean = false,
+    addingToken: String? = null,
+    onRemoteSearch: ((String, com.example.domain.model.MarketSegment?) -> Unit)? = null,
+    onSelectLiveForWorkspace: ((com.example.data.feed.live.AngelScripSearchResult, (String) -> Unit) -> Unit)? = null,
+    onAddCustomForWorkspace: ((String, com.example.domain.model.MarketSegment, (String) -> Unit) -> Unit)? = null,
+    onSaveWorkspaceWithSymbols: ((String, List<String>) -> Unit)? = null
 ) {
     var saveName by remember(defaultSaveName) { mutableStateOf(defaultSaveName) }
+    var workspaceSymbols by remember(initialWorkspaceSymbols) {
+        mutableStateOf(
+            initialWorkspaceSymbols
+                .filter { it.isNotBlank() }
+                .take(4)
+                .ifEmpty { allInstruments.take(4).map { it.symbol } }
+        )
+    }
+    // null = closed, >= 0 = replacing slot index, -1 = appending a new slot
+    var editingSlotIndex by remember { mutableStateOf<Int?>(null) }
     val tradingColors = LocalTradingColors.current
 
     AlertDialog(
@@ -472,7 +675,11 @@ fun SavedWorkspacesDialog(
                     Button(
                         onClick = {
                             if (saveName.isNotBlank()) {
-                                onSaveWorkspace(saveName.trim())
+                                if (onSaveWorkspaceWithSymbols != null && workspaceSymbols.isNotEmpty()) {
+                                    onSaveWorkspaceWithSymbols(saveName.trim(), workspaceSymbols)
+                                } else {
+                                    onSaveWorkspace(saveName.trim())
+                                }
                             }
                         },
                         enabled = saveName.isNotBlank() && workspaces.size < maxWorkspaces,
@@ -482,11 +689,88 @@ fun SavedWorkspacesDialog(
                     }
                 }
 
+                // Customizable Workspace Instruments selector (replaces fixed first-4 list)
+                if (allInstruments.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "WORKSPACE INSTRUMENTS (${workspaceSymbols.size}/4) • Tap any chip to search",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            workspaceSymbols.forEachIndexed { idx, sym ->
+                                AssistChip(
+                                    onClick = { editingSlotIndex = idx },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = androidx.compose.material.icons.Icons.Rounded.Search,
+                                            contentDescription = "Change workspace instrument ${idx + 1}",
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "${idx + 1}: $sym",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    trailingIcon = if (workspaceSymbols.size > 1) {
+                                        {
+                                            IconButton(
+                                                onClick = {
+                                                    workspaceSymbols = workspaceSymbols.toMutableList().also { it.removeAt(idx) }
+                                                },
+                                                modifier = Modifier.size(18.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = androidx.compose.material.icons.Icons.Rounded.Close,
+                                                    contentDescription = "Remove $sym from workspace",
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                            }
+                                        }
+                                    } else null,
+                                    modifier = Modifier.testTag("workspace_slot_chip_$idx")
+                                )
+                            }
+                            if (workspaceSymbols.size < 4) {
+                                AssistChip(
+                                    onClick = { editingSlotIndex = -1 },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "Add instrument to workspace",
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "Add Chart",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("workspace_add_slot_button")
+                                )
+                            }
+                        }
+                    }
+                }
+
                 HorizontalDivider()
 
                 if (workspaces.isEmpty()) {
                     Text(
-                        text = "No saved workspaces yet. Save your active watchlist, chart symbol, intervals, and layout above.",
+                        text = "No saved workspaces yet. Pick any instruments above and save your custom workspace.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -494,10 +778,15 @@ fun SavedWorkspacesDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 280.dp),
+                            .heightIn(max = 260.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(workspaces, key = { it.id }) { ws ->
+                            val wsSymbolsLabel = ws.chartCells
+                                .map { it.symbol }
+                                .filter { it.isNotBlank() }
+                                .joinToString(", ")
+                                .ifBlank { ws.openChartSymbol }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -522,11 +811,11 @@ fun SavedWorkspacesDialog(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${ws.layoutMode.label} • ${ws.openChartSymbol} • ${ws.chartIntervalsCsv.ifBlank { "M5" }}",
+                                            text = "${ws.layoutMode.label} • $wsSymbolsLabel",
                                             style = MonoPriceSmall,
                                             fontSize = 10.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -566,4 +855,33 @@ fun SavedWorkspacesDialog(
             TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
+
+    val slotIdx = editingSlotIndex
+    if (slotIdx != null) {
+        val applySymbol: (String) -> Unit = { chosen ->
+            workspaceSymbols = if (slotIdx in workspaceSymbols.indices) {
+                workspaceSymbols.toMutableList().also { it[slotIdx] = chosen }
+            } else {
+                (workspaceSymbols + chosen).take(4)
+            }
+            editingSlotIndex = null
+        }
+        com.example.ui.components.InstrumentSearchPickerDialog(
+            title = if (slotIdx >= 0) "Workspace Chart ${slotIdx + 1}" else "Add Workspace Instrument",
+            instruments = allInstruments,
+            selectedSymbol = workspaceSymbols.getOrNull(slotIdx),
+            liveSearchResults = liveSearchResults,
+            isLiveSearching = isLiveSearching,
+            addingToken = addingToken,
+            onRemoteSearch = onRemoteSearch,
+            onSelectInstrument = { inst -> applySymbol(inst.symbol) },
+            onSelectLiveResult = onSelectLiveForWorkspace?.let { handler ->
+                { result -> handler(result, applySymbol) }
+            },
+            onAddCustomSymbol = onAddCustomForWorkspace?.let { handler ->
+                { sym, seg -> handler(sym, seg, applySymbol) }
+            },
+            onDismiss = { editingSlotIndex = null }
+        )
+    }
 }

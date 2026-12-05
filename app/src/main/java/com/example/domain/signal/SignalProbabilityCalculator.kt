@@ -18,6 +18,8 @@ object SignalProbabilityCalculator {
         SignalStrategy.DOUBLE_CONFIRMATION -> 68.0
         SignalStrategy.PULLBACK_SNIPER -> 66.0
         SignalStrategy.CONFLUENCE_70 -> 65.0
+        SignalStrategy.GROWTHVISTA_CONFLUENCE -> 67.0
+        SignalStrategy.QUANT_DESK_ALPHA -> 66.0
         SignalStrategy.DATA_DRIVEN_QUANT -> 65.0
         SignalStrategy.AI_RENKO_SUPERTREND -> 64.0
         SignalStrategy.STOCK_OPTIONS_FLOW -> 64.0
@@ -25,6 +27,7 @@ object SignalProbabilityCalculator {
         SignalStrategy.SMC_ICT -> 62.0
         SignalStrategy.RED_BAR_BREAKOUT -> 62.0
         SignalStrategy.ASTRO_CYCLE -> 62.0
+        SignalStrategy.AMD_POC_RETEST -> 67.0
         SignalStrategy.EMA50_RSI_MACD -> 61.0
         SignalStrategy.ASR_TRADING -> 60.0
         SignalStrategy.NCL_TRADING -> 60.0

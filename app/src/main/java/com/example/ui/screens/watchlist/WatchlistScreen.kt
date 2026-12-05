@@ -97,6 +97,8 @@ import com.example.ui.screens.market.FundamentalAnalysisDialog
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceMedium
 import com.example.ui.theme.MonoPriceSmall
+import com.example.domain.model.OrderSide
+import com.example.ui.screens.chart.IndicesSpotChartStrip
 import java.math.BigDecimal
 import java.util.Locale
 
@@ -104,6 +106,7 @@ import java.util.Locale
 fun WatchlistScreen(
     onInstrumentClick: (String) -> Unit,
     onOpenOrderTicket: (String) -> Unit = onInstrumentClick,
+    onQuickTrade: (String, OrderSide?) -> Unit = { sym, _ -> onOpenOrderTicket(sym) },
     onOpenFeedSettings: () -> Unit,
     onOpenOptionChain: (String) -> Unit = {},
     onOpenNews: () -> Unit = {},
@@ -136,6 +139,16 @@ fun WatchlistScreen(
     }
 
     LaunchedEffect(Unit) {
+        viewModel.directTradeEvents.collect { event ->
+            if (event.openChart) {
+                onOpenChart(event.symbol)
+            } else {
+                onQuickTrade(event.symbol, event.side)
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
         viewModel.openWorkspaceChartEvents.collect { loadedWorkspace ->
             if (loadedWorkspace.chartCells.size > 1) {
                 onOpenMultiChart(loadedWorkspace.id)
@@ -149,9 +162,13 @@ fun WatchlistScreen(
         onSegmentSelected = viewModel::onSegmentSelected,
         onTypeSelected = viewModel::onTypeSelected,
         onQuickLiveSearch = viewModel::onQuickLiveSearch,
-        onAddAndOpenLiveInstrument = viewModel::addAndOpenLiveInstrument,
+        onAddAndOpenLiveInstrument = { res, side, openChart ->
+            viewModel.addAndOpenLiveInstrument(res, side = side, openChart = openChart)
+        },
         onInstrumentClick = onInstrumentClick,
         onOpenOrderTicket = onOpenOrderTicket,
+        onQuickTrade = onQuickTrade,
+        onOpenChart = onOpenChart,
         onSetPriceAlertClick = { alertTargetSymbol = it },
         onOpenAlertsManager = { showAlertsManager = true },
         onSelectNewsSymbol = viewModel::onSelectNewsSymbol,
@@ -279,12 +296,25 @@ fun WatchlistScreen(
             memberSymbols = state.activeWatchlistSymbols,
             maxSymbols = state.workspacePolicy.maxSymbolsPerWatchlist,
             onToggleSymbol = viewModel::toggleSymbolInActiveWatchlist,
-            onDismiss = { showAddSymbolsDialog = false }
+            onDismiss = {
+                viewModel.clearDialogLiveSearch()
+                showAddSymbolsDialog = false
+            },
+            liveSearchResults = state.liveSearchResults,
+            isLiveSearching = state.isLiveSearching,
+            addingToken = state.addingToken,
+            onRemoteSearch = viewModel::searchLiveInstrumentsForDialog,
+            onAddLiveSymbol = viewModel::addLiveSymbolToActiveWatchlist,
+            onAddCustomSymbol = viewModel::addCustomSymbolToActiveWatchlist
         )
     }
 
     if (showWorkspacesDialog) {
         val activeWlName = state.watchlists.firstOrNull { it.id == state.activeWatchlistId }?.name ?: "Workspace"
+        val initialWorkspaceSymbols = remember(state.instruments, state.allUniverseInstruments) {
+            state.instruments.take(4).map { it.symbol }
+                .ifEmpty { state.allUniverseInstruments.take(4).map { it.symbol } }
+        }
         SavedWorkspacesDialog(
             workspaces = state.savedWorkspaces,
             maxWorkspaces = state.workspacePolicy.maxSavedWorkspaces,
@@ -295,7 +325,21 @@ fun WatchlistScreen(
                 showWorkspacesDialog = false
             },
             onDeleteWorkspace = viewModel::deleteWorkspace,
-            onDismiss = { showWorkspacesDialog = false }
+            onDismiss = {
+                viewModel.clearDialogLiveSearch()
+                showWorkspacesDialog = false
+            },
+            allInstruments = state.allUniverseInstruments,
+            initialWorkspaceSymbols = initialWorkspaceSymbols,
+            liveSearchResults = state.liveSearchResults,
+            isLiveSearching = state.isLiveSearching,
+            addingToken = state.addingToken,
+            onRemoteSearch = viewModel::searchLiveInstrumentsForDialog,
+            onSelectLiveForWorkspace = viewModel::addLiveInstrumentForWorkspace,
+            onAddCustomForWorkspace = viewModel::addCustomInstrumentForWorkspace,
+            onSaveWorkspaceWithSymbols = { name, syms ->
+                viewModel.saveCurrentWorkspace(name, customSymbols = syms)
+            }
         )
     }
 }
@@ -312,9 +356,11 @@ fun WatchlistScreenContent(
     onSegmentSelected: (MarketSegment?) -> Unit,
     onTypeSelected: (InstrumentType?) -> Unit,
     onQuickLiveSearch: (String, InstrumentType?) -> Unit,
-    onAddAndOpenLiveInstrument: (AngelScripSearchResult) -> Unit,
+    onAddAndOpenLiveInstrument: (AngelScripSearchResult, OrderSide?, Boolean) -> Unit,
     onInstrumentClick: (String) -> Unit,
     onOpenOrderTicket: (String) -> Unit = onInstrumentClick,
+    onQuickTrade: (String, OrderSide?) -> Unit = { sym, _ -> onOpenOrderTicket(sym) },
+    onOpenChart: (String) -> Unit = onInstrumentClick,
     onSetPriceAlertClick: (String) -> Unit,
     onOpenAlertsManager: () -> Unit,
     onSelectNewsSymbol: (String?) -> Unit,
@@ -377,6 +423,16 @@ fun WatchlistScreenContent(
                     onRefresh = onRefreshGlobalMarkets,
                     onOpenGlobalTab = { onOpenMarketPulse(3) },
                     onSelectGlobalInstrument = { quote -> onOpenGlobalInstrument(quote.symbol) }
+                )
+            }
+        }
+
+        if (state.spotIndices.isNotEmpty()) {
+            item(key = "watchlist_indices_spot_strip") {
+                IndicesSpotChartStrip(
+                    spotInstruments = state.spotIndices,
+                    selectedSymbol = "",
+                    onSelectSpotSymbol = { sym -> onOpenChart(sym) }
                 )
             }
         }
@@ -864,7 +920,9 @@ fun WatchlistScreenContent(
                     LiveSearchResultCard(
                         result = result,
                         isAdding = state.addingToken == result.symbolToken,
-                        onAddAndTrade = { onAddAndOpenLiveInstrument(result) }
+                        onBuyNow = { onAddAndOpenLiveInstrument(result, OrderSide.BUY, false) },
+                        onSellNow = { onAddAndOpenLiveInstrument(result, OrderSide.SELL, false) },
+                        onOpenChart = { onAddAndOpenLiveInstrument(result, null, true) }
                     )
                 }
             }
@@ -903,13 +961,23 @@ fun WatchlistScreenContent(
                 val optionChainUnderlying = remember(instrument.symbol, instrument.segment, instrument.type) {
                     OptionChainEligibility.resolveUnderlying(instrument)
                 }
+                val isSearching = state.searchQuery.isNotBlank()
                 InstrumentRowCard(
                     instrument = instrument,
                     feedBadge = badge,
                     activeAlerts = activeAlerts,
                     canShowFundamentals = hasFundamentals,
                     optionChainUnderlying = optionChainUnderlying,
-                    onClick = { onInstrumentClick(instrument.symbol) },
+                    onClick = {
+                        if (isSearching) {
+                            onQuickTrade(instrument.symbol, OrderSide.BUY)
+                        } else {
+                            onOpenOrderTicket(instrument.symbol)
+                        }
+                    },
+                    onQuickBuy = { onQuickTrade(instrument.symbol, OrderSide.BUY) },
+                    onQuickSell = { onQuickTrade(instrument.symbol, OrderSide.SELL) },
+                    onOpenChart = { onOpenChart(instrument.symbol) },
                     onOpenOrderTicket = { onOpenOrderTicket(instrument.symbol) },
                     onSetPriceAlert = { onSetPriceAlertClick(instrument.symbol) },
                     onFilterNewsForSymbol = { onSelectNewsSymbol(instrument.symbol) },
@@ -926,7 +994,9 @@ fun WatchlistScreenContent(
 private fun LiveSearchResultCard(
     result: AngelScripSearchResult,
     isAdding: Boolean,
-    onAddAndTrade: () -> Unit
+    onBuyNow: () -> Unit,
+    onSellNow: () -> Unit,
+    onOpenChart: () -> Unit
 ) {
     val tradingColors = LocalTradingColors.current
     Surface(
@@ -934,98 +1004,144 @@ private fun LiveSearchResultCard(
             .fillMaxWidth()
             .testTag("live_search_card_${result.symbolToken}")
             .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = !isAdding, onClick = onAddAndTrade),
+            .clickable(enabled = !isAdding, onClick = onBuyNow),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, tradingColors.bullish.copy(alpha = 0.35f))
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SegmentBadge(segment = result.segment)
+                        InstrumentTypeBadge(type = result.instrumentType)
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = tradingColors.bullishContainer
+                        ) {
+                            Text(
+                                text = result.exchange,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tradingColors.bullish,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        if (result.lotSize > 1) {
+                            Text(
+                                text = "LOT ${result.lotSize}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = result.tradingSymbol,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = listOfNotNull(
+                            result.expiryLabel?.let { "Exp $it" },
+                            result.strikePrice?.let { "Strike ${it.stripTrailingZeros().toPlainString()}" },
+                            result.optionType?.name
+                        ).joinToString(" • ").ifBlank { "Tap BUY or SELL to trade immediately" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (isAdding) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                }
+            }
+
+            // Direct 1-tap BUY / SELL / Chart actions right on the search result!
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    onClick = onBuyNow,
+                    enabled = !isAdding,
+                    shape = RoundedCornerShape(8.dp),
+                    color = tradingColors.bullish,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("live_search_buy_${result.symbolToken}")
                 ) {
-                    SegmentBadge(segment = result.segment)
-                    InstrumentTypeBadge(type = result.instrumentType)
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = tradingColors.bullishContainer
+                    Box(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = result.exchange,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tradingColors.bullish,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    if (result.lotSize > 1) {
-                        Text(
-                            text = "LOT ${result.lotSize}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "BUY",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    text = result.tradingSymbol,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = listOfNotNull(
-                        result.expiryLabel?.let { "Exp $it" },
-                        result.strikePrice?.let { "Strike ${it.stripTrailingZeros().toPlainString()}" },
-                        result.optionType?.name,
-                        "Token ${result.symbolToken}"
-                    ).joinToString(" • "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(Modifier.width(10.dp))
-
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primaryContainer
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Surface(
+                    onClick = onSellNow,
+                    enabled = !isAdding,
+                    shape = RoundedCornerShape(8.dp),
+                    color = tradingColors.bearish,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("live_search_sell_${result.symbolToken}")
                 ) {
-                    if (isAdding) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Add and trade",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
+                    Box(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "SELL",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
                         )
                     }
-                    Text(
-                        text = if (isAdding) "Loading..." else "Trade",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
+                }
+                Surface(
+                    onClick = onOpenChart,
+                    enabled = !isAdding,
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.testTag("live_search_chart_${result.symbolToken}")
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Chart",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }
@@ -1041,6 +1157,9 @@ private fun InstrumentRowCard(
     canShowFundamentals: Boolean,
     optionChainUnderlying: String?,
     onClick: () -> Unit,
+    onQuickBuy: () -> Unit = onClick,
+    onQuickSell: () -> Unit = onClick,
+    onOpenChart: () -> Unit = onClick,
     onOpenOrderTicket: () -> Unit = onClick,
     onSetPriceAlert: () -> Unit,
     onFilterNewsForSymbol: () -> Unit,
@@ -1243,6 +1362,57 @@ private fun InstrumentRowCard(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    // 1-Tap Direct Quick Trade & Chart actions right on each row
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = onQuickBuy,
+                            shape = RoundedCornerShape(6.dp),
+                            color = tradingColors.bullish,
+                            modifier = Modifier.testTag("instrument_quick_buy_${instrument.symbol}")
+                        ) {
+                            Text(
+                                text = "B",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = onQuickSell,
+                            shape = RoundedCornerShape(6.dp),
+                            color = tradingColors.bearish,
+                            modifier = Modifier.testTag("instrument_quick_sell_${instrument.symbol}")
+                        ) {
+                            Text(
+                                text = "S",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = onOpenChart,
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.testTag("instrument_quick_chart_${instrument.symbol}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CandlestickChart,
+                                contentDescription = "Open chart for ${instrument.symbol}",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .size(14.dp)
+                            )
+                        }
                     }
                 }
             }

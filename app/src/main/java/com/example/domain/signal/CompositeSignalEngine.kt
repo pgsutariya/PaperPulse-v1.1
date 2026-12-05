@@ -3,6 +3,7 @@ package com.example.domain.signal
 import com.example.domain.analysis.TradingStyle
 import com.example.domain.model.InstrumentType
 import com.example.domain.signal.evaluators.AiRenkoSupertrendEvaluator
+import com.example.domain.signal.evaluators.AmdPocRetestEvaluator
 import com.example.domain.signal.evaluators.AsrTradingEvaluator
 import com.example.domain.signal.evaluators.AstroCycleEvaluator
 import com.example.domain.signal.evaluators.BtstStbtEvaluator
@@ -11,12 +12,14 @@ import com.example.domain.signal.evaluators.DataDrivenQuantEvaluator
 import com.example.domain.signal.evaluators.DoubleConfirmationEvaluator
 import com.example.domain.signal.evaluators.Ema50RsiMacdEvaluator
 import com.example.domain.signal.evaluators.EmaCrossRetestEvaluator
+import com.example.domain.signal.evaluators.GrowthvistaConfluenceSignalEvaluator
 import com.example.domain.signal.evaluators.IntradayOrbVwapEvaluator
 import com.example.domain.signal.evaluators.MomentumBreakoutEvaluator
 import com.example.domain.signal.evaluators.NclTradingEvaluator
 import com.example.domain.signal.evaluators.PivotBreakoutEvaluator
 import com.example.domain.signal.evaluators.PullbackSniperEvaluator
 import com.example.domain.signal.evaluators.QuantBreakoutEvaluator
+import com.example.domain.signal.evaluators.QuantDeskAlphaEvaluator
 import com.example.domain.signal.evaluators.QuantMeanReversionEvaluator
 import com.example.domain.signal.evaluators.RedBarBreakoutEvaluator
 import com.example.domain.signal.evaluators.SmcIctEvaluator
@@ -39,6 +42,9 @@ class CompositeSignalEngine(
     @Inject
     constructor() : this(
         listOf(
+            AmdPocRetestEvaluator(),
+            GrowthvistaConfluenceSignalEvaluator(),
+            QuantDeskAlphaEvaluator(),
             DoubleConfirmationEvaluator(),
             PullbackSniperEvaluator(),
             StockOptionsMomentumEvaluator(),

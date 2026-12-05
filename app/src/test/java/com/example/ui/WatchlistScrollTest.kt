@@ -56,7 +56,7 @@ class WatchlistScrollTest {
                     onSegmentSelected = {},
                     onTypeSelected = {},
                     onQuickLiveSearch = { _, _ -> },
-                    onAddAndOpenLiveInstrument = {},
+                    onAddAndOpenLiveInstrument = { _, _, _ -> },
                     onInstrumentClick = {},
                     onSetPriceAlertClick = {},
                     onOpenAlertsManager = {},

@@ -131,6 +131,8 @@ fun InstrumentDetailScreen(
     var showGtdDatePicker by remember { mutableStateOf(false) }
     var showIndicatorSettings by remember { mutableStateOf(false) }
     var showOrderConfirmDialog by remember { mutableStateOf(false) }
+    var quickTradeMode by remember { mutableStateOf(true) }
+    var instantExecute by remember { mutableStateOf(true) }
     var fitContentSignal by remember { mutableStateOf(0) }
     // Keyboard-aware lock keeps user inside Order Ticket while typing custom prices / SL / Target
     rememberKeyboardAwareModalLock(isOpen = true)
@@ -209,7 +211,13 @@ fun InstrumentDetailScreen(
                     riskSummary = ticketRiskSummary,
                     isSubmitting = state.isSubmitting,
                     onSelectSide = viewModel::setSide,
-                    onPlaceOrder = { showOrderConfirmDialog = true }
+                    onPlaceOrder = {
+                        if (quickTradeMode && instantExecute) {
+                            viewModel.placeOrder()
+                        } else {
+                            showOrderConfirmDialog = true
+                        }
+                    }
                 )
             }
         },
@@ -320,53 +328,121 @@ fun InstrumentDetailScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // OHLC readout, interval toolbar, exotic chart-type strip, and Bar Replay toggle live ABOVE the chart.
-            ChartOhlcHeaderRow(
-                crosshair = crosshair,
-                fallbackCandle = state.chartCandles.lastOrNull(),
-                selectedTimeframe = state.chartTimeframe,
-                onSelectTimeframe = viewModel::setChartTimeframe,
-                onFitContent = { fitContentSignal++ },
-                onOpenIndicatorSettings = { showIndicatorSettings = true },
-                hasUnsavedPresetChanges = state.hasUnsavedPresetChanges,
-                segment = inst.segment,
-                selectedChartType = state.exoticChartType,
-                onSelectChartType = viewModel::setExoticChartType,
-                isReplayActive = state.barReplay.isActive,
-                onToggleReplay = viewModel::toggleBarReplay
-            )
-
-            // Fixed-height chart WebView (360.dp) — NOT inside a verticalScroll container.
-            LightweightChartWebView(
-                candles = state.chartCandles,
-                sma20 = state.chartSma20,
-                showSma20 = showSma20,
-                showVolume = showVolume,
-                showRenkoTrail = showRenko && !state.barReplay.isActive,
-                renkoBullLine = state.chartAnalysis?.renkoSupertrend?.bullLine ?: emptyList(),
-                renkoBearLine = state.chartAnalysis?.renkoSupertrend?.bearLine ?: emptyList(),
-                priceLines = chartPriceLines,
-                zoneBoxes = chartZoneBoxes,
-                fitContentSignal = fitContentSignal,
-                bridge = chartBridge,
+            // Mode Switcher: Quick Trade (1-screen simplified) vs Pro Ticket (full chart + depth + TSL + GTT)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(360.dp)
-                    .testTag("detail_lightweight_chart_webview")
-            )
-
-            HorizontalDivider(color = tradingColors.border)
-
-            // Independently scrollable content BELOW the chart.
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .imePadding()
-                    .testTag("detail_content_lazy_column"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                FilterChip(
+                    selected = quickTradeMode,
+                    onClick = { quickTradeMode = true },
+                    label = { Text("Quick Trade", fontWeight = FontWeight.Bold) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("detail_mode_quick_trade")
+                )
+                FilterChip(
+                    selected = !quickTradeMode,
+                    onClick = { quickTradeMode = false },
+                    label = { Text("Pro Ticket & Chart", fontWeight = FontWeight.Bold) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("detail_mode_pro_ticket")
+                )
+            }
+
+            if (quickTradeMode) {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .imePadding()
+                        .testTag("detail_quick_trade_lazy_column"),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (state.riskControlsSuspended) {
+                        item(key = "quick_feed_lost_banner") {
+                            FeedLostWarningBanner(
+                                detail = state.liveStatusMessage,
+                                onReconnect = viewModel::reconnectFeed,
+                                onSwitchToSimulated = viewModel::switchToSimulatedFeed
+                            )
+                        }
+                    }
+                    item(key = "quick_trade_main_panel") {
+                        QuickTradePanel(
+                            instrument = inst,
+                            accountState = state.accountState,
+                            draft = draft,
+                            instantExecute = instantExecute,
+                            orderFeedbackMessage = state.orderFeedbackMessage,
+                            orderFeedbackIsError = state.orderFeedbackIsError,
+                            onToggleInstantExecute = { instantExecute = it },
+                            onSelectSide = viewModel::setSide,
+                            onSelectLots = viewModel::setLots,
+                            onQuantityChange = viewModel::updateQuantity,
+                            onSelectOrderType = viewModel::setOrderType,
+                            onLimitPriceChange = viewModel::updateLimitPrice,
+                            onTriggerPriceChange = viewModel::updateTriggerPrice,
+                            onSelectProduct = viewModel::setProductType,
+                            onApplyRiskPreset = viewModel::applyQuickRiskPreset,
+                            onOpenFullChart = { onOpenChart(inst.symbol) },
+                            onSwitchToProTicket = { quickTradeMode = false }
+                        )
+                    }
+                }
+            } else {
+                // OHLC readout, interval toolbar, exotic chart-type strip, and Bar Replay toggle live ABOVE the chart.
+                ChartOhlcHeaderRow(
+                    crosshair = crosshair,
+                    fallbackCandle = state.chartCandles.lastOrNull(),
+                    selectedTimeframe = state.chartTimeframe,
+                    onSelectTimeframe = viewModel::setChartTimeframe,
+                    onFitContent = { fitContentSignal++ },
+                    onOpenIndicatorSettings = { showIndicatorSettings = true },
+                    hasUnsavedPresetChanges = state.hasUnsavedPresetChanges,
+                    segment = inst.segment,
+                    selectedChartType = state.exoticChartType,
+                    onSelectChartType = viewModel::setExoticChartType,
+                    isReplayActive = state.barReplay.isActive,
+                    onToggleReplay = viewModel::toggleBarReplay
+                )
+
+                // Fixed-height chart WebView (360.dp) — NOT inside a verticalScroll container.
+                LightweightChartWebView(
+                    candles = state.chartCandles,
+                    sma20 = state.chartSma20,
+                    showSma20 = showSma20,
+                    showVolume = showVolume,
+                    showRenkoTrail = showRenko && !state.barReplay.isActive,
+                    renkoBullLine = state.chartAnalysis?.renkoSupertrend?.bullLine ?: emptyList(),
+                    renkoBearLine = state.chartAnalysis?.renkoSupertrend?.bearLine ?: emptyList(),
+                    priceLines = chartPriceLines,
+                    zoneBoxes = chartZoneBoxes,
+                    fitContentSignal = fitContentSignal,
+                    bridge = chartBridge,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(360.dp)
+                        .testTag("detail_lightweight_chart_webview")
+                )
+
+                HorizontalDivider(color = tradingColors.border)
+
+                // Independently scrollable content BELOW the chart.
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .imePadding()
+                        .testTag("detail_content_lazy_column"),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
                 if (state.barReplay.isActive) {
                     item(key = "detail_bar_replay_card") {
                         BarReplayControlsCard(
@@ -1006,6 +1082,7 @@ fun InstrumentDetailScreen(
             Spacer(Modifier.height(12.dp))
                     }
                 }
+            }
             }
         }
     }

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -133,6 +134,7 @@ fun LipiScriptStudioScreen(
                 .padding(padding)
                 .navigationBarsPadding()
         ) {
+            var showLipiSymbolPicker by remember { mutableStateOf(false) }
             // Symbol & Timeframe selector strip
             Row(
                 modifier = Modifier
@@ -141,8 +143,16 @@ fun LipiScriptStudioScreen(
                     .padding(horizontal = 12.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val quickSyms = state.instruments.take(8).map { it.symbol }
-                    .ifEmpty { listOf("RELIANCE", "TCS", "HDFCBANK", "NIFTY", "BTCUSDT") }
+                AssistChip(
+                    onClick = { showLipiSymbolPicker = true },
+                    label = { Text("Search All", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("lipi_search_all_instruments_button")
+                )
+                val quickSyms = remember(state.instruments, state.selectedSymbol) {
+                    val base = state.instruments.take(8).map { it.symbol }
+                        .ifEmpty { listOf("RELIANCE", "TCS", "HDFCBANK", "NIFTY", "BTCUSDT") }
+                    if (state.selectedSymbol in base) base else listOf(state.selectedSymbol) + base
+                }
                 quickSyms.forEach { sym ->
                     FilterChip(
                         selected = state.selectedSymbol == sym,
@@ -150,6 +160,19 @@ fun LipiScriptStudioScreen(
                         label = { Text(sym, style = MaterialTheme.typography.labelSmall) }
                     )
                 }
+            }
+
+            if (showLipiSymbolPicker) {
+                com.example.ui.components.InstrumentSearchPickerDialog(
+                    title = "Select Instrument for Lipi Script",
+                    instruments = state.instruments,
+                    selectedSymbol = state.selectedSymbol,
+                    onSelectInstrument = { inst ->
+                        viewModel.selectSymbol(inst.symbol)
+                        showLipiSymbolPicker = false
+                    },
+                    onDismiss = { showLipiSymbolPicker = false }
+                )
             }
 
             Row(

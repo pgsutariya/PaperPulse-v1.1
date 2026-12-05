@@ -497,15 +497,11 @@ private fun InstrumentDropdownField(
     testTagPrefix: String,
     modifier: Modifier = Modifier
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val options = remember(instruments, selectedSymbol) {
-        val syms = instruments.map { it.symbol }.distinct()
-        if (selectedSymbol in syms || syms.isEmpty()) syms else listOf(selectedSymbol) + syms
-    }
+    var pickerOpen by remember { mutableStateOf(false) }
 
     Box(modifier = modifier) {
         OutlinedButton(
-            onClick = { expanded = true },
+            onClick = { pickerOpen = true },
             shape = RoundedCornerShape(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
@@ -525,22 +521,20 @@ private fun InstrumentDropdownField(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Select $label")
+            Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Search and select $label")
         }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false }
-        ) {
-            options.take(40).forEach { sym ->
-                DropdownMenuItem(
-                    text = { Text(sym) },
-                    onClick = {
-                        expanded = false
-                        onSelect(sym)
-                    },
-                    modifier = Modifier.testTag("${testTagPrefix}_option_$sym")
-                )
-            }
-        }
+    }
+
+    if (pickerOpen) {
+        com.example.ui.components.InstrumentSearchPickerDialog(
+            title = "Select $label",
+            instruments = instruments,
+            selectedSymbol = selectedSymbol,
+            onSelectInstrument = { inst ->
+                pickerOpen = false
+                onSelect(inst.symbol)
+            },
+            onDismiss = { pickerOpen = false }
+        )
     }
 }

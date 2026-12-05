@@ -866,6 +866,36 @@ class InstrumentDetailViewModel @Inject constructor(
         _draft.update { it.copy(triggerPriceText = sanitizeDecimal(text)) }
     }
 
+    fun setLots(lots: Int) {
+        val lotSize = (uiState.value.instrument?.lotSize ?: 1).coerceAtLeast(1)
+        val qty = (lots.coerceIn(1, 500) * lotSize).toString()
+        _orderFeedback.value = null
+        _draft.update { it.copy(quantityText = qty) }
+    }
+
+    fun applyQuickRiskPreset(slPercent: Double?, targetPercent: Double?) {
+        _orderFeedback.value = null
+        _draft.update { d ->
+            if (slPercent == null || targetPercent == null) {
+                d.copy(
+                    slEnabled = false,
+                    targetEnabled = false,
+                    tslEnabled = false,
+                    trailingTargetEnabled = false
+                )
+            } else {
+                d.copy(
+                    slEnabled = true,
+                    slMode = RiskInputMode.PERCENT,
+                    slValueText = slPercent.toString(),
+                    targetEnabled = true,
+                    targetMode = RiskInputMode.PERCENT,
+                    targetValueText = targetPercent.toString()
+                )
+            }
+        }
+    }
+
     fun selectLimitPriceFromDepth(price: BigDecimal, tappedBookSide: OrderSide) {
         val inst = uiState.value.instrument ?: return
         val rounded = RiskMath.roundToTick(price, inst.tickSize)

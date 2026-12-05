@@ -1,14 +1,7 @@
 package com.example.ui.screens.chart
 
-import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
-import android.view.MotionEvent
-import android.view.View
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,20 +21,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.example.domain.chart.ExoticChartType
 import com.example.domain.model.MarketSegment
 import com.example.domain.signal.Candle
@@ -61,7 +50,6 @@ import kotlin.math.abs
  * - Crosshair OHLC readouts are emitted via [bridge.crosshairState] and rendered in
  *   [ChartOhlcHeaderRow] ABOVE the chart.
  */
-@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun LightweightChartWebView(
     candles: List<Candle>,
@@ -80,135 +68,47 @@ fun LightweightChartWebView(
         .fillMaxWidth()
         .height(360.dp)
 ) {
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var isPageReady by remember { mutableStateOf(false) }
+    val isDark = LocalTradingColors.current.isDark
 
-    val candlesJson = remember(candles) { LightweightChartJsCommands.candlesJson(candles) }
-    val sma20Json = remember(candles, sma20, showSma20) {
-        if (showSma20) LightweightChartJsCommands.lineSeriesJson(candles, sma20) else "[]"
-    }
-    val volumeJson = remember(candles, showVolume) {
-        if (showVolume) LightweightChartJsCommands.volumeJson(candles) else "[]"
-    }
-    val renkoBullJson = remember(candles, renkoBullLine, showRenkoTrail) {
-        if (showRenkoTrail) LightweightChartJsCommands.lineSeriesJson(candles, renkoBullLine) else "[]"
-    }
-    val renkoBearJson = remember(candles, renkoBearLine, showRenkoTrail) {
-        if (showRenkoTrail) LightweightChartJsCommands.lineSeriesJson(candles, renkoBearLine) else "[]"
-    }
-    val visibilityJson = remember(showSma20, showVolume, showRenkoTrail) {
-        LightweightChartJsCommands.visibilityJson(
-            sma20 = showSma20,
-            volume = showVolume,
-            renko = showRenkoTrail
-        )
+    LaunchedEffect(bridge) {
+        bridge.onChartReady()
     }
 
-    val latestPush = rememberUpdatedState { wv: WebView ->
-        wv.evaluateJavascript(LightweightChartJsCommands.setCandlesJs(candlesJson), null)
-        wv.evaluateJavascript(LightweightChartJsCommands.setSma20Js(sma20Json), null)
-        wv.evaluateJavascript(LightweightChartJsCommands.setVolumeJs(volumeJson), null)
-        wv.evaluateJavascript(LightweightChartJsCommands.setRenkoTrailJs(renkoBullJson, renkoBearJson), null)
-        wv.evaluateJavascript(LightweightChartJsCommands.setVisibilityJs(visibilityJson), null)
-        wv.evaluateJavascript(LightweightChartJsCommands.clearOverlaysJs(), null)
-        priceLines.forEach { spec ->
-            wv.evaluateJavascript(LightweightChartJsCommands.addPriceLineJs(spec), null)
-        }
-        zoneBoxes.forEach { box ->
-            wv.evaluateJavascript(LightweightChartJsCommands.addZoneBoxJs(box), null)
-        }
-    }
-
-    LaunchedEffect(
-        isPageReady,
-        candlesJson,
-        sma20Json,
-        volumeJson,
-        renkoBullJson,
-        renkoBearJson,
-        visibilityJson,
-        priceLines,
-        zoneBoxes
-    ) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        if (!isPageReady) return@LaunchedEffect
-        latestPush.value(wv)
-    }
-
-    LaunchedEffect(isPageReady, fitContentSignal) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        if (!isPageReady || fitContentSignal <= 0) return@LaunchedEffect
-        wv.evaluateJavascript(LightweightChartJsCommands.fitContentJs(), null)
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.let { wv ->
-                wv.removeJavascriptInterface("PaperPulseBridge")
-                wv.stopLoading()
-                wv.destroy()
-            }
-            webViewRef = null
-        }
-    }
-
-    AndroidView(
-        modifier = modifier.testTag(webViewTestTag),
-        factory = { context ->
-            WebView(context).apply {
-                isFocusable = true
-                isFocusableInTouchMode = true
-                isClickable = true
-                isLongClickable = true
-                overScrollMode = View.OVER_SCROLL_NEVER
-
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                // chart.html is a local asset holding the `PaperPulseBridge` native interface.
-                // Lock down everything it does not need so a (CDN-fallback) script can never
-                // navigate, open a window, phone home over cleartext or touch local content.
-                settings.databaseEnabled = false
-                settings.allowContentAccess = false
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                settings.setGeolocationEnabled(false)
-                settings.javaScriptCanOpenWindowsAutomatically = false
-                settings.setSupportMultipleWindows(false)
-                settings.setSupportZoom(false)
-                settings.builtInZoomControls = false
-                settings.displayZoomControls = false
-                settings.loadWithOverviewMode = false
-                settings.useWideViewPort = true
-                settings.mediaPlaybackRequiresUserGesture = false
-
-                // Prevent any ancestor view from intercepting horizontal pan / pinch / price-scale drags
-                setOnTouchListener { v, event ->
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN,
-                        MotionEvent.ACTION_MOVE,
-                        MotionEvent.ACTION_POINTER_DOWN -> v.parent?.requestDisallowInterceptTouchEvent(true)
-                        MotionEvent.ACTION_UP,
-                        MotionEvent.ACTION_CANCEL -> v.parent?.requestDisallowInterceptTouchEvent(false)
-                    }
-                    false
-                }
-
-                addJavascriptInterface(bridge, "PaperPulseBridge")
-                webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        isPageReady = true
-                        view?.let { latestPush.value(it) }
-                    }
-
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): Boolean = true // Block every navigation away from the bundled chart page.
-                }
-                loadUrl("file:///android_asset/chart.html")
-                webViewRef = this
-            }
-        }
+    NativeFinancialChartCanvas(
+        candles = candles,
+        isDarkTheme = isDark,
+        chartStyle = GoChartStyle.CANDLES,
+        showHud = false,
+        sma20 = sma20,
+        showSma20 = showSma20,
+        showVolume = showVolume,
+        showRenkoTrail = showRenkoTrail,
+        renkoBullLine = renkoBullLine,
+        renkoBearLine = renkoBearLine,
+        priceLines = priceLines,
+        zoneBoxes = zoneBoxes,
+        fitContentSignal = fitContentSignal,
+        onCrosshairCandle = { bar, isHovering ->
+            bridge.onCrosshairMove(
+                time = bar.timestamp.epochSecond.toDouble(),
+                open = bar.open,
+                high = bar.high,
+                low = bar.low,
+                close = bar.close,
+                volume = bar.volume,
+                isHovering = isHovering
+            )
+        },
+        onPriceTap = { x, y, price, timeSec ->
+            bridge.onChartClick(x.toDouble(), y.toDouble(), price, timeSec.toDouble())
+        },
+        onLastPriceTapped = { price ->
+            bridge.onLastPriceLabelTapped(price)
+        },
+        onVisibleRangeChanged = { from, to ->
+            bridge.onVisibleRangeChanged(from, to)
+        },
+        modifier = modifier.testTag(webViewTestTag)
     )
 }
 

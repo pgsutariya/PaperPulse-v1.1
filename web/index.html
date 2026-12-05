@@ -159,6 +159,7 @@
                 <button class="btn btn-ghost btn-xs" id="chartZoomInBtn" title="Zoom In">+</button>
                 <button class="btn btn-ghost btn-xs" id="chartResetZoomBtn" title="Reset Zoom & Pan">1:1</button>
                 <button class="btn btn-ghost btn-xs" id="chartMeasureBtn" title="Click two bars on chart to measure Time & Price Range">📏 Range</button>
+                <button class="btn btn-ghost btn-xs active-tool" id="chartClickTradeBtn" title="Click any price level on chart to place Buy/Sell order directly">⚡ Click Trade</button>
                 <button class="btn btn-ghost btn-xs" id="chartExpandBtn" title="Expand / Collapse Fullscreen">⛶ Expand</button>
               </div>
               <label class="toggle-chip"><input type="checkbox" id="toggleEma" checked /> EMA 9/21/50</label>
@@ -169,12 +170,83 @@
             </div>
           </div>
 
-          <div class="chart-canvas-container">
+          <div class="chart-subtab-row">
+            <div class="subtab-bar" id="chartSubTabs" role="tablist" aria-label="Chart panel views">
+              <button type="button" class="subtab-btn active" data-csub="live" role="tab" aria-selected="true">📈 Live Chart &amp; OI</button>
+              <button type="button" class="subtab-btn" data-csub="performance" role="tab" aria-selected="false">📊 Performance <span class="tab-pill" id="chartPerfTradeCount">0</span></button>
+            </div>
+            <span class="chart-subtab-hint" id="chartPerfSubHint">Instrument journal ledger analytics</span>
+          </div>
+
+          <div id="chartLivePane">
+          <div class="chart-canvas-container" id="chartCanvasContainer">
             <canvas id="candleCanvas"></canvas>
-            <div class="chart-legend" id="chartLegend">O -- H -- L -- C -- • Scroll to zoom • Drag to pan</div>
+            <div class="chart-legend" id="chartLegend">O -- H -- L -- C -- • Click chart to trade • Scroll to zoom • Drag to pan</div>
+            <div class="chart-click-overlay" id="chartClickOrderOverlay" hidden>
+              <div class="cco-head">
+                <span class="cco-title">Order @ <strong class="mono" id="ccoPriceLabel">--</strong></span>
+                <button type="button" class="cco-close" id="ccoCloseBtn" title="Close">✕</button>
+              </div>
+              <div class="cco-controls">
+                <div class="cco-lots-wrap">
+                  <button type="button" class="btn btn-ghost btn-xs" id="ccoLotsDec">−</button>
+                  <input type="number" id="ccoLotsInput" class="cco-lots-input mono" min="1" max="100" value="1" />
+                  <button type="button" class="btn btn-ghost btn-xs" id="ccoLotsInc">+</button>
+                  <span class="cco-qty-hint mono" id="ccoQtyHint">1 lot</span>
+                </div>
+                <select id="ccoProductSelect" class="cco-select">
+                  <option value="INTRADAY">MIS</option>
+                  <option value="CARRY_FORWARD">NRML</option>
+                </select>
+              </div>
+              <div class="cco-actions">
+                <button type="button" class="btn btn-buy btn-sm cco-btn" id="ccoBuyBtn">Buy Limit</button>
+                <button type="button" class="btn btn-sell btn-sm cco-btn" id="ccoSellBtn">Sell Limit</button>
+              </div>
+              <div class="cco-hint" id="ccoHint">Auto-selects Limit or SL-M relative to live LTP</div>
+            </div>
+            <div class="chart-active-lines-bar" id="chartActiveLinesBar"></div>
           </div>
 
           <div class="chart-indicators-strip" id="chartIndicatorStrip"></div>
+
+          <!-- INDICES STOP CHART (CUMULATIVE OI WALLS & REVERSAL ZONES) -->
+          <div class="indices-stop-card" id="indicesStopChartSection">
+            <div class="isc-header">
+              <div class="isc-title-wrap">
+                <div class="isc-title-row">
+                  <h3 class="isc-title">Indices Stop Chart — Cumulative OI Walls &amp; Reversal Zones</h3>
+                  <span class="feed-tag sim" id="iscFeedBadge">LIVE SPOT OI</span>
+                </div>
+                <p class="isc-subtitle" id="iscSubtitle">Real-time cumulative Call/Put OI &amp; ΔOI strike changes across major NSE indices to spot support/resistance walls and potential trend reversals.</p>
+              </div>
+              <div class="isc-controls">
+                <div class="segment-pills" id="iscIndexPills">
+                  <button type="button" class="pill active" data-isc-idx="NIFTY">NIFTY</button>
+                  <button type="button" class="pill" data-isc-idx="BANKNIFTY">BANKNIFTY</button>
+                  <button type="button" class="pill" data-isc-idx="FINNIFTY">FINNIFTY</button>
+                  <button type="button" class="pill" data-isc-idx="MIDCPNIFTY">MIDCPNIFTY</button>
+                </div>
+                <button type="button" class="btn btn-ghost btn-xs" id="iscRefreshBtn" title="Refresh live NSE OI walls">↻ Refresh</button>
+              </div>
+            </div>
+
+            <div class="isc-reversal-banner" id="iscReversalAlert">Analyzing real-time NSE cumulative OI strike walls…</div>
+            <div class="isc-kpi-grid" id="iscKpiStrip"></div>
+
+            <div class="isc-legend-row">
+              <span class="isc-legend-item"><span class="isc-dot put"></span> Put OI / +ΔOI (Support Wall)</span>
+              <span class="isc-legend-item"><span class="isc-dot call"></span> Call OI / +ΔOI (Resistance Wall)</span>
+              <span class="isc-legend-item"><span class="isc-dot atm"></span> ATM Spot Zone</span>
+              <span class="isc-legend-hint">Click any strike to open/place level on chart</span>
+            </div>
+
+            <div class="isc-bars-wrap" id="indicesStopChartBars"></div>
+          </div>
+          </div>
+
+          <!-- INSTRUMENT PERFORMANCE METRICS TAB (JOURNAL LEDGER ANALYTICS) -->
+          <div id="chartPerformancePane" class="chart-perf-pane" style="display:none;"></div>
         </div>
       </section>
 

@@ -192,6 +192,8 @@ fun SignalsScreen(
             SignalsTab.entries.forEach { tab ->
                 val tabText = when (tab) {
                     SignalsTab.ACTIVE -> "${tab.label} (${state.activeCount})"
+                    SignalsTab.AMD_POC -> "${tab.label} (${state.amdPocTab.actionableCount})"
+                    SignalsTab.QUANT_GROWTHVISTA -> "${tab.label} (${state.quantGrowthvistaCount})"
                     SignalsTab.SETUPS -> "${tab.label} (${state.patternSetupsCount})"
                     SignalsTab.SCANNER -> "${tab.label} (${state.alertScanner.events.size})"
                     SignalsTab.SAVED -> "${tab.label} (${state.savedCount})"
@@ -207,11 +209,15 @@ fun SignalsScreen(
                     modifier = Modifier.testTag("signals_tab_${tab.name.lowercase()}"),
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = when (tab) {
+                            SignalsTab.AMD_POC -> tradingColors.amberContainer
+                            SignalsTab.QUANT_GROWTHVISTA -> tradingColors.bullishContainer
                             SignalsTab.ASTRO_EVENTS -> tradingColors.amberContainer
                             SignalsTab.VOLATILITY -> tradingColors.violetContainer
                             else -> MaterialTheme.colorScheme.primaryContainer
                         },
                         selectedLabelColor = when (tab) {
+                            SignalsTab.AMD_POC -> tradingColors.amber
+                            SignalsTab.QUANT_GROWTHVISTA -> tradingColors.bullish
                             SignalsTab.ASTRO_EVENTS -> tradingColors.amber
                             SignalsTab.VOLATILITY -> tradingColors.violet
                             else -> MaterialTheme.colorScheme.primary
@@ -219,6 +225,27 @@ fun SignalsScreen(
                     )
                 )
             }
+        }
+
+        if (state.filters.tab == SignalsTab.AMD_POC) {
+            AmdPocSignalsTab(
+                state = state.amdPocTab,
+                onSelectMarketFilter = viewModel::setAmdMarketFilter,
+                onSelectTimeframe = viewModel::setAmdTimeframe,
+                onToggleActionableOnly = viewModel::toggleAmdActionableOnly,
+                onScanNow = { viewModel.scanAmdPocSetups(forceHistoryFetch = true) },
+                onOpenChart = onOpenChart,
+                onTradeFutures = { analysis ->
+                    viewModel.buildAmdFuturesOrderRoute(analysis)?.let(onCreateOrderFromSignal)
+                },
+                onTradeOption = { analysis, strike, optType ->
+                    onCreateOrderFromSignal(viewModel.resolveAmdOptionOrderRoute(analysis, strike, optType))
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+            return@Column
         }
 
         if (state.filters.tab == SignalsTab.SETUPS) {
@@ -332,10 +359,13 @@ fun SignalsScreen(
         // Secondary Filter Strip: Accuracy Gate (60%+/55%+/50%+/All), Direction, Winning Strategies, Confidence
         val orderedStrategies = remember {
             val featured = listOf(
+                SignalStrategy.AMD_POC_RETEST,
+                SignalStrategy.GROWTHVISTA_CONFLUENCE,
+                SignalStrategy.QUANT_DESK_ALPHA,
+                SignalStrategy.DATA_DRIVEN_QUANT,
                 SignalStrategy.DOUBLE_CONFIRMATION,
                 SignalStrategy.PULLBACK_SNIPER,
                 SignalStrategy.STOCK_OPTIONS_FLOW,
-                SignalStrategy.DATA_DRIVEN_QUANT,
                 SignalStrategy.ASTRO_CYCLE,
                 SignalStrategy.AI_RENKO_SUPERTREND,
                 SignalStrategy.RED_BAR_BREAKOUT
@@ -847,6 +877,23 @@ private fun SignalCard(
                     }
                 }
             }
+
+            // Signal generated timestamp in IST + relative age
+            val genMs = sig.generatedAt.toEpochMilli()
+            val ageMins = ((System.currentTimeMillis() - genMs) / 60_000L).coerceAtLeast(0L)
+            val ageText = when {
+                ageMins < 1L -> "Just now"
+                ageMins < 60L -> "${ageMins}m ago"
+                ageMins < 1440L -> "${ageMins / 60L}h ${ageMins % 60L}m ago"
+                else -> "${ageMins / 1440L}d ago"
+            }
+            val istTime = com.example.domain.engine.MarketClock.formatIstShortTime(genMs)
+            Text(
+                text = "Signal Time: $istTime IST • $ageText",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             // Entry / SL / T1 / T2 / R:R grid
             Row(

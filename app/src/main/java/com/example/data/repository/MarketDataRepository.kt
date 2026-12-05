@@ -57,6 +57,13 @@ interface MarketDataRepository {
     suspend fun addLiveInstrument(result: AngelScripSearchResult): Result<Instrument> =
         Result.failure(UnsupportedOperationException("Live instrument search unavailable"))
 
+    suspend fun addCustomInstrument(
+        symbol: String,
+        segment: MarketSegment = MarketSegment.NSE,
+        displayName: String? = null
+    ): Result<Instrument> =
+        Result.failure(UnsupportedOperationException("Custom instrument creation unavailable"))
+
     suspend fun fetchLiveOptionChain(
         underlying: String,
         expiry: String? = null,

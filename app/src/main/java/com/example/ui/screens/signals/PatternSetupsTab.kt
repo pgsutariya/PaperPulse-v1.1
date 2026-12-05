@@ -285,7 +285,17 @@ private fun PatternSetupCard(
     val isLong = setup.side == TradeSide.LONG
     val sideColor = if (isLong) tradingColors.bullish else tradingColors.bearish
     val sideContainer = if (isLong) tradingColors.bullishContainer else tradingColors.bearishContainer
-    val timeText = SimpleDateFormat("dd MMM HH:mm", Locale.US).format(Date(setup.signalTimestampMillis))
+    val istFmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.US).apply {
+        timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+    }
+    val timeText = "${istFmt.format(Date(setup.signalTimestampMillis))} IST"
+    val ageMins = ((System.currentTimeMillis() - setup.signalTimestampMillis) / 60_000L).coerceAtLeast(0L)
+    val ageLabel = when {
+        ageMins < 1L -> "Just now"
+        ageMins < 60L -> "${ageMins}m ago"
+        ageMins < 1440L -> "${ageMins / 60L}h ${ageMins % 60L}m ago"
+        else -> "${ageMins / 1440L}d ago"
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -368,6 +378,36 @@ private fun PatternSetupCard(
                             color = sideColor
                         )
                     }
+                }
+            }
+
+            // Prominent Setup Timestamp & Age Pill
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pattern_setup_time_${setup.id}")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Setup Time: $timeText",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = ageLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
 

@@ -219,11 +219,18 @@ class MarketDataRepositoryImpl private constructor(
 
     override suspend fun ensureSeeded() {
         if (instrumentDao.count() == 0) {
-            instrumentDao.upsertAll(SeedData.seedInstruments() + SeedData.extendedSegmentInstruments())
+            instrumentDao.upsertAll(
+                SeedData.spotIndexInstruments() +
+                    SeedData.seedInstruments() +
+                    SeedData.extendedSegmentInstruments()
+            )
         } else {
             val existingSymbols = instrumentDao.getAllOnce().map { it.symbol }.toSet()
-            val missingExtras = (SeedData.stockOptionInstruments() + SeedData.extendedSegmentInstruments())
-                .filter { it.symbol !in existingSymbols }
+            val missingExtras = (
+                SeedData.spotIndexInstruments() +
+                    SeedData.stockOptionInstruments() +
+                    SeedData.extendedSegmentInstruments()
+                ).filter { it.symbol !in existingSymbols }
             if (missingExtras.isNotEmpty()) {
                 instrumentDao.upsertAll(missingExtras)
             }
@@ -404,17 +411,86 @@ class MarketDataRepositoryImpl private constructor(
         segmentFilter: MarketSegment?,
         typeFilter: InstrumentType?
     ): Result<List<AngelScripSearchResult>> {
-        val angel = feedFactory.getAngelOneFeed()
-            ?: return Result.failure(IllegalStateException("Angel One live feed unavailable"))
-        return angel.searchLiveScrips(query, segmentFilter, typeFilter)
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return Result.success(emptyList())
+
+        val combined = LinkedHashMap<String, AngelScripSearchResult>()
+        val wantsIndianExchange = segmentFilter == null ||
+            segmentFilter == MarketSegment.NSE ||
+            segmentFilter == MarketSegment.BSE ||
+            segmentFilter == MarketSegment.MCX
+
+        var angelError: Throwable? = null
+        if (wantsIndianExchange) {
+            val angel = feedFactory.getAngelOneFeed()
+            if (angel != null) {
+                angel.searchLiveScrips(trimmed, segmentFilter, typeFilter)
+                    .onSuccess { list ->
+                        list.forEach { item ->
+                            combined.putIfAbsent(item.symbol.uppercase(), item)
+                        }
+                    }
+                    .onFailure { err ->
+                        angelError = err
+                    }
+            }
+        }
+
+        // Supplement with public Yahoo Finance global/NSE/BSE/Crypto/Forex search when Angel One
+        // returned fewer than 12 results or when searching global/crypto/forex segments.
+        if (combined.size < 12) {
+            val yahooResults = runCatching {
+                com.example.data.feed.live.PublicInstrumentSearchClient.search(
+                    rawQuery = trimmed,
+                    segmentFilter = segmentFilter,
+                    typeFilter = typeFilter,
+                    limit = 20
+                )
+            }.getOrDefault(emptyList())
+            yahooResults.forEach { item ->
+                combined.putIfAbsent(item.symbol.uppercase(), item)
+            }
+        }
+
+        return if (combined.isNotEmpty() || angelError == null) {
+            Result.success(combined.values.take(35))
+        } else {
+            // Return empty list rather than blocking UI with credential error when offline
+            Result.success(emptyList())
+        }
     }
 
     override suspend fun addLiveInstrument(result: AngelScripSearchResult): Result<Instrument> {
-        val angel = feedFactory.getAngelOneFeed()
-            ?: return Result.failure(IllegalStateException("Angel One live feed unavailable"))
-
         val existing = instrumentDao.getBySymbol(result.symbol)
-        val quote = angel.fetchQuoteForToken(result.exchange, result.symbolToken)
+        val isYahooToken = result.symbolToken.startsWith(com.example.data.feed.live.PublicInstrumentSearchClient.YAHOO_TOKEN_PREFIX)
+        val isCustomToken = result.symbolToken.startsWith(com.example.data.feed.live.PublicInstrumentSearchClient.CUSTOM_TOKEN_PREFIX)
+        val angel = feedFactory.getAngelOneFeed()
+
+        val quote = when {
+            isYahooToken -> {
+                val yahooSym = result.symbolToken.removePrefix(com.example.data.feed.live.PublicInstrumentSearchClient.YAHOO_TOKEN_PREFIX)
+                com.example.data.feed.live.PublicInstrumentSearchClient.fetchPublicQuote(yahooSym)
+            }
+            isCustomToken -> {
+                val yahooSym = com.example.data.feed.live.PublicInstrumentSearchClient.resolveYahooSymbolForAppSymbol(
+                    result.symbol,
+                    result.segment
+                )
+                com.example.data.feed.live.PublicInstrumentSearchClient.fetchPublicQuote(yahooSym)
+            }
+            else -> {
+                val angelQuote = runCatching {
+                    angel?.fetchQuoteForToken(result.exchange, result.symbolToken)
+                }.getOrNull()
+                angelQuote ?: run {
+                    val yahooSym = com.example.data.feed.live.PublicInstrumentSearchClient.resolveYahooSymbolForAppSymbol(
+                        result.symbol,
+                        result.segment
+                    )
+                    com.example.data.feed.live.PublicInstrumentSearchClient.fetchPublicQuote(yahooSym)
+                }
+            }
+        }
 
         val resolvedLtp = quote?.ltp?.takeIf { it > BigDecimal.ZERO }
             ?: existing?.ltp?.takeIf { it > BigDecimal.ZERO }
@@ -443,7 +519,7 @@ class MarketDataRepositoryImpl private constructor(
             previousClose = resolvedPrevClose,
             dayHigh = resolvedHigh,
             dayLow = resolvedLow,
-            volume = existing?.volume ?: 0L,
+            volume = quote?.tradeVolume ?: existing?.volume ?: 0L,
             expiryLabel = result.expiryLabel,
             strikePrice = result.strikePrice,
             optionType = result.optionType,
@@ -457,15 +533,55 @@ class MarketDataRepositoryImpl private constructor(
         val updatedUniverse = instrumentDao.getAllOnce().map { it.toDomain() }
         populateUniverse(updatedUniverse)
 
-        angel.registerAndSubscribeToken(
-            AngelOnePriceFeed.SmartApiTokenMapping(
-                symbol = result.symbol,
-                exchangeType = result.exchangeTypeCode,
-                token = result.symbolToken
-            )
-        )
+        if (!isYahooToken && !isCustomToken && angel != null && result.exchangeTypeCode > 0) {
+            runCatching {
+                angel.registerAndSubscribeToken(
+                    AngelOnePriceFeed.SmartApiTokenMapping(
+                        symbol = result.symbol,
+                        exchangeType = result.exchangeTypeCode,
+                        token = result.symbolToken
+                    )
+                )
+            }
+        }
 
         return Result.success(entity.toDomain())
+    }
+
+    override suspend fun addCustomInstrument(
+        symbol: String,
+        segment: MarketSegment,
+        displayName: String?
+    ): Result<Instrument> {
+        val clean = symbol.trim().uppercase()
+        if (clean.length < 2) {
+            return Result.failure(IllegalArgumentException("Enter at least 2 characters for symbol"))
+        }
+        val existing = instrumentDao.getBySymbol(clean)
+        if (existing != null) {
+            return Result.success(existing.toDomain())
+        }
+        val inferredType = when {
+            clean.endsWith("CE") || clean.endsWith("PE") -> InstrumentType.OPTIONS
+            clean.endsWith("FUT") -> InstrumentType.FUTURES
+            else -> InstrumentType.STOCK
+        }
+        val synthetic = AngelScripSearchResult(
+            exchange = segment.label,
+            tradingSymbol = clean,
+            symbol = clean,
+            symbolToken = "${com.example.data.feed.live.PublicInstrumentSearchClient.CUSTOM_TOKEN_PREFIX}$clean",
+            displayName = displayName?.takeIf { it.isNotBlank() } ?: "$clean (${segment.label})",
+            segment = segment,
+            instrumentType = inferredType,
+            lotSize = 1,
+            tickSize = if (segment == MarketSegment.FOREX) BigDecimal("0.0001") else BigDecimal("0.05"),
+            expiryLabel = null,
+            strikePrice = null,
+            optionType = null,
+            exchangeTypeCode = 0
+        )
+        return addLiveInstrument(synthetic)
     }
 
     override suspend fun fetchLiveOptionChain(

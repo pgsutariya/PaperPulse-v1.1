@@ -970,6 +970,15 @@ fun PaperPulseApp(
                                 shellViewModel.setActiveSymbol(symbol)
                                 navController.navigate(InstrumentDetailRoute(symbol))
                             },
+                            onQuickTrade = { symbol, side ->
+                                shellViewModel.setActiveSymbol(symbol)
+                                navController.navigate(
+                                    InstrumentDetailRoute(
+                                        symbol = symbol,
+                                        prefillSide = side?.name
+                                    )
+                                )
+                            },
                             onOpenFeedSettings = {
                                 navController.navigate(FeedSettingsRoute)
                             },

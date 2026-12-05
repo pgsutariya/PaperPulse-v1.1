@@ -75,9 +75,11 @@
         candles: [],
         overlays: [], // [{ title, color, values: [number|null] }]
         drawings: { horizontalLevels: [], trendSegments: [], zones: [] },
+        tradeLines: [], // [{ price, label, color, dashed, lineWidth }]
         visibleCount: 70,
         rightOffset: 0, // bars from end
         crosshair: null, // { x, y }
+        lastPlotBounds: null, // { padTop, priceH, minPrice, maxPrice, plotW, padLeft }
         engineLabel: "GoCharting OSS Canvas",
         externalChart: null
       };
@@ -110,13 +112,24 @@
             line: "#0284C7"
           };
 
-      function resize() {
+      function syncCanvasSize() {
+        const root = document.getElementById("gc-root");
         const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-        const w = canvas.clientWidth || window.innerWidth;
-        const h = canvas.clientHeight || window.innerHeight;
-        canvas.width = Math.floor(w * dpr);
-        canvas.height = Math.floor(h * dpr);
+        const w = Math.floor(canvas.clientWidth || (root && root.clientWidth) || window.innerWidth || 0);
+        const h = Math.floor(canvas.clientHeight || (root && root.clientHeight) || window.innerHeight || 0);
+        if (w <= 2 || h <= 2) return { w: 0, h: 0 };
+        const targetW = Math.floor(w * dpr);
+        const targetH = Math.floor(h * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+        }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return { w, h };
+      }
+
+      function resize() {
+        syncCanvasSize();
         render();
       }
 
@@ -137,9 +150,15 @@
 
       function render() {
         if (state.externalChart) return;
+        const dims = syncCanvasSize();
+        if (dims.w <= 2 || dims.h <= 2) {
+          requestAnimationFrame(render);
+          return;
+        }
         const p = palette();
-        const w = canvas.clientWidth || window.innerWidth;
-        const h = canvas.clientHeight || window.innerHeight;
+        const w = dims.w;
+        const h = dims.h;
+        ctx.textAlign = "left";
         ctx.fillStyle = p.bg;
         ctx.fillRect(0, 0, w, h);
 
@@ -148,7 +167,8 @@
           ctx.fillStyle = p.text;
           ctx.font = "13px sans-serif";
           ctx.textAlign = "center";
-          ctx.fillText("Waiting for candle feed (" + state.symbol + ")...", w / 2, h / 2);
+          ctx.fillText("Loading " + state.symbol + " candles...", w / 2, h / 2);
+          ctx.textAlign = "left";
           return;
         }
 
@@ -350,6 +370,41 @@
           ctx.stroke();
           ctx.restore();
         }
+        // Trade-on-Chart horizontal lines (Position Entry / SL / Target / Draft Order)
+        state.lastPlotBounds = { padTop, priceH, minPrice, maxPrice, plotW, padLeft };
+        if (state.tradeLines && state.tradeLines.length > 0) {
+          for (const tl of state.tradeLines) {
+            if (!isFinite(tl.price)) continue;
+            const py = yAt(tl.price);
+            if (py < padTop - 4 || py > padTop + priceH + 4) continue;
+            ctx.save();
+            ctx.strokeStyle = tl.color || "#38BDF8";
+            ctx.lineWidth = tl.lineWidth || 1.6;
+            if (tl.dashed !== false) ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            ctx.moveTo(padLeft, py);
+            ctx.lineTo(padLeft + plotW, py);
+            ctx.stroke();
+            ctx.restore();
+
+            // Left badge label
+            const badgeText = tl.label || tl.price.toFixed(2);
+            ctx.font = "bold 10px monospace";
+            const bw = Math.min(plotW - 8, ctx.measureText(badgeText).width + 10);
+            ctx.fillStyle = tl.color || "#38BDF8";
+            ctx.fillRect(padLeft + 4, py - 15, bw, 14);
+            ctx.fillStyle = "#FFFFFF";
+            ctx.fillText(badgeText, padLeft + 9, py - 5);
+
+            // Right axis price pill
+            ctx.fillStyle = tl.color || "#38BDF8";
+            ctx.fillRect(padLeft + plotW + 2, py - 8, padRight - 4, 16);
+            ctx.fillStyle = "#FFFFFF";
+            ctx.font = "bold 10px monospace";
+            ctx.fillText(tl.price.toFixed(2), padLeft + plotW + 5, py + 3);
+          }
+        }
+
         const fc = slice[focusIdx];
         ctx.fillStyle = p.hudBg;
         ctx.fillRect(padLeft, 4, Math.min(plotW, 480), 24);
@@ -384,8 +439,10 @@
         return `rgba(${r},${g},${b},${alpha})`;
       }
 
-      // Touch pan + pinch zoom + crosshair gestures
+      // Touch pan + pinch zoom + crosshair + tap-to-price gestures
       let dragStartX = null;
+      let dragStartY = null;
+      let dragMovedPx = 0;
       let dragStartOffset = 0;
       let pinchStartDist = null;
       let pinchStartVisible = 70;
@@ -393,6 +450,8 @@
       canvas.addEventListener("touchstart", (e) => {
         if (e.touches.length === 1) {
           dragStartX = e.touches[0].clientX;
+          dragStartY = e.touches[0].clientY;
+          dragMovedPx = 0;
           dragStartOffset = state.rightOffset;
           const rect = canvas.getBoundingClientRect();
           state.crosshair = { x: e.touches[0].clientX - rect.left, y: e.touches[0].clientY - rect.top };
@@ -409,6 +468,8 @@
       canvas.addEventListener("touchmove", (e) => {
         if (e.touches.length === 1 && dragStartX !== null) {
           const dx = e.touches[0].clientX - dragStartX;
+          const dy = e.touches[0].clientY - (dragStartY || 0);
+          dragMovedPx = Math.max(dragMovedPx, Math.hypot(dx, dy));
           const w = Math.max(100, canvas.clientWidth - 72);
           const barsPerPx = state.visibleCount / w;
           state.rightOffset = Math.max(0, dragStartOffset + dx * barsPerPx);
@@ -416,6 +477,7 @@
           state.crosshair = { x: e.touches[0].clientX - rect.left, y: e.touches[0].clientY - rect.top };
           render();
         } else if (e.touches.length === 2 && pinchStartDist) {
+          dragMovedPx = 999;
           const dist = Math.hypot(
             e.touches[0].clientX - e.touches[1].clientX,
             e.touches[0].clientY - e.touches[1].clientY
@@ -427,7 +489,19 @@
       }, { passive: true });
 
       canvas.addEventListener("touchend", () => {
+        if (dragMovedPx < 10 && state.crosshair && state.lastPlotBounds) {
+          const b = state.lastPlotBounds;
+          const y = state.crosshair.y;
+          if (y >= b.padTop && y <= b.padTop + b.priceH && b.maxPrice > b.minPrice) {
+            const ratio = (y - b.padTop) / b.priceH;
+            const tappedPrice = b.maxPrice - ratio * (b.maxPrice - b.minPrice);
+            if (isFinite(tappedPrice) && window.GoChartingBridge && window.GoChartingBridge.onPriceTap) {
+              window.GoChartingBridge.onPriceTap(tappedPrice);
+            }
+          }
+        }
         dragStartX = null;
+        dragStartY = null;
         pinchStartDist = null;
       }, { passive: true });
 
@@ -452,6 +526,12 @@
             render();
           } catch (e) {}
         },
+        setTradeLines: function (linesJson) {
+          try {
+            state.tradeLines = JSON.parse(linesJson) || [];
+            render();
+          } catch (e) {}
+        },
         setChartStyle: function (style) {
           state.style = style || "CANDLES";
           render();
@@ -464,7 +544,10 @@
         fitContent: function () {
           state.visibleCount = Math.min(90, Math.max(30, state.candles.length));
           state.rightOffset = 0;
-          render();
+          resize();
+        },
+        forceResize: function () {
+          resize();
         },
         /**
          * Optional GoCharting SDK UMD connector: when user supplies an official @gocharting/chart-sdk
@@ -509,7 +592,15 @@
       };
 
       window.addEventListener("resize", resize);
+      if (typeof ResizeObserver !== "undefined") {
+        const rootEl = document.getElementById("gc-root");
+        if (rootEl) {
+          new ResizeObserver(() => resize()).observe(rootEl);
+        }
+      }
       resize();
+      setTimeout(resize, 120);
+      setTimeout(resize, 400);
       if (window.GoChartingBridge && window.GoChartingBridge.onChartReady) {
         window.GoChartingBridge.onChartReady();
       }

@@ -28,11 +28,16 @@ import com.example.domain.analysis.VolatilityDashboardEngine
 import com.example.domain.analysis.VolatilityDashboardSnapshot
 import java.time.LocalDate
 import java.time.YearMonth
+import com.example.domain.engine.MarketClock
 import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderSide
 import com.example.domain.model.ProductType
 import com.example.domain.model.ValidityType
+import com.example.domain.orderflow.AmdFrvpDeltaEngine
+import com.example.domain.orderflow.AmdPocAnalysis
+import com.example.domain.orderflow.AmdSetupStage
+import com.example.domain.orderflow.OrderflowTapeRepository
 import com.example.domain.signal.AiSignalSecondOpinion
 import com.example.domain.signal.AiUiState
 import com.example.domain.signal.InstrumentSignalPerformance
@@ -46,7 +51,10 @@ import com.example.domain.signal.SignalStrategy
 import com.example.domain.signal.Timeframe
 import com.example.domain.signal.TradeSignal
 import com.example.ui.navigation.InstrumentDetailRoute
+import com.example.ui.screens.chart.FallbackCandleSynthesizer
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.math.BigDecimal
+import java.math.RoundingMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,6 +70,8 @@ import javax.inject.Inject
 
 enum class SignalsTab(val label: String) {
     ACTIVE("Active"),
+    AMD_POC("AMD + POC"),
+    QUANT_GROWTHVISTA("Quant & Growthvista"),
     SETUPS("Setups"),
     SCANNER("Scanner"),
     SAVED("Saved"),
@@ -102,6 +112,7 @@ data class SignalsUiState(
     val instrumentPerformance: List<InstrumentSignalPerformance> = emptyList(),
     val accuracyStats: SignalAccuracyStats = SignalAccuracyStats(),
     val activeCount: Int = 0,
+    val quantGrowthvistaCount: Int = 0,
     val highAccuracyCount: Int = 0,
     val stockOptionsCount: Int = 0,
     val astroMatchedCount: Int = 0,
@@ -121,7 +132,8 @@ data class SignalsUiState(
     val selectedPatternFilter: PatternType? = null,
     val patternFeedSkippedReason: String? = null,
     val isScanningSetups: Boolean = false,
-    val alertScanner: AlertScannerUiState = AlertScannerUiState()
+    val alertScanner: AlertScannerUiState = AlertScannerUiState(),
+    val amdPocTab: AmdPocSignalsTabState = AmdPocSignalsTabState()
 )
 
 @HiltViewModel
@@ -130,7 +142,8 @@ class SignalsViewModel @Inject constructor(
     private val aiMarketRepository: AiMarketRepository,
     private val prefsRepository: TradingPreferencesRepository,
     private val patternSignalService: PatternSignalService,
-    private val alertScannerService: AlertScannerService
+    private val alertScannerService: AlertScannerService,
+    private val orderflowTapeRepository: OrderflowTapeRepository
 ) : ViewModel() {
 
     private val _filters = MutableStateFlow(SignalsFilterState())
@@ -144,6 +157,12 @@ class SignalsViewModel @Inject constructor(
     private val _selectedPatternFilter = MutableStateFlow<PatternType?>(null)
     private val _isScanningSetups = MutableStateFlow(false)
     private val _isScanningAlerts = MutableStateFlow(false)
+    private val _amdPocPrefs = MutableStateFlow(AmdPocPrefs())
+    private val _amdPocItems = MutableStateFlow<List<AmdPocSignalScanItem>>(emptyList())
+    private val _isScanningAmdPoc = MutableStateFlow(false)
+    private val _amdPocLastScannedLabel = MutableStateFlow("")
+    @Volatile
+    private var cachedInstruments: List<com.example.domain.model.Instrument> = emptyList()
 
     init {
         // Real-time Volatility & Strategy Backtester updater driven by live candles and active calibration
@@ -152,6 +171,14 @@ class SignalsViewModel @Inject constructor(
             while (true) {
                 delay(4_000L)
                 computeAnalytics(forceHistoryFetch = false)
+            }
+        }
+        // Dedicated AMD + FRVP + POC Retest + Delta multi-market scanner
+        viewModelScope.launch {
+            scanAmdPocSetupsInternal(forceHistoryFetch = true)
+            while (true) {
+                delay(12_000L)
+                scanAmdPocSetupsInternal(forceHistoryFetch = false)
             }
         }
     }
@@ -233,6 +260,23 @@ class SignalsViewModel @Inject constructor(
         )
     }
 
+    private val amdPocFlow = combine(
+        _amdPocPrefs,
+        _amdPocItems,
+        _isScanningAmdPoc,
+        _amdPocLastScannedLabel
+    ) { prefs, items, scanning, lastLabel ->
+        AmdPocSignalsTabState(
+            items = items,
+            actionableCount = items.count { it.analysis.isActionable },
+            marketFilter = prefs.marketFilter,
+            timeframe = prefs.timeframe,
+            actionableOnly = prefs.actionableOnly,
+            isScanning = scanning,
+            lastScannedLabel = lastLabel
+        )
+    }
+
     val uiState: StateFlow<SignalsUiState> = combine(
         signalRepository.activeSignals,
         signalRepository.savedSignals,
@@ -241,7 +285,8 @@ class SignalsViewModel @Inject constructor(
         selectionAndRefresh,
         analyticsFlow,
         patternSetupsFlow,
-        alertScannerFlow
+        alertScannerFlow,
+        amdPocFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val active = values[0] as List<SignalUiItem>
@@ -255,14 +300,24 @@ class SignalsViewModel @Inject constructor(
         val analytics = values[5] as AnalyticsCombined
         val setupsBundle = values[6] as PatternSetupsBundle
         val alertScannerState = values[7] as AlertScannerUiState
+        val amdPocState = values[8] as AmdPocSignalsTabState
 
         val (records, stats, historySubTab) = historyTriple
         val (filters, astroCfg, calPrefs) = filterTriple
         val astroSnap = AstroTradingEngine.compute()
+        val quantGrowthvistaStrategies = setOf(
+            SignalStrategy.GROWTHVISTA_CONFLUENCE,
+            SignalStrategy.QUANT_DESK_ALPHA,
+            SignalStrategy.DATA_DRIVEN_QUANT,
+            SignalStrategy.QUANT_MEAN_REVERSION,
+            SignalStrategy.QUANT_BREAKOUT
+        )
+        val quantGrowthvistaItems = active.filter { it.signal.strategy in quantGrowthvistaStrategies }
         val source = when (filters.tab) {
             SignalsTab.ACTIVE -> active
+            SignalsTab.QUANT_GROWTHVISTA -> quantGrowthvistaItems
             SignalsTab.SAVED -> saved
-            SignalsTab.SETUPS, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
+            SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
         }
         val filteredSignals = source.filter { item ->
             val sig = item.signal
@@ -271,8 +326,13 @@ class SignalsViewModel @Inject constructor(
             } else {
                 true
             }
+            val minProbOk = if (filters.tab == SignalsTab.QUANT_GROWTHVISTA) {
+                true
+            } else {
+                item.winProbabilityPercent >= filters.minWinProb.minPercent
+            }
             astroOk &&
-                item.winProbabilityPercent >= filters.minWinProb.minPercent &&
+                minProbOk &&
                 matchesAssetCategory(sig.symbol, sig.segment, sig.instrumentType, sig.strategy, filters.assetCategory) &&
                 (filters.strategy == null || sig.strategy == filters.strategy) &&
                 (filters.direction == null || sig.direction == filters.direction) &&
@@ -383,6 +443,7 @@ class SignalsViewModel @Inject constructor(
             instrumentPerformance = instPerf,
             accuracyStats = filteredAccuracy,
             activeCount = active.size,
+            quantGrowthvistaCount = quantGrowthvistaItems.size,
             highAccuracyCount = highAccCount,
             stockOptionsCount = stockOptCount,
             astroMatchedCount = astroMatchCount,
@@ -402,7 +463,8 @@ class SignalsViewModel @Inject constructor(
             selectedPatternFilter = setupsBundle.selectedFilter,
             patternFeedSkippedReason = setupsBundle.skippedReason,
             isScanningSetups = setupsBundle.isScanning,
-            alertScanner = alertScannerState
+            alertScanner = alertScannerState,
+            amdPocTab = amdPocState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -417,8 +479,173 @@ class SignalsViewModel @Inject constructor(
                 viewModelScope.launch { computeAnalytics(forceHistoryFetch = false) }
             SignalsTab.SETUPS ->
                 if (uiState.value.patternSetups.isEmpty()) scanPatternSetups()
+            SignalsTab.AMD_POC ->
+                if (_amdPocItems.value.isEmpty()) scanAmdPocSetups(forceHistoryFetch = true)
             else -> Unit
         }
+    }
+
+    fun setAmdMarketFilter(filter: AmdMarketFilter) {
+        _amdPocPrefs.update { it.copy(marketFilter = filter) }
+    }
+
+    fun setAmdTimeframe(timeframe: Timeframe) {
+        _amdPocPrefs.update { it.copy(timeframe = timeframe) }
+        scanAmdPocSetups(forceHistoryFetch = true)
+    }
+
+    fun toggleAmdActionableOnly() {
+        _amdPocPrefs.update { it.copy(actionableOnly = !it.actionableOnly) }
+    }
+
+    fun scanAmdPocSetups(forceHistoryFetch: Boolean = true) {
+        if (_isScanningAmdPoc.value) return
+        viewModelScope.launch {
+            scanAmdPocSetupsInternal(forceHistoryFetch = forceHistoryFetch)
+        }
+    }
+
+    private suspend fun scanAmdPocSetupsInternal(forceHistoryFetch: Boolean) {
+        if (_isScanningAmdPoc.value) return
+        _isScanningAmdPoc.value = true
+        try {
+            val tf = _amdPocPrefs.value.timeframe
+            val allInstruments = signalRepository.instrumentsFlow.first()
+            cachedInstruments = allInstruments
+            val prioritySymbols = listOf(
+                "NIFTY26NOVFUT", "BANKNIFTY26NOVFUT", "SENSEX26NOVFUT",
+                "CRUDEOIL26NOVFUT", "GOLD26DECFUT", "SILVERM26DECFUT",
+                "BTCUSDT-PERP", "ETHUSDT-PERP", "BTCUSDT", "ETHUSDT",
+                "RELIANCE", "HDFCBANK", "TCS", "TATAMOTORS", "ICICIBANK", "INFY", "SBIN"
+            )
+            val priorityIndex = prioritySymbols.withIndex().associate { it.value to it.index }
+            val eligible = allInstruments
+                .filter { inst ->
+                    AmdFrvpDeltaEngine.evaluateCompatibility(
+                        symbol = inst.symbol,
+                        segment = inst.segment,
+                        instrumentType = inst.type,
+                        availableInstruments = allInstruments
+                    ).directChartingWorks
+                }
+                .sortedWith(
+                    compareBy<com.example.domain.model.Instrument> {
+                        priorityIndex[it.symbol.uppercase()] ?: Int.MAX_VALUE
+                    }.thenBy { it.symbol }
+                )
+                .take(24)
+
+            val scanned = withContext(Dispatchers.Default) {
+                eligible.mapNotNull { inst ->
+                    if (forceHistoryFetch) {
+                        runCatching { signalRepository.loadHistory(inst.symbol, tf, force = false) }
+                    }
+                    val fetched = signalRepository.getRecentCandles(inst.symbol, tf)
+                    val candles = if (fetched.size >= 24) {
+                        fetched
+                    } else {
+                        FallbackCandleSynthesizer.synthesize(inst.symbol, tf, inst, count = 90)
+                    }
+                    val liveTrades = orderflowTapeRepository.tradesFor(inst.symbol).value
+                    val analysis = AmdFrvpDeltaEngine.analyze(
+                        symbol = inst.symbol,
+                        segment = inst.segment,
+                        instrumentType = inst.type,
+                        candles = candles,
+                        liveTrades = liveTrades,
+                        availableInstruments = allInstruments,
+                        rowCount = 28,
+                        enableDeltaVeto = true
+                    )
+                    if (analysis.stage == AmdSetupStage.NO_RANGE) {
+                        null
+                    } else {
+                        AmdPocSignalScanItem(analysis = analysis, timeframe = tf)
+                    }
+                }.sortedWith(
+                    compareBy<AmdPocSignalScanItem> { stageSortOrder(it.analysis.stage) }
+                        .thenByDescending { it.analysis.convictionScore }
+                        .thenBy { priorityIndex[it.analysis.symbol.uppercase()] ?: Int.MAX_VALUE }
+                )
+            }
+            _amdPocItems.value = scanned
+            _amdPocLastScannedLabel.value = "${MarketClock.formatIstShortTime(System.currentTimeMillis())} IST"
+        } finally {
+            _isScanningAmdPoc.value = false
+        }
+    }
+
+    private fun stageSortOrder(stage: AmdSetupStage): Int = when (stage) {
+        AmdSetupStage.POC_RETEST_ENTRY -> 0
+        AmdSetupStage.POC_RECLAIM -> 1
+        AmdSetupStage.DISTRIBUTION -> 2
+        AmdSetupStage.MANIPULATION_SWEEP -> 3
+        AmdSetupStage.ACCUMULATION -> 4
+        AmdSetupStage.INVALIDATED_DELTA_VETO -> 5
+        AmdSetupStage.NO_RANGE -> 6
+    }
+
+    fun buildAmdFuturesOrderRoute(analysis: AmdPocAnalysis): InstrumentDetailRoute? {
+        val dir = analysis.direction ?: return null
+        val entry = analysis.entryPrice ?: return null
+        val sl = analysis.stopLossPrice ?: return null
+        val target = analysis.target2Price ?: analysis.target1Price ?: return null
+        val scale = if (entry < 10.0) 4 else 2
+        fun fmt(v: Double) = BigDecimal.valueOf(v).setScale(scale, RoundingMode.HALF_UP).toPlainString()
+        val execSymbol = analysis.compatibility.recommendedChartSymbol
+            ?.takeIf { !analysis.compatibility.directChartingWorks }
+            ?: analysis.symbol
+        return InstrumentDetailRoute(
+            symbol = execSymbol,
+            prefillSide = if (dir == SignalDirection.LONG) OrderSide.BUY.name else OrderSide.SELL.name,
+            prefillEntry = fmt(entry),
+            prefillSl = fmt(sl),
+            prefillTarget = fmt(target),
+            prefillProduct = ProductType.INTRADAY.name,
+            prefillValidity = ValidityType.DAY.name
+        )
+    }
+
+    fun resolveAmdOptionOrderRoute(
+        analysis: AmdPocAnalysis,
+        strike: Int,
+        optionType: String
+    ): InstrumentDetailRoute {
+        val allInsts = cachedInstruments
+        val root = when {
+            analysis.symbol.contains("BANKNIFTY", ignoreCase = true) -> "BANKNIFTY"
+            analysis.symbol.contains("SENSEX", ignoreCase = true) -> "SENSEX"
+            analysis.symbol.contains("NIFTY", ignoreCase = true) -> "NIFTY"
+            analysis.symbol.contains("CRUDE", ignoreCase = true) -> "CRUDEOIL"
+            analysis.symbol.contains("GOLD", ignoreCase = true) -> "GOLD"
+            analysis.symbol.contains("BTC", ignoreCase = true) -> "BTC"
+            analysis.symbol.contains("ETH", ignoreCase = true) -> "ETH"
+            else -> analysis.symbol.removeSuffix("FUT")
+        }
+        val optMatch = allInsts.firstOrNull { inst ->
+            inst.type == InstrumentType.OPTIONS &&
+                inst.symbol.contains(root, ignoreCase = true) &&
+                inst.optionType?.name.equals(optionType, ignoreCase = true) &&
+                inst.strikePrice?.toInt() == strike
+        } ?: allInsts.firstOrNull { inst ->
+            inst.type == InstrumentType.OPTIONS &&
+                inst.symbol.contains(root, ignoreCase = true) &&
+                inst.optionType?.name.equals(optionType, ignoreCase = true)
+        }
+        if (optMatch != null) {
+            return InstrumentDetailRoute(
+                symbol = optMatch.symbol,
+                prefillSide = OrderSide.BUY.name,
+                prefillProduct = ProductType.INTRADAY.name,
+                prefillValidity = ValidityType.DAY.name
+            )
+        }
+        return buildAmdFuturesOrderRoute(analysis) ?: InstrumentDetailRoute(
+            symbol = analysis.symbol,
+            prefillSide = if (analysis.direction == SignalDirection.SHORT) OrderSide.SELL.name else OrderSide.BUY.name,
+            prefillProduct = ProductType.INTRADAY.name,
+            prefillValidity = ValidityType.DAY.name
+        )
     }
 
     fun setPatternFilter(type: PatternType?) {
@@ -839,5 +1066,11 @@ class SignalsViewModel @Inject constructor(
         val selectedFilter: PatternType?,
         val skippedReason: String?,
         val isScanning: Boolean
+    )
+
+    private data class AmdPocPrefs(
+        val marketFilter: AmdMarketFilter = AmdMarketFilter.ALL,
+        val timeframe: Timeframe = Timeframe.M5,
+        val actionableOnly: Boolean = false
     )
 }

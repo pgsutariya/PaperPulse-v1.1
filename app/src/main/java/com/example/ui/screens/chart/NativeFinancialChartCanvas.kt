@@ -1,0 +1,702 @@
+package com.example.ui.screens.chart
+
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.example.domain.chart.CompiledDrawingSet
+import com.example.domain.engine.MarketClock
+import com.example.domain.scripting.LipiPlotSeries
+import com.example.domain.signal.Candle
+import java.time.Instant
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+private val AXIS_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+private val AXIS_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM", Locale.US)
+
+private fun parseHexColorOr(hex: String?, fallback: Color): Color {
+    if (hex.isNullOrBlank()) return fallback
+    return runCatching {
+        Color(android.graphics.Color.parseColor(hex.trim()))
+    }.getOrDefault(fallback)
+}
+
+private fun formatAxisPrice(price: Double): String = when {
+    abs(price) >= 10_000.0 -> String.format(Locale.US, "%.1f", price)
+    abs(price) >= 100.0 -> String.format(Locale.US, "%.2f", price)
+    abs(price) >= 1.0 -> String.format(Locale.US, "%.2f", price)
+    else -> String.format(Locale.US, "%.4f", price)
+}
+
+private fun toHeikinAshi(src: List<Candle>): List<Candle> {
+    if (src.isEmpty()) return src
+    val out = ArrayList<Candle>(src.size)
+    var prevOpen = (src[0].open + src[0].close) / 2.0
+    var prevClose = (src[0].open + src[0].high + src[0].low + src[0].close) / 4.0
+    for (i in src.indices) {
+        val c = src[i]
+        val haClose = (c.open + c.high + c.low + c.close) / 4.0
+        val haOpen = if (i == 0) (c.open + c.close) / 2.0 else (prevOpen + prevClose) / 2.0
+        val haHigh = maxOf(c.high, haOpen, haClose)
+        val haLow = minOf(c.low, haOpen, haClose)
+        out.add(c.copy(open = haOpen, high = haHigh, low = haLow, close = haClose))
+        prevOpen = haOpen
+        prevClose = haClose
+    }
+    return out
+}
+
+/**
+ * Hardware-independent, zero-WebView native Jetpack Compose financial chart renderer.
+ *
+ * Guarantees immediate, crisp candlestick rendering across all Android devices and streaming
+ * emulators without WebView GPU compositing black-screens or CSP/file:// failures.
+ */
+@Composable
+fun NativeFinancialChartCanvas(
+    candles: List<Candle>,
+    isDarkTheme: Boolean,
+    chartStyle: GoChartStyle = GoChartStyle.CANDLES,
+    symbol: String = "",
+    timeframeLabel: String = "",
+    showHud: Boolean = false,
+    watermarkLabel: String = "",
+    sma20: List<Double?> = emptyList(),
+    showSma20: Boolean = false,
+    showVolume: Boolean = true,
+    showRenkoTrail: Boolean = false,
+    renkoBullLine: List<Double?> = emptyList(),
+    renkoBearLine: List<Double?> = emptyList(),
+    lipiOverlays: List<LipiPlotSeries> = emptyList(),
+    priceLines: List<ChartPriceLineSpec> = emptyList(),
+    zoneBoxes: List<ChartZoneBoxSpec> = emptyList(),
+    compiledDrawings: CompiledDrawingSet = CompiledDrawingSet(),
+    tradeLines: List<GoChartTradeLine> = emptyList(),
+    fitContentSignal: Int = 0,
+    onCrosshairCandle: (Candle, Boolean) -> Unit = { _, _ -> },
+    onPriceTap: (x: Float, y: Float, price: Double, timeSec: Long) -> Unit = { _, _, _, _ -> },
+    onLastPriceTapped: (Double) -> Unit = {},
+    onVisibleRangeChanged: (from: Double, to: Double) -> Unit = { _, _ -> },
+    modifier: Modifier = Modifier
+) {
+    val displayCandles = remember(candles, chartStyle) {
+        val clean = candles.filter {
+            it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() && it.close > 0.0
+        }
+        if (chartStyle == GoChartStyle.HEIKIN_ASHI) toHeikinAshi(clean) else clean
+    }
+
+    var visibleCount by remember { mutableIntStateOf(65) }
+    var rightOffset by remember { mutableFloatStateOf(0f) }
+    var crosshairPos by remember { mutableStateOf<Offset?>(null) }
+
+    // Latest plot bounds for accurate tap-to-price conversion
+    var lastPadTop by remember { mutableFloatStateOf(16f) }
+    var lastPriceH by remember { mutableFloatStateOf(100f) }
+    var lastPadLeft by remember { mutableFloatStateOf(8f) }
+    var lastPlotW by remember { mutableFloatStateOf(200f) }
+    var lastMinPrice by remember { mutableStateOf(0.0) }
+    var lastMaxPrice by remember { mutableStateOf(1.0) }
+    var lastStartIdx by remember { mutableIntStateOf(0) }
+    var lastSliceSize by remember { mutableIntStateOf(0) }
+
+    val latestCrosshairCb by rememberUpdatedState(onCrosshairCandle)
+    val latestPriceTapCb by rememberUpdatedState(onPriceTap)
+    val latestLastPriceCb by rememberUpdatedState(onLastPriceTapped)
+    val latestRangeCb by rememberUpdatedState(onVisibleRangeChanged)
+    val latestDisplayCandles by rememberUpdatedState(displayCandles)
+
+    // Reset viewport cleanly on explicit fitContentSignal or symbol switch
+    LaunchedEffect(fitContentSignal, symbol) {
+        visibleCount = min(80, max(30, displayCandles.size.coerceAtLeast(30)))
+        rightOffset = 0f
+        crosshairPos = null
+    }
+
+    // Emit latest candle into crosshair readout whenever candles update while not actively hovering
+    LaunchedEffect(displayCandles) {
+        val last = displayCandles.lastOrNull()
+        if (last != null && crosshairPos == null) {
+            latestCrosshairCb(last, false)
+        }
+        val vis = max(12, min(displayCandles.size, visibleCount))
+        val end = displayCandles.size.toDouble()
+        val start = max(0.0, end - vis)
+        if (displayCandles.isNotEmpty()) {
+            latestRangeCb(start, end)
+        }
+    }
+
+    val bgColor = if (isDarkTheme) Color(0xFF0B1220) else Color(0xFFF8FAFC)
+    val gridColor = if (isDarkTheme) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+    val axisTextArgb = if (isDarkTheme) android.graphics.Color.parseColor("#94A3B8") else android.graphics.Color.parseColor("#475569")
+    val strongTextArgb = if (isDarkTheme) android.graphics.Color.parseColor("#F8FAFC") else android.graphics.Color.parseColor("#0F172A")
+    val hudBgColor = if (isDarkTheme) Color(0xDD0F172A) else Color(0xE8FFFFFF)
+    val bullColor = if (isDarkTheme) Color(0xFF26A69A) else Color(0xFF0F9D82)
+    val bearColor = if (isDarkTheme) Color(0xFFEF5350) else Color(0xFFE02F3F)
+    val lineSeriesColor = if (isDarkTheme) Color(0xFF38BDF8) else Color(0xFF0284C7)
+    val crosshairColor = if (isDarkTheme) Color(0x9994A3B8) else Color(0x99475569)
+
+    Box(
+        modifier = modifier
+            .background(bgColor)
+            .semantics {
+                contentDescription = if (symbol.isNotBlank()) "$symbol interactive price chart" else "Interactive candlestick chart"
+            }
+            .pointerInput(Unit) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val bars = latestDisplayCandles
+                    if (bars.isEmpty()) return@detectTransformGestures
+                    if (zoom != 1f && zoom.isFinite() && zoom > 0.2f) {
+                        val nextVis = (visibleCount / zoom).roundToInt().coerceIn(14, max(14, min(220, bars.size)))
+                        visibleCount = nextVis
+                    }
+                    if (abs(pan.x) > 0.5f) {
+                        val pw = max(80f, lastPlotW)
+                        val barsPerPx = visibleCount.toFloat() / pw
+                        val maxOff = max(0, bars.size - min(bars.size, visibleCount)).toFloat()
+                        rightOffset = (rightOffset + pan.x * barsPerPx).coerceIn(0f, maxOff)
+                    }
+                    val vis = max(12, min(bars.size, visibleCount))
+                    val endIdx = bars.size - rightOffset.roundToInt().coerceIn(0, max(0, bars.size - vis))
+                    val startIdx = max(0, endIdx - vis)
+                    latestRangeCb(startIdx.toDouble(), endIdx.toDouble())
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val bars = latestDisplayCandles
+                    if (bars.isEmpty()) return@detectTapGestures
+                    crosshairPos = offset
+                    val plotRight = lastPadLeft + lastPlotW
+                    val lastBar = bars.last()
+                    // Right-axis tap near last price
+                    if (offset.x >= plotRight) {
+                        latestLastPriceCb(lastBar.close)
+                        return@detectTapGestures
+                    }
+                    if (lastPriceH > 1f && lastMaxPrice > lastMinPrice) {
+                        val clampedY = offset.y.coerceIn(lastPadTop, lastPadTop + lastPriceH)
+                        val ratio = ((clampedY - lastPadTop) / lastPriceH).toDouble()
+                        val tappedPrice = lastMaxPrice - ratio * (lastMaxPrice - lastMinPrice)
+                        val stepX = lastPlotW / max(1, lastSliceSize)
+                        val localIdx = ((offset.x - lastPadLeft) / stepX).toInt()
+                            .coerceIn(0, max(0, lastSliceSize - 1))
+                        val globalIdx = (lastStartIdx + localIdx).coerceIn(0, bars.lastIndex)
+                        val tappedBar = bars[globalIdx]
+                        latestCrosshairCb(tappedBar, true)
+                        if (tappedPrice.isFinite() && tappedPrice > 0.0) {
+                            latestPriceTapCb(offset.x, offset.y, tappedPrice, tappedBar.timestamp.epochSecond)
+                        }
+                    }
+                }
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            if (w <= 4f || h <= 4f) return@Canvas
+
+            val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = axisTextArgb
+                textSize = 10.dp.toPx()
+                typeface = Typeface.MONOSPACE
+            }
+            val hudPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = strongTextArgb
+                textSize = 10.5.dp.toPx()
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            }
+            val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.WHITE
+                textSize = 9.5.dp.toPx()
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            }
+
+            if (displayCandles.isEmpty()) {
+                drawIntoCanvas { canvas ->
+                    axisPaint.textAlign = Paint.Align.CENTER
+                    axisPaint.textSize = 12.dp.toPx()
+                    val msg = if (symbol.isNotBlank()) "Loading $symbol candles…" else "Loading chart candles…"
+                    canvas.nativeCanvas.drawText(msg, w / 2f, h / 2f, axisPaint)
+                }
+                return@Canvas
+            }
+
+            val padTop = if (showHud) 30.dp.toPx() else 12.dp.toPx()
+            val padBottom = 22.dp.toPx()
+            val padLeft = 6.dp.toPx()
+            val padRight = 64.dp.toPx()
+            val plotW = (w - padLeft - padRight).coerceAtLeast(40f)
+            val plotH = (h - padTop - padBottom).coerceAtLeast(40f)
+            val volH = if (showVolume) plotH * 0.19f else 0f
+            val priceH = (plotH - volH - if (showVolume) 6.dp.toPx() else 0f).coerceAtLeast(24f)
+
+            val visCount = max(12, min(displayCandles.size, visibleCount))
+            val maxOff = max(0, displayCandles.size - visCount)
+            val rightOff = rightOffset.roundToInt().coerceIn(0, maxOff)
+            val endIdx = displayCandles.size - rightOff
+            val startIdx = max(0, endIdx - visCount)
+            val slice = displayCandles.subList(startIdx, endIdx)
+            if (slice.isEmpty()) return@Canvas
+
+            var minPrice = Double.POSITIVE_INFINITY
+            var maxPrice = Double.NEGATIVE_INFINITY
+            var maxVol = 1.0
+            for (c in slice) {
+                if (c.low < minPrice) minPrice = c.low
+                if (c.high > maxPrice) maxPrice = c.high
+                if (c.volume.isFinite() && c.volume > maxVol) maxVol = c.volume
+            }
+            if (showSma20) {
+                for (i in startIdx until endIdx) {
+                    val v = sma20.getOrNull(i)
+                    if (v != null && v.isFinite()) {
+                        minPrice = min(minPrice, v)
+                        maxPrice = max(maxPrice, v)
+                    }
+                }
+            }
+            lipiOverlays.filter { it.isOverlay }.forEach { plot ->
+                for (i in startIdx until endIdx) {
+                    val v = plot.values.getOrNull(i)
+                    if (v != null && v.isFinite()) {
+                        minPrice = min(minPrice, v)
+                        maxPrice = max(maxPrice, v)
+                    }
+                }
+            }
+            if (!minPrice.isFinite() || !maxPrice.isFinite() || maxPrice <= minPrice) {
+                val mid = slice.last().close.coerceAtLeast(1.0)
+                minPrice = mid * 0.99
+                maxPrice = mid * 1.01
+            }
+            val rangePad = (maxPrice - minPrice) * 0.08
+            minPrice -= rangePad
+            maxPrice += rangePad
+
+            // Persist plot metrics for tap-to-price accuracy
+            lastPadTop = padTop
+            lastPriceH = priceH
+            lastPadLeft = padLeft
+            lastPlotW = plotW
+            lastMinPrice = minPrice
+            lastMaxPrice = maxPrice
+            lastStartIdx = startIdx
+            lastSliceSize = slice.size
+
+            val stepX = plotW / max(1, slice.size).toFloat()
+            fun xAt(localIdx: Int): Float = padLeft + (localIdx + 0.5f) * stepX
+            fun yAt(price: Double): Float =
+                padTop + priceH * (1f - ((price - minPrice) / (maxPrice - minPrice)).toFloat())
+
+            // 1. Horizontal price grid + right price axis divider & labels
+            val gridCount = 4
+            for (g in 0..gridCount) {
+                val y = padTop + (priceH * g) / gridCount.toFloat()
+                val pxVal = maxPrice - ((maxPrice - minPrice) * g) / gridCount.toDouble()
+                drawLine(
+                    color = gridColor,
+                    start = Offset(padLeft, y),
+                    end = Offset(padLeft + plotW, y),
+                    strokeWidth = 1f
+                )
+                drawIntoCanvas { canvas ->
+                    axisPaint.textAlign = Paint.Align.LEFT
+                    canvas.nativeCanvas.drawText(
+                        formatAxisPrice(pxVal),
+                        padLeft + plotW + 5.dp.toPx(),
+                        y + 3.dp.toPx(),
+                        axisPaint
+                    )
+                }
+            }
+            // Right axis vertical divider
+            drawLine(
+                color = gridColor,
+                start = Offset(padLeft + plotW, padTop),
+                end = Offset(padLeft + plotW, padTop + plotH),
+                strokeWidth = 1f
+            )
+
+            // 2. Time axis labels at bottom
+            val spanSec = abs(slice.last().timestamp.epochSecond - slice.first().timestamp.epochSecond)
+            val timeFmt = if (spanSec > 86_400L * 2L) AXIS_DATE_FMT else AXIS_TIME_FMT
+            val labelSlots = 4
+            for (s in 0 until labelSlots) {
+                val idx = ((slice.size - 1) * s / max(1, labelSlots - 1)).coerceIn(0, slice.lastIndex)
+                val x = xAt(idx)
+                val tsText = timeFmt.format(slice[idx].timestamp.atZone(MarketClock.IST_ZONE))
+                drawIntoCanvas { canvas ->
+                    axisPaint.textAlign = Paint.Align.CENTER
+                    canvas.nativeCanvas.drawText(tsText, x, h - 6.dp.toPx(), axisPaint)
+                }
+            }
+
+            // 3. Shaded Zone Boxes (from LightweightChart zoneBoxes and GoCharting drawings)
+            zoneBoxes.forEach { box ->
+                val yHi = yAt(box.high).coerceIn(padTop, padTop + priceH)
+                val yLo = yAt(box.low).coerceIn(padTop, padTop + priceH)
+                val zColor = parseHexColorOr(box.colorHex, Color(0xFF2962FF))
+                val top = min(yHi, yLo)
+                val rectH = max(2f, abs(yLo - yHi))
+                drawRect(
+                    color = zColor.copy(alpha = 0.16f),
+                    topLeft = Offset(padLeft, top),
+                    size = Size(plotW, rectH)
+                )
+                drawRect(
+                    color = zColor.copy(alpha = 0.7f),
+                    topLeft = Offset(padLeft, top),
+                    size = Size(plotW, rectH),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+            }
+            compiledDrawings.zones.forEach { z ->
+                val yHi = yAt(z.priceHigh.toDouble()).coerceIn(padTop, padTop + priceH)
+                val yLo = yAt(z.priceLow.toDouble()).coerceIn(padTop, padTop + priceH)
+                val zColor = parseHexColorOr(z.colorHex, Color(0xFFEC4899))
+                val top = min(yHi, yLo)
+                val rectH = max(2f, abs(yLo - yHi))
+                drawRect(
+                    color = zColor.copy(alpha = 0.16f),
+                    topLeft = Offset(padLeft, top),
+                    size = Size(plotW, rectH)
+                )
+                drawRect(
+                    color = zColor,
+                    topLeft = Offset(padLeft, top),
+                    size = Size(plotW, rectH),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+            }
+
+            // 4. Volume Histogram
+            val barW = max(2f, stepX * 0.66f)
+            if (showVolume && volH > 4f) {
+                val volBottom = padTop + plotH
+                for (i in slice.indices) {
+                    val c = slice[i]
+                    val ratio = ((c.volume.coerceAtLeast(0.0)) / maxVol).toFloat().coerceIn(0f, 1f)
+                    val vh = ratio * volH
+                    if (vh > 0.5f) {
+                        val isUp = c.close >= c.open
+                        drawRect(
+                            color = (if (isUp) bullColor else bearColor).copy(alpha = 0.30f),
+                            topLeft = Offset(xAt(i) - barW / 2f, volBottom - vh),
+                            size = Size(barW, vh)
+                        )
+                    }
+                }
+            }
+
+            // 5. Candles or Line Series
+            if (chartStyle == GoChartStyle.LINE) {
+                val linePath = Path()
+                slice.forEachIndexed { i, c ->
+                    val x = xAt(i)
+                    val y = yAt(c.close)
+                    if (i == 0) linePath.moveTo(x, y) else linePath.lineTo(x, y)
+                }
+                drawPath(
+                    path = linePath,
+                    color = lineSeriesColor,
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            } else {
+                val wickStroke = max(1.2f, 1.2.dp.toPx())
+                for (i in slice.indices) {
+                    val c = slice[i]
+                    val cx = xAt(i)
+                    val isUp = c.close >= c.open
+                    val col = if (isUp) bullColor else bearColor
+                    // High-Low wick
+                    drawLine(
+                        color = col,
+                        start = Offset(cx, yAt(c.high)),
+                        end = Offset(cx, yAt(c.low)),
+                        strokeWidth = wickStroke
+                    )
+                    // Open-Close body
+                    val yO = yAt(c.open)
+                    val yC = yAt(c.close)
+                    val top = min(yO, yC)
+                    val bodyH = max(2f, abs(yC - yO))
+                    drawRect(
+                        color = col,
+                        topLeft = Offset(cx - barW / 2f, top),
+                        size = Size(barW, bodyH)
+                    )
+                }
+            }
+
+            // Helper for line overlays
+            fun drawOverlaySeries(values: List<Double?>, color: Color, widthDp: Float = 1.7f) {
+                if (values.isEmpty()) return
+                val path = Path()
+                var started = false
+                for (i in slice.indices) {
+                    val v = values.getOrNull(startIdx + i)
+                    if (v != null && v.isFinite()) {
+                        val x = xAt(i)
+                        val y = yAt(v)
+                        if (!started) {
+                            path.moveTo(x, y)
+                            started = true
+                        } else {
+                            path.lineTo(x, y)
+                        }
+                    } else {
+                        started = false
+                    }
+                }
+                if (started) {
+                    drawPath(
+                        path = path,
+                        color = color,
+                        style = Stroke(width = widthDp.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
+            }
+
+            // 6. SMA20, Renko Trails & Lipi Overlays
+            if (showSma20) {
+                drawOverlaySeries(sma20, Color(0xFFFACC15), 1.8f)
+            }
+            if (showRenkoTrail) {
+                drawOverlaySeries(renkoBullLine, Color(0xFF00E676), 2.0f)
+                drawOverlaySeries(renkoBearLine, Color(0xFFFF5252), 2.0f)
+            }
+            lipiOverlays.filter { it.isOverlay }.forEach { plot ->
+                drawOverlaySeries(plot.values, parseHexColorOr(plot.colorHex, Color(0xFF38BDF8)), 1.8f)
+            }
+
+            // 7. Trendlines & Compiled Drawing Horizontal Levels
+            compiledDrawings.horizontalLevels.forEach { lvl ->
+                val y = yAt(lvl.price.toDouble())
+                if (y in (padTop - 4f)..(padTop + priceH + 4f)) {
+                    val c = parseHexColorOr(lvl.colorHex, Color(0xFFF59E0B))
+                    drawLine(
+                        color = c,
+                        start = Offset(padLeft, y),
+                        end = Offset(padLeft + plotW, y),
+                        strokeWidth = 1.3.dp.toPx(),
+                        pathEffect = if (lvl.dashed) PathEffect.dashPathEffect(floatArrayOf(10f, 8f)) else null
+                    )
+                }
+            }
+            compiledDrawings.trendSegments.forEach { seg ->
+                fun closestIdx(sec: Long): Int {
+                    var best = 0
+                    var bestDiff = Long.MAX_VALUE
+                    for (i in slice.indices) {
+                        val d = abs(slice[i].timestamp.epochSecond - sec)
+                        if (d < bestDiff) {
+                            bestDiff = d
+                            best = i
+                        }
+                    }
+                    return best
+                }
+                val i1 = closestIdx(seg.timeStartSec)
+                val i2 = closestIdx(seg.timeEndSec)
+                val x1 = xAt(i1)
+                val y1 = yAt(seg.priceStart.toDouble())
+                var x2 = xAt(i2)
+                var y2 = yAt(seg.priceEnd.toDouble())
+                if (seg.extendRight && x2 > x1) {
+                    val slope = (y2 - y1) / (x2 - x1)
+                    x2 = padLeft + plotW
+                    y2 = y1 + slope * (x2 - x1)
+                }
+                drawLine(
+                    color = parseHexColorOr(seg.colorHex, Color(0xFF38BDF8)),
+                    start = Offset(x1, y1),
+                    end = Offset(x2, y2),
+                    strokeWidth = 1.7.dp.toPx()
+                )
+            }
+
+            // 8. Price Lines (from LightweightChartWebView) & Trade Lines (from GoCharting)
+            fun drawLabeledPriceLine(price: Double, label: String, color: Color, dashed: Boolean, strokeDp: Float) {
+                if (!price.isFinite()) return
+                val y = yAt(price)
+                if (y < padTop - 4f || y > padTop + priceH + 4f) return
+                drawLine(
+                    color = color,
+                    start = Offset(padLeft, y),
+                    end = Offset(padLeft + plotW, y),
+                    strokeWidth = strokeDp.dp.toPx(),
+                    pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(10f, 7f)) else null
+                )
+                val tagText = label.ifBlank { formatAxisPrice(price) }
+                val tw = pillPaint.measureText(tagText) + 10.dp.toPx()
+                val pillH = 14.dp.toPx()
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(padLeft + 4.dp.toPx(), (y - pillH - 2f).coerceAtLeast(padTop)),
+                    size = Size(min(plotW - 8f, tw), pillH),
+                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                )
+                drawIntoCanvas { canvas ->
+                    pillPaint.textAlign = Paint.Align.LEFT
+                    canvas.nativeCanvas.drawText(
+                        tagText,
+                        padLeft + 9.dp.toPx(),
+                        (y - 5f).coerceAtLeast(padTop + 10.dp.toPx()),
+                        pillPaint
+                    )
+                }
+                // Right axis badge
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(padLeft + plotW + 2.dp.toPx(), y - 8.dp.toPx()),
+                    size = Size(padRight - 4.dp.toPx(), 16.dp.toPx()),
+                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                )
+                drawIntoCanvas { canvas ->
+                    pillPaint.textAlign = Paint.Align.LEFT
+                    canvas.nativeCanvas.drawText(
+                        formatAxisPrice(price),
+                        padLeft + plotW + 5.dp.toPx(),
+                        y + 3.dp.toPx(),
+                        pillPaint
+                    )
+                }
+            }
+
+            priceLines.forEach { pl ->
+                drawLabeledPriceLine(
+                    price = pl.price,
+                    label = pl.title,
+                    color = parseHexColorOr(pl.colorHex, Color(0xFFF59E0B)),
+                    dashed = true,
+                    strokeDp = 1.3f
+                )
+            }
+            tradeLines.forEach { tl ->
+                drawLabeledPriceLine(
+                    price = tl.price,
+                    label = tl.label,
+                    color = parseHexColorOr(tl.colorHex, Color(0xFF38BDF8)),
+                    dashed = tl.dashed,
+                    strokeDp = tl.lineWidth.toFloat().coerceIn(1.2f, 2.5f)
+                )
+            }
+
+            // 9. Live LTP dashed line + right-axis price pill
+            val lastBar = slice.last()
+            val ltpColor = if (lastBar.close >= lastBar.open) bullColor else bearColor
+            val ltpY = yAt(lastBar.close).coerceIn(padTop, padTop + priceH)
+            drawLine(
+                color = ltpColor.copy(alpha = 0.72f),
+                start = Offset(padLeft, ltpY),
+                end = Offset(padLeft + plotW, ltpY),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+            )
+            drawRoundRect(
+                color = ltpColor,
+                topLeft = Offset(padLeft + plotW + 2.dp.toPx(), ltpY - 8.dp.toPx()),
+                size = Size(padRight - 4.dp.toPx(), 16.dp.toPx()),
+                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+            )
+            drawIntoCanvas { canvas ->
+                pillPaint.textAlign = Paint.Align.LEFT
+                canvas.nativeCanvas.drawText(
+                    formatAxisPrice(lastBar.close),
+                    padLeft + plotW + 5.dp.toPx(),
+                    ltpY + 3.dp.toPx(),
+                    pillPaint
+                )
+            }
+
+            // 10. Crosshair & Focus Candle HUD
+            var focusIdx = slice.lastIndex
+            crosshairPos?.let { pos ->
+                if (pos.x in padLeft..(padLeft + plotW) && pos.y in padTop..(padTop + priceH)) {
+                    focusIdx = ((pos.x - padLeft) / stepX).toInt().coerceIn(0, slice.lastIndex)
+                    val cx = xAt(focusIdx)
+                    val cy = pos.y.coerceIn(padTop, padTop + priceH)
+                    drawLine(
+                        color = crosshairColor,
+                        start = Offset(cx, padTop),
+                        end = Offset(cx, padTop + plotH),
+                        strokeWidth = 1f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                    )
+                    drawLine(
+                        color = crosshairColor,
+                        start = Offset(padLeft, cy),
+                        end = Offset(padLeft + plotW, cy),
+                        strokeWidth = 1f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                    )
+                }
+            }
+
+            if (showHud) {
+                val fc = slice[focusIdx]
+                val hudText = buildString {
+                    if (symbol.isNotBlank()) append("$symbol ")
+                    if (timeframeLabel.isNotBlank()) append("$timeframeLabel  ")
+                    append("O:${formatAxisPrice(fc.open)} H:${formatAxisPrice(fc.high)} L:${formatAxisPrice(fc.low)} C:${formatAxisPrice(fc.close)}")
+                }
+                val hudW = min(plotW - 4f, hudPaint.measureText(hudText) + 14.dp.toPx())
+                drawRoundRect(
+                    color = hudBgColor,
+                    topLeft = Offset(padLeft, 4.dp.toPx()),
+                    size = Size(hudW, 20.dp.toPx()),
+                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                )
+                drawIntoCanvas { canvas ->
+                    hudPaint.textAlign = Paint.Align.LEFT
+                    canvas.nativeCanvas.drawText(hudText, padLeft + 6.dp.toPx(), 17.dp.toPx(), hudPaint)
+                }
+            }
+
+            if (watermarkLabel.isNotBlank()) {
+                drawIntoCanvas { canvas ->
+                    axisPaint.textAlign = Paint.Align.LEFT
+                    axisPaint.color = axisTextArgb
+                    canvas.nativeCanvas.drawText(watermarkLabel, padLeft + 6.dp.toPx(), padTop + plotH - 4.dp.toPx(), axisPaint)
+                }
+            }
+        }
+    }
+}

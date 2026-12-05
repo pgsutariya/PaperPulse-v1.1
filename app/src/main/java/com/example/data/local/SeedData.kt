@@ -219,6 +219,18 @@ object SeedData {
             expiryLabel = "PERP"
         ),
         instrument(
+            symbol = "ETHUSDT-PERP",
+            displayName = "Ethereum Perpetual Futures",
+            segment = MarketSegment.CRYPTO,
+            type = InstrumentType.FUTURES,
+            lotSize = 1,
+            tickSize = "0.10",
+            ltp = "3248.40",
+            prevClose = "3124.00",
+            volume = 184_200L,
+            expiryLabel = "PERP"
+        ),
+        instrument(
             symbol = "BTC-26NOV-95000C",
             displayName = "BTC 95000 Call Option",
             segment = MarketSegment.CRYPTO,
@@ -438,6 +450,68 @@ object SeedData {
             expiryLabel = "26 Nov 2026",
             strikePrice = "1900.00",
             optionType = OptionType.CE
+        )
+    )
+
+    /**
+     * Major Indian Indices Spot instruments (NIFTY 50, BANK NIFTY, FIN NIFTY, SENSEX, MIDCAP NIFTY).
+     * Automatically upserted for existing installations in `MarketDataRepositoryImpl.ensureSeeded()`.
+     */
+    fun spotIndexInstruments(): List<InstrumentEntity> = listOf(
+        instrument(
+            symbol = "NIFTY",
+            displayName = "NIFTY 50 Spot Index",
+            segment = MarketSegment.NSE,
+            type = InstrumentType.STOCK,
+            lotSize = 25,
+            tickSize = "0.05",
+            ltp = "24435.50",
+            prevClose = "24318.20",
+            volume = 342_500_000L
+        ),
+        instrument(
+            symbol = "BANKNIFTY",
+            displayName = "NIFTY BANK Spot Index",
+            segment = MarketSegment.NSE,
+            type = InstrumentType.STOCK,
+            lotSize = 15,
+            tickSize = "0.05",
+            ltp = "52080.00",
+            prevClose = "51865.40",
+            volume = 188_900_000L
+        ),
+        instrument(
+            symbol = "FINNIFTY",
+            displayName = "NIFTY FIN SERVICE Spot Index",
+            segment = MarketSegment.NSE,
+            type = InstrumentType.STOCK,
+            lotSize = 25,
+            tickSize = "0.05",
+            ltp = "23842.60",
+            prevClose = "23750.10",
+            volume = 64_200_000L
+        ),
+        instrument(
+            symbol = "SENSEX",
+            displayName = "BSE SENSEX Spot Index",
+            segment = MarketSegment.BSE,
+            type = InstrumentType.STOCK,
+            lotSize = 10,
+            tickSize = "0.05",
+            ltp = "80245.30",
+            prevClose = "79890.00",
+            volume = 112_400_000L
+        ),
+        instrument(
+            symbol = "MIDCPNIFTY",
+            displayName = "NIFTY MIDCAP SELECT Spot Index",
+            segment = MarketSegment.NSE,
+            type = InstrumentType.STOCK,
+            lotSize = 50,
+            tickSize = "0.05",
+            ltp = "12685.40",
+            prevClose = "12598.75",
+            volume = 51_800_000L
         )
     )
 

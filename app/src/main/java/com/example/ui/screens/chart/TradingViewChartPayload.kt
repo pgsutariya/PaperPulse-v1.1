@@ -13,6 +13,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Selectable rendering engine for the chart panel ('panel-chart'). */
 enum class ChartEngineMode(val label: String) {
@@ -128,7 +129,8 @@ object TradingViewChartPayloadBuilder {
         chartStyle: TvChartStyle,
         logScale: Boolean,
         magnetCrosshair: Boolean,
-        isDarkTheme: Boolean = true
+        isDarkTheme: Boolean = true,
+        tradeOverlayLines: List<ChartTradeOverlayLine> = emptyList()
     ): TvChartPayload {
         // TradingView Lightweight Charts strictly requires ascending, unique epoch-second timestamps.
         // Deduplicate by timestamp (keeping the latest bar for any collision) and map original index -> epochSec.
@@ -406,6 +408,17 @@ object TradingViewChartPayloadBuilder {
                         dashed = true
                     )
                 }
+            }
+        }
+        tradeOverlayLines.forEach { line ->
+            if (line.price.isFinite() && line.price > 0.0) {
+                priceLines += TvPriceLinePayload(
+                    price = line.price,
+                    title = line.label,
+                    color = line.colorHex,
+                    lineWidth = line.lineWidth.roundToInt().coerceIn(1, 3),
+                    dashed = line.dashed
+                )
             }
         }
 

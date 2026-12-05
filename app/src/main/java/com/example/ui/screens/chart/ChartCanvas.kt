@@ -28,6 +28,8 @@ import com.example.domain.analysis.LiquidityStatus
 import com.example.domain.analysis.SetupState
 import com.example.domain.analysis.ZoneKind
 import com.example.domain.engine.MarketClock
+import com.example.domain.orderflow.AmdPocAnalysis
+import com.example.domain.orderflow.AmdSetupStage
 import com.example.domain.signal.SignalDirection
 import java.time.Duration
 import java.util.Locale
@@ -190,14 +192,33 @@ fun PriceChartCanvas(
     onPatternTap: (String) -> Unit = {},
     onMeasureTap: (Int) -> Unit = {},
     onPinchZoom: (Float) -> Unit = {},
-    onPanBars: (Int) -> Unit = {}
+    onPanBars: (Int) -> Unit = {},
+    tradeOverlayLines: List<ChartTradeOverlayLine> = emptyList(),
+    pricePickActive: Boolean = false,
+    onPriceTap: (Double) -> Unit = {},
+    amdPocAnalysis: AmdPocAnalysis? = null
 ) {
     val tm = rememberTextMeasurer()
     var crosshairIndex by remember(analysis.candles.size, measureMode) { mutableStateOf<Int?>(null) }
+    val priceBoundsRef = remember { doubleArrayOf(0.0, 0.0, 0.0, 0.0) } // [hi, lo, topHudH, plotH]
 
     val interactiveModifier = modifier
-        .pointerInput(measureMode, window.start, window.end, overlays.chartPatterns, analysis.chartPatterns) {
+        .pointerInput(measureMode, pricePickActive, window.start, window.end, overlays.chartPatterns, analysis.chartPatterns) {
             detectTapGestures { offset ->
+                if (pricePickActive) {
+                    val hi = priceBoundsRef[0]
+                    val lo = priceBoundsRef[1]
+                    val topHudH = priceBoundsRef[2].toFloat()
+                    val plotH = priceBoundsRef[3].toFloat()
+                    if (hi > lo && plotH > 10f) {
+                        val frac = ((offset.y - topHudH) / plotH).coerceIn(0f, 1f)
+                        val tappedPrice = hi - frac * (hi - lo)
+                        if (tappedPrice.isFinite() && tappedPrice > 0.0) {
+                            onPriceTap(tappedPrice)
+                            return@detectTapGestures
+                        }
+                    }
+                }
                 val axisW = AXIS_DP.dp.toPx()
                 val chartW = (size.width - axisW).coerceAtLeast(1f)
                 val barW = chartW / window.count
@@ -266,6 +287,10 @@ fun PriceChartCanvas(
         val pad = (hi - lo).coerceAtLeast(hi * 0.001) * 0.09
         hi += pad
         lo -= pad
+        priceBoundsRef[0] = hi
+        priceBoundsRef[1] = lo
+        priceBoundsRef[2] = topHudH.toDouble()
+        priceBoundsRef[3] = plotH.toDouble()
         val span = (hi - lo).coerceAtLeast(1e-9)
         val xOf: (Int) -> Float = { i -> ((i - window.start) + 0.5f) * barW }
         val yOf: (Double) -> Float = { p -> topHudH + ((hi - p) / span * plotH).toFloat() }
@@ -818,6 +843,115 @@ fun PriceChartCanvas(
                 }
         }
 
+        // AMD + Fixed Range Volume Profile (FRVP) + Side-by-Side Delta Profile + POC Retest Overlay
+        val amd = amdPocAnalysis
+        if (overlays.amdFrvpDelta && amd != null && amd.profile.bins.isNotEmpty() && amd.compatibility.directChartingWorks) {
+            val sIdx = amd.rangeStartIndex.coerceIn(window.start, (window.end - 1).coerceAtLeast(window.start))
+            val eIdx = amd.rangeEndIndex.coerceIn(sIdx, (window.end - 1).coerceAtLeast(sIdx))
+            val boxLeftX = xOf(sIdx) - barW * 0.5f
+            val boxRightX = xOf(eIdx) + barW * 0.5f
+            val boxW = (boxRightX - boxLeftX).coerceAtLeast(24f)
+            val boxTopY = yOf(amd.rangeHigh).coerceIn(topHudH, plotBottom)
+            val boxBotY = yOf(amd.rangeLow).coerceIn(boxTopY + 4f, plotBottom)
+
+            drawRect(
+                color = palette.primary.copy(alpha = 0.09f),
+                topLeft = Offset(boxLeftX, boxTopY),
+                size = Size(boxW, (boxBotY - boxTopY).coerceAtLeast(4f))
+            )
+            drawRect(
+                color = palette.primary.copy(alpha = 0.45f),
+                topLeft = Offset(boxLeftX, boxTopY),
+                size = Size(boxW, (boxBotY - boxTopY).coerceAtLeast(4f)),
+                style = Stroke(1.1f)
+            )
+            safeText(tm, "ACCUMULATION", boxLeftX + 4f, (boxTopY - 12f).coerceAtLeast(topHudH), palette.primary, sizeSp = 8, bold = true)
+
+            val bins = amd.profile.bins
+            val maxBinVol = bins.maxOf { it.totalVolume }.coerceAtLeast(1e-6)
+            val maxBinDelta = bins.maxOf { abs(it.delta) }.coerceAtLeast(1e-6)
+            val vpMaxW = (boxW * 0.46f).coerceIn(14f, chartW * 0.24f)
+            val deltaMaxW = (boxW * 0.34f).coerceIn(10f, chartW * 0.16f)
+            val deltaEnabled = amd.compatibility.deltaProfileEnabled
+
+            bins.forEach { bin ->
+                val yHigh = yOf(bin.priceHigh).coerceIn(topHudH, plotBottom)
+                val yLow = yOf(bin.priceLow).coerceIn(yHigh + 1f, plotBottom)
+                val bh = (yLow - yHigh - 0.8f).coerceAtLeast(1.4f)
+                val volW = ((bin.totalVolume / maxBinVol) * vpMaxW).toFloat().coerceAtLeast(1.5f)
+                val vpCol = when {
+                    bin.isPoc -> palette.amber.copy(alpha = 0.88f)
+                    bin.inValueArea -> palette.primary.copy(alpha = 0.40f)
+                    else -> palette.muted.copy(alpha = 0.22f)
+                }
+                drawRect(vpCol, Offset(boxLeftX + 1f, yHigh), Size(volW, bh))
+
+                if (deltaEnabled && abs(bin.delta) > 0.0) {
+                    val dW = ((abs(bin.delta) / maxBinDelta) * deltaMaxW).toFloat().coerceAtLeast(1.5f)
+                    val dCol = (if (bin.delta >= 0.0) palette.bull else palette.bear).copy(alpha = if (bin.isPoc) 0.80f else 0.50f)
+                    drawRect(dCol, Offset((boxRightX - dW - 1f).coerceAtLeast(boxLeftX), yHigh), Size(dW, bh))
+                }
+            }
+
+            val vahY = yOf(amd.profile.valueAreaHigh)
+            val valY = yOf(amd.profile.valueAreaLow)
+            if (vahY in topHudH..plotBottom) hLine(vahY, boxLeftX, chartW, palette.cyan.copy(alpha = 0.45f), 0.9f, dashed = true)
+            if (valY in topHudH..plotBottom) hLine(valY, boxLeftX, chartW, palette.cyan.copy(alpha = 0.45f), 0.9f, dashed = true)
+
+            val pocY = yOf(amd.profile.pocPrice)
+            if (pocY in topHudH..plotBottom) {
+                hLine(pocY, boxLeftX, chartW, palette.amber, 2.0f)
+                safeText(tm, "POC ${fmtPrice(amd.profile.pocPrice)}", (boxRightX + 4f).coerceAtMost(chartW - 68f), pocY - 12f, palette.amber, sizeSp = 8, bold = true)
+                drawAxisPricePill(tm, chartW, axisW, pocY, "POC ${fmtPrice(amd.profile.pocPrice)}", palette.amber, Color.Black)
+            }
+
+            val swIdx = amd.sweepIndex
+            val swPx = amd.sweepExtremePrice
+            if (swIdx != null && swPx != null && swIdx in window.start until window.end) {
+                val sx = xOf(swIdx)
+                val sy = yOf(swPx).coerceIn(topHudH + 4f, plotBottom - 4f)
+                val swCol = if (amd.sweepAbsorptionConfirmed) palette.cyan else palette.violet
+                drawCircle(swCol.copy(alpha = 0.30f), radius = 8f, center = Offset(sx, sy))
+                drawCircle(swCol, radius = 3.8f, center = Offset(sx, sy))
+                val swLabel = if (amd.sweepAbsorptionConfirmed) "SWEEP Δ ABSORBED" else "MANIP SWEEP"
+                safeText(tm, swLabel, (sx - 30f).coerceIn(4f, chartW - 88f), if (amd.direction == SignalDirection.LONG) sy + 4f else sy - 14f, swCol, sizeSp = 8, bold = true)
+            }
+
+            val rtIdx = amd.retestIndex
+            if (rtIdx != null && rtIdx in window.start until window.end) {
+                val rx = xOf(rtIdx)
+                val ry = pocY.coerceIn(topHudH + 6f, plotBottom - 6f)
+                val rCol = if (amd.retestDeltaVetoed) palette.bear else palette.bull
+                drawCircle(rCol.copy(alpha = 0.35f), radius = 9f, center = Offset(rx, ry))
+                drawCircle(rCol, radius = 4.2f, center = Offset(rx, ry))
+                val rTag = if (amd.retestDeltaVetoed) "Δ VETO" else "POC RETEST"
+                safeText(tm, rTag, (rx - 22f).coerceIn(4f, chartW - 70f), ry - 16f, rCol, sizeSp = 8, bold = true)
+            }
+
+            if (amd.stage != AmdSetupStage.INVALIDATED_DELTA_VETO && amd.stopLossPrice != null) {
+                val fromLineX = xOf((amd.sweepIndex ?: eIdx).coerceIn(window.start, window.end - 1))
+                val slY = yOf(amd.stopLossPrice)
+                if (slY in topHudH..plotBottom) {
+                    hLine(slY, fromLineX, chartW, palette.bear.copy(alpha = 0.85f), 1.3f, dashed = true)
+                    safeText(tm, "AMD SL", (chartW - 44f).coerceAtLeast(fromLineX), slY + 2f, palette.bear, sizeSp = 8, bold = true)
+                }
+                amd.target1Price?.let { t1 ->
+                    val t1Y = yOf(t1)
+                    if (t1Y in topHudH..plotBottom) {
+                        hLine(t1Y, fromLineX, chartW, palette.bull.copy(alpha = 0.72f), 1.1f, dashed = true)
+                        safeText(tm, "DIST T1", (chartW - 46f).coerceAtLeast(fromLineX), t1Y - 11f, palette.bull, sizeSp = 8)
+                    }
+                }
+                amd.target2Price?.let { t2 ->
+                    val t2Y = yOf(t2)
+                    if (t2Y in topHudH..plotBottom) {
+                        hLine(t2Y, fromLineX, chartW, palette.bull.copy(alpha = 0.88f), 1.2f, dashed = true)
+                        safeText(tm, "DIST T2", (chartW - 46f).coerceAtLeast(fromLineX), t2Y - 11f, palette.bull, sizeSp = 8, bold = true)
+                    }
+                }
+            }
+        }
+
         // Focused EMA crossover-retest setup levels
         val s = focusSetup
         if (overlays.setupLevels && s != null && s.state != SetupState.INVALIDATED && s.state != SetupState.EXPIRED) {
@@ -850,6 +984,28 @@ fun PriceChartCanvas(
                     if (idx < 2) {
                         drawAxisPricePill(tm, chartW, axisW, yy, fmtPrice(t.price), palette.bull.copy(alpha = 0.85f))
                     }
+                }
+            }
+        }
+
+        // Trade-on-Chart horizontal lines (open position avg, active/draft Entry, SL, Target)
+        tradeOverlayLines.forEach { tLine ->
+            if (tLine.price.isFinite() && tLine.price > 0.0) {
+                val ty = yOf(tLine.price)
+                if (ty in (topHudH + 2f)..(plotBottom - 2f)) {
+                    val lineCol = runCatching { Color(android.graphics.Color.parseColor(tLine.colorHex)) }
+                        .getOrDefault(palette.primary)
+                    hLine(ty, 0f, chartW, lineCol, width = tLine.lineWidth, dashed = tLine.dashed)
+                    val badgeW = (tLine.label.length * 5.6f + 12f).coerceIn(48f, chartW * 0.65f)
+                    val badgeY = (ty - 17f).coerceIn(topHudH + 2f, (plotBottom - 18f).coerceAtLeast(topHudH + 2f))
+                    drawRoundRect(
+                        color = lineCol.copy(alpha = 0.92f),
+                        topLeft = Offset(6f, badgeY),
+                        size = Size(badgeW, 15f),
+                        cornerRadius = CornerRadius(4f, 4f)
+                    )
+                    safeText(tm, tLine.label, 10f, badgeY + 2f, Color.White, sizeSp = 8, bold = true)
+                    drawAxisPricePill(tm, chartW, axisW, ty, fmtPrice(tLine.price), lineCol)
                 }
             }
         }

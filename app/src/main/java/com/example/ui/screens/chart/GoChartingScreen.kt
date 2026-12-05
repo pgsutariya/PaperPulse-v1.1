@@ -15,10 +15,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,7 +36,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
@@ -44,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.chart.DrawingToolType
+import com.example.domain.model.MarketSegment
 import com.example.domain.options.OptionChainEligibility
 import com.example.domain.signal.Timeframe
 
@@ -51,8 +56,8 @@ import com.example.domain.signal.Timeframe
  * Dedicated GoCharting Open-Source Chart screen added ALONGSIDE (never replacing) TradingView
  * Lightweight Charts.
  *
- * Strictly zero Compose overlays sit over the WebView surface — all symbol, timeframe, Lipi
- * overlay, and drawing tool controls live in bars ABOVE/BELOW the WebView.
+ * Strictly zero Compose overlays sit over the WebView surface — all Indices Spot controls,
+ * timeframe/style pickers, Trade-on-Chart dock, and drawing tools live strictly ABOVE/BELOW.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,12 +70,30 @@ fun GoChartingScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    var showSymbolPicker by remember { mutableStateOf(false) }
     val optionChainUnderlying = remember(state.selectedSymbol, state.instruments) {
         val matchedInstrument = state.instruments.firstOrNull {
             it.symbol.equals(state.selectedSymbol, ignoreCase = true)
         }
         matchedInstrument?.let(OptionChainEligibility::resolveUnderlying)
             ?: OptionChainEligibility.resolveUnderlyingForSymbol(state.selectedSymbol)
+    }
+    val tradeLines = remember(state.openPosition, state.pendingOrders, state.activeInstrument?.ltp, state.tradeOnChart) {
+        buildTradeOverlayLines(
+            position = state.openPosition,
+            ltp = state.activeInstrument?.ltp,
+            tradeState = state.tradeOnChart,
+            segment = state.activeInstrument?.segment ?: MarketSegment.NSE,
+            pendingOrders = state.pendingOrders
+        ).map { line ->
+            GoChartTradeLine(
+                price = line.price,
+                label = line.label,
+                colorHex = line.colorHex,
+                dashed = line.dashed,
+                lineWidth = line.lineWidth.toDouble()
+            )
+        }
     }
 
     Scaffold(
@@ -80,7 +103,7 @@ fun GoChartingScreen(
                 title = {
                     Column {
                         Text(
-                            text = "GoCharting OSS • ${state.selectedSymbol}",
+                            text = "GoCharting • ${state.selectedSymbol}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -97,6 +120,29 @@ fun GoChartingScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { showSymbolPicker = true },
+                        modifier = Modifier.testTag("gocharting_search_symbol_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Search,
+                            contentDescription = "Search all instruments"
+                        )
+                    }
+                    IconButton(
+                        onClick = viewModel::toggleTradeDock,
+                        modifier = Modifier.testTag("gocharting_toggle_trade_dock")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Bolt,
+                            contentDescription = "Toggle Trade on Chart",
+                            tint = if (state.tradeOnChart.expanded) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
                     if (optionChainUnderlying != null) {
                         IconButton(
                             onClick = { onOpenOptionChain(optionChainUnderlying) },
@@ -139,25 +185,14 @@ fun GoChartingScreen(
                 .padding(padding)
                 .navigationBarsPadding()
         ) {
-            // Controls strictly ABOVE the WebView: Symbol & Timeframe
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val quickSyms = state.instruments.take(10).map { it.symbol }
-                    .ifEmpty { listOf("RELIANCE", "TCS", "HDFCBANK", "NIFTY", "BTCUSDT") }
-                quickSyms.forEach { sym ->
-                    FilterChip(
-                        selected = state.selectedSymbol == sym,
-                        onClick = { viewModel.selectSymbol(sym) },
-                        label = { Text(sym, style = MaterialTheme.typography.labelSmall) }
-                    )
-                }
-            }
+            // Indices Spot Strip strictly ABOVE the WebView
+            IndicesSpotChartStrip(
+                spotInstruments = state.spotIndices,
+                selectedSymbol = state.selectedSymbol,
+                onSelectSpotSymbol = viewModel::selectSymbol
+            )
 
+            // Timeframe, Style & Lipi toggles strictly ABOVE the WebView
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -184,7 +219,7 @@ fun GoChartingScreen(
                 FilterChip(
                     selected = state.showLipiOverlay,
                     onClick = viewModel::toggleLipiOverlay,
-                    label = { Text("Lipi Plots (${state.lipiResult.plots.count { it.isOverlay }})", style = MaterialTheme.typography.labelSmall) },
+                    label = { Text("Lipi (${state.lipiResult.plots.count { it.isOverlay }})", style = MaterialTheme.typography.labelSmall) },
                     modifier = Modifier.testTag("gocharting_toggle_lipi")
                 )
             }
@@ -199,24 +234,46 @@ fun GoChartingScreen(
                 chartStyle = state.chartStyle,
                 isDarkTheme = isDarkTheme,
                 fitSignal = state.fitSignal,
+                tradeLines = tradeLines,
                 onEngineStatus = viewModel::onEngineStatus,
+                onPriceTap = viewModel::onChartPriceTapped,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .testTag("gocharting_webview")
             )
 
+            // Trade-on-Chart Dock strictly BELOW the WebView
+            if (state.tradeOnChart.expanded) {
+                TradeOnChartDock(
+                    symbol = state.selectedSymbol,
+                    instrument = state.activeInstrument,
+                    openPosition = state.openPosition,
+                    state = state.tradeOnChart,
+                    onAdjustLots = viewModel::setLots,
+                    onSelectOrderType = viewModel::setOrderType,
+                    onToggleProduct = viewModel::toggleProductType,
+                    onSelectRiskPreset = viewModel::setRiskPreset,
+                    onSelectPickTarget = viewModel::setTapPickTarget,
+                    onClearDraftLevels = viewModel::clearDraftLevels,
+                    onPlaceOrder = viewModel::placeTradeOnChartOrder,
+                    onExitPosition = viewModel::exitOpenPosition,
+                    pendingOrders = state.pendingOrders,
+                    onCancelPendingOrder = viewModel::cancelPendingOrder
+                )
+            }
+
             // Drawing Tools toolbar strictly BELOW the WebView
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -257,5 +314,18 @@ fun GoChartingScreen(
                 }
             }
         }
+    }
+
+    if (showSymbolPicker) {
+        com.example.ui.components.InstrumentSearchPickerDialog(
+            title = "Search Instrument • GoCharting",
+            instruments = state.instruments,
+            selectedSymbol = state.selectedSymbol,
+            onSelectInstrument = { inst ->
+                viewModel.selectSymbol(inst.symbol)
+                showSymbolPicker = false
+            },
+            onDismiss = { showSymbolPicker = false }
+        )
     }
 }

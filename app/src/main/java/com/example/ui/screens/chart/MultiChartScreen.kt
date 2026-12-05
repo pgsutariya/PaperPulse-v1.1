@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,9 +57,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.domain.model.Instrument
 import com.example.domain.signal.Timeframe
 import com.example.domain.workspace.ChartLayoutMode
+import com.example.ui.components.InstrumentSearchPickerDialog
 import com.example.ui.screens.watchlist.SavedWorkspacesDialog
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceSmall
@@ -95,6 +96,7 @@ fun MultiChartScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showWorkspacesDialog by remember { mutableStateOf(false) }
+    var pickerCellId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.messages.collect { msg ->
@@ -117,9 +119,11 @@ fun MultiChartScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${state.cells.size}/${state.policy.maxConcurrentCharts} concurrent charts • Independent JS bridges",
+                            text = "${state.cells.size}/${state.policy.maxConcurrentCharts} concurrent charts • Tap any symbol to search all instruments",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -203,8 +207,7 @@ fun MultiChartScreen(
                         if (cell != null) {
                             MultiChartCellPane(
                                 cell = cell,
-                                instruments = state.availableInstruments,
-                                onSelectSymbol = { viewModel.selectCellSymbol(cell.cellId, it) },
+                                onOpenSymbolPicker = { pickerCellId = cell.cellId },
                                 onSelectTimeframe = { viewModel.selectCellTimeframe(cell.cellId, it) },
                                 onFitContent = { viewModel.fitCellContent(cell.cellId) },
                                 onOpenFullChart = { onOpenSingleChart(cell.symbol) },
@@ -221,8 +224,7 @@ fun MultiChartScreen(
                             state.cells.take(2).forEach { cell ->
                                 MultiChartCellPane(
                                     cell = cell,
-                                    instruments = state.availableInstruments,
-                                    onSelectSymbol = { viewModel.selectCellSymbol(cell.cellId, it) },
+                                    onOpenSymbolPicker = { pickerCellId = cell.cellId },
                                     onSelectTimeframe = { viewModel.selectCellTimeframe(cell.cellId, it) },
                                     onFitContent = { viewModel.fitCellContent(cell.cellId) },
                                     onOpenFullChart = { onOpenSingleChart(cell.symbol) },
@@ -250,8 +252,7 @@ fun MultiChartScreen(
                                     rowCells.forEach { cell ->
                                         MultiChartCellPane(
                                             cell = cell,
-                                            instruments = state.availableInstruments,
-                                            onSelectSymbol = { viewModel.selectCellSymbol(cell.cellId, it) },
+                                            onOpenSymbolPicker = { pickerCellId = cell.cellId },
                                             onSelectTimeframe = { viewModel.selectCellTimeframe(cell.cellId, it) },
                                             onFitContent = { viewModel.fitCellContent(cell.cellId) },
                                             onOpenFullChart = { onOpenSingleChart(cell.symbol) },
@@ -272,6 +273,43 @@ fun MultiChartScreen(
         }
     }
 
+    val activePickerCell = remember(pickerCellId, state.cells) {
+        pickerCellId?.let { id -> state.cells.firstOrNull { it.cellId == id } }
+    }
+    if (activePickerCell != null) {
+        val cellIndex = state.cells.indexOfFirst { it.cellId == activePickerCell.cellId }.coerceAtLeast(0) + 1
+        InstrumentSearchPickerDialog(
+            title = "Search Instrument • Chart $cellIndex",
+            instruments = state.availableInstruments,
+            selectedSymbol = activePickerCell.symbol,
+            liveSearchResults = state.liveSearchResults,
+            isLiveSearching = state.isLiveSearching,
+            addingToken = state.addingToken,
+            onRemoteSearch = viewModel::searchLiveInstruments,
+            onSelectInstrument = { inst ->
+                viewModel.selectCellSymbol(activePickerCell.cellId, inst.symbol)
+                viewModel.clearLiveSearch()
+                pickerCellId = null
+            },
+            onSelectLiveResult = { result ->
+                viewModel.selectLiveResultForCell(activePickerCell.cellId, result) {
+                    viewModel.clearLiveSearch()
+                    pickerCellId = null
+                }
+            },
+            onAddCustomSymbol = { sym, seg ->
+                viewModel.addCustomSymbolForCell(activePickerCell.cellId, sym, seg) {
+                    viewModel.clearLiveSearch()
+                    pickerCellId = null
+                }
+            },
+            onDismiss = {
+                viewModel.clearLiveSearch()
+                pickerCellId = null
+            }
+        )
+    }
+
     if (showWorkspacesDialog) {
         SavedWorkspacesDialog(
             workspaces = state.savedWorkspaces,
@@ -283,7 +321,21 @@ fun MultiChartScreen(
                 showWorkspacesDialog = false
             },
             onDeleteWorkspace = { wsId -> viewModel.deleteWorkspace(wsId) },
-            onDismiss = { showWorkspacesDialog = false }
+            onDismiss = {
+                viewModel.clearLiveSearch()
+                showWorkspacesDialog = false
+            },
+            allInstruments = state.availableInstruments,
+            initialWorkspaceSymbols = state.cells.map { it.symbol },
+            liveSearchResults = state.liveSearchResults,
+            isLiveSearching = state.isLiveSearching,
+            addingToken = state.addingToken,
+            onRemoteSearch = viewModel::searchLiveInstruments,
+            onSelectLiveForWorkspace = viewModel::addLiveInstrumentForWorkspace,
+            onAddCustomForWorkspace = viewModel::addCustomInstrumentForWorkspace,
+            onSaveWorkspaceWithSymbols = { name, syms ->
+                viewModel.saveCurrentWorkspace(name, customSymbols = syms)
+            }
         )
     }
 }
@@ -291,8 +343,7 @@ fun MultiChartScreen(
 @Composable
 private fun MultiChartCellPane(
     cell: MultiChartCellState,
-    instruments: List<Instrument>,
-    onSelectSymbol: (String) -> Unit,
+    onOpenSymbolPicker: () -> Unit,
     onSelectTimeframe: (Timeframe) -> Unit,
     onFitContent: () -> Unit,
     onOpenFullChart: () -> Unit,
@@ -305,7 +356,6 @@ private fun MultiChartCellPane(
         val cellBridge = rememberPaperPulseBridge(bridgeId = "multichart_bridge_${cell.cellId}")
         val crosshair by cellBridge.crosshairState.collectAsStateWithLifecycle()
 
-        var symbolMenuExpanded by remember { mutableStateOf(false) }
         var tfMenuExpanded by remember { mutableStateOf(false) }
 
         val lastClose = if (crosshair.hasData) crosshair.close else (cell.candles.lastOrNull()?.close ?: 0.0)
@@ -330,38 +380,28 @@ private fun MultiChartCellPane(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box {
-                            TextButton(
-                                onClick = { symbolMenuExpanded = true },
-                                modifier = Modifier.testTag("multichart_symbol_btn_${cell.cellId}")
-                            ) {
-                                Text(
-                                    text = cell.symbol,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowDropDown,
-                                    contentDescription = "Choose symbol for ${cell.cellId}",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = symbolMenuExpanded,
-                                onDismissRequest = { symbolMenuExpanded = false }
-                            ) {
-                                instruments.take(40).forEach { inst ->
-                                    DropdownMenuItem(
-                                        text = { Text("${inst.symbol} (${inst.segment.label})") },
-                                        onClick = {
-                                            symbolMenuExpanded = false
-                                            onSelectSymbol(inst.symbol)
-                                        }
-                                    )
-                                }
-                            }
+                        TextButton(
+                            onClick = onOpenSymbolPicker,
+                            modifier = Modifier.testTag("multichart_symbol_btn_${cell.cellId}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Search instrument for ${cell.cellId}",
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = cell.symbol,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDropDown,
+                                contentDescription = "Choose symbol for ${cell.cellId}",
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
 
                         Box {

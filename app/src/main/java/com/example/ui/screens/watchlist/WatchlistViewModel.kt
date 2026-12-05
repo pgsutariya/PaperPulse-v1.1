@@ -101,7 +101,14 @@ data class WatchlistUiState(
     val symbolFlagColors: Map<String, WatchlistFlagColor> = emptyMap(),
     val savedWorkspaces: List<SavedWorkspace> = emptyList(),
     val workspacePolicy: WorkspacePolicy = WorkspacePolicy(),
-    val optionChainModal: OptionChainModalState = OptionChainModalState()
+    val optionChainModal: OptionChainModalState = OptionChainModalState(),
+    val spotIndices: List<Instrument> = emptyList()
+)
+
+data class DirectTradeEvent(
+    val symbol: String,
+    val side: OrderSide? = null,
+    val openChart: Boolean = false
 )
 
 @HiltViewModel
@@ -125,6 +132,9 @@ class WatchlistViewModel @Inject constructor(
     private val _liveSearchState = MutableStateFlow(LiveSearchSnapshot())
     private val _openSymbolEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val openSymbolEvents: SharedFlow<String> = _openSymbolEvents.asSharedFlow()
+
+    private val _directTradeEvents = MutableSharedFlow<DirectTradeEvent>(extraBufferCapacity = 4)
+    val directTradeEvents: SharedFlow<DirectTradeEvent> = _directTradeEvents.asSharedFlow()
 
     private val _workspaceMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val workspaceMessages: SharedFlow<String> = _workspaceMessages.asSharedFlow()
@@ -391,7 +401,10 @@ class WatchlistViewModel @Inject constructor(
             symbolFlagColors = flagMap,
             savedWorkspaces = wsBundle.savedWorkspaces,
             workspacePolicy = workspaceRepository.policy,
-            optionChainModal = ocModal
+            optionChainModal = ocModal,
+            spotIndices = listOf("NIFTY", "BANKNIFTY", "FINNIFTY", "SENSEX", "MIDCPNIFTY").mapNotNull { sym ->
+                allInstruments.firstOrNull { it.symbol.equals(sym, ignoreCase = true) }
+            }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -483,13 +496,13 @@ class WatchlistViewModel @Inject constructor(
         val seg = selectedSegment.value
         val type = selectedType.value
 
-        if (q.length < 2 || seg == MarketSegment.CRYPTO || !marketDataRepository.brokerSettings.value.hasAngelOneCredentials()) {
+        if (q.length < 2) {
             _liveSearchState.value = LiveSearchSnapshot()
             return
         }
 
         liveSearchJob = viewModelScope.launch {
-            if (!immediate) delay(350L)
+            if (!immediate) delay(320L)
             _liveSearchState.value = _liveSearchState.value.copy(isSearching = true, error = null)
             val result = marketDataRepository.searchLiveInstruments(
                 query = q,
@@ -500,19 +513,109 @@ class WatchlistViewModel @Inject constructor(
                 _liveSearchState.value = _liveSearchState.value.copy(
                     results = list,
                     isSearching = false,
-                    error = if (list.isEmpty()) "No Angel One scrips found for \"$q\"" else null
+                    error = null
                 )
             }.onFailure { err ->
                 _liveSearchState.value = _liveSearchState.value.copy(
                     results = emptyList(),
                     isSearching = false,
-                    error = err.message ?: "Live Angel One search failed"
+                    error = err.message ?: "Live instrument search failed"
                 )
             }
         }
     }
 
-    fun addAndOpenLiveInstrument(result: AngelScripSearchResult) {
+    /** Remote search invoked by AddSymbolsToWatchlistDialog and SavedWorkspacesDialog. */
+    fun searchLiveInstrumentsForDialog(query: String, segment: MarketSegment?) {
+        liveSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _liveSearchState.value = _liveSearchState.value.copy(results = emptyList(), isSearching = false, error = null)
+            return
+        }
+        liveSearchJob = viewModelScope.launch {
+            _liveSearchState.value = _liveSearchState.value.copy(isSearching = true, error = null)
+            val result = marketDataRepository.searchLiveInstruments(trimmed, segmentFilter = segment)
+            _liveSearchState.value = _liveSearchState.value.copy(
+                results = result.getOrDefault(emptyList()),
+                isSearching = false,
+                error = null
+            )
+        }
+    }
+
+    fun clearDialogLiveSearch() {
+        liveSearchJob?.cancel()
+        _liveSearchState.value = _liveSearchState.value.copy(results = emptyList(), isSearching = false, error = null)
+    }
+
+    /** Adds a live search result to the local universe and immediately adds it to the active watchlist. */
+    fun addLiveSymbolToActiveWatchlist(result: AngelScripSearchResult) {
+        if (_liveSearchState.value.addingToken != null) return
+        viewModelScope.launch {
+            _liveSearchState.value = _liveSearchState.value.copy(addingToken = result.symbolToken, error = null)
+            val added = marketDataRepository.addLiveInstrument(result)
+            _liveSearchState.value = _liveSearchState.value.copy(addingToken = null)
+            added.onSuccess { inst ->
+                workspaceRepository.addSymbolToWatchlist(workspaceRepository.activeWatchlistId.value, inst.symbol)
+                _workspaceMessages.emit("Added ${inst.symbol} to watchlist")
+            }.onFailure { err ->
+                _workspaceMessages.emit(err.message ?: "Could not add ${result.symbol}")
+            }
+        }
+    }
+
+    /** Adds any custom symbol to the universe and immediately adds it to the active watchlist. */
+    fun addCustomSymbolToActiveWatchlist(symbol: String, segment: MarketSegment) {
+        if (_liveSearchState.value.addingToken != null) return
+        viewModelScope.launch {
+            _liveSearchState.value = _liveSearchState.value.copy(addingToken = "CUSTOM:$symbol", error = null)
+            val added = marketDataRepository.addCustomInstrument(symbol, segment)
+            _liveSearchState.value = _liveSearchState.value.copy(addingToken = null)
+            added.onSuccess { inst ->
+                workspaceRepository.addSymbolToWatchlist(workspaceRepository.activeWatchlistId.value, inst.symbol)
+                _workspaceMessages.emit("Added ${inst.symbol} (${inst.segment.label})")
+            }.onFailure { err ->
+                _workspaceMessages.emit(err.message ?: "Could not add $symbol")
+            }
+        }
+    }
+
+    /** Adds a live search result to the universe and resolves its symbol for the Workspace builder. */
+    fun addLiveInstrumentForWorkspace(result: AngelScripSearchResult, onAdded: (String) -> Unit) {
+        if (_liveSearchState.value.addingToken != null) return
+        viewModelScope.launch {
+            _liveSearchState.value = _liveSearchState.value.copy(addingToken = result.symbolToken, error = null)
+            val added = marketDataRepository.addLiveInstrument(result)
+            _liveSearchState.value = _liveSearchState.value.copy(addingToken = null)
+            added.onSuccess { inst ->
+                onAdded(inst.symbol)
+            }.onFailure { err ->
+                _workspaceMessages.emit(err.message ?: "Could not add ${result.symbol}")
+            }
+        }
+    }
+
+    /** Adds a custom symbol to the universe and resolves its symbol for the Workspace builder. */
+    fun addCustomInstrumentForWorkspace(symbol: String, segment: MarketSegment, onAdded: (String) -> Unit) {
+        if (_liveSearchState.value.addingToken != null) return
+        viewModelScope.launch {
+            _liveSearchState.value = _liveSearchState.value.copy(addingToken = "CUSTOM:$symbol", error = null)
+            val added = marketDataRepository.addCustomInstrument(symbol, segment)
+            _liveSearchState.value = _liveSearchState.value.copy(addingToken = null)
+            added.onSuccess { inst ->
+                onAdded(inst.symbol)
+            }.onFailure { err ->
+                _workspaceMessages.emit(err.message ?: "Could not add $symbol")
+            }
+        }
+    }
+
+    fun addAndOpenLiveInstrument(
+        result: AngelScripSearchResult,
+        side: OrderSide? = null,
+        openChart: Boolean = false
+    ) {
         if (_liveSearchState.value.addingToken != null) return
         viewModelScope.launch {
             _liveSearchState.value = _liveSearchState.value.copy(addingToken = result.symbolToken, error = null)
@@ -523,7 +626,13 @@ class WatchlistViewModel @Inject constructor(
                     watchlistId = workspaceRepository.activeWatchlistId.value,
                     symbol = inst.symbol
                 )
-                _openSymbolEvents.emit(inst.symbol)
+                _directTradeEvents.emit(
+                    DirectTradeEvent(
+                        symbol = inst.symbol,
+                        side = side,
+                        openChart = openChart
+                    )
+                )
             }.onFailure { err ->
                 _liveSearchState.value = _liveSearchState.value.copy(
                     error = err.message ?: "Could not add ${result.tradingSymbol}"
@@ -589,14 +698,23 @@ class WatchlistViewModel @Inject constructor(
     }
 
     /** Persists a workspace snapshot in Room (Phase 6.2, up to 30 snapshots). */
-    fun saveCurrentWorkspace(name: String) {
+    fun saveCurrentWorkspace(name: String, customSymbols: List<String>? = null) {
         viewModelScope.launch {
             val state = uiState.value
-            val symbols = state.instruments.take(4).map { it.symbol }
-                .ifEmpty { state.allUniverseInstruments.take(4).map { it.symbol } }
-                .ifEmpty { listOf("RELIANCE", "TCS", "HDFCBANK", "BTCUSDT") }
+            val symbols = customSymbols
+                ?.filter { it.isNotBlank() }
+                ?.take(4)
+                ?.ifEmpty { null }
+                ?: state.instruments.take(4).map { it.symbol }
+                    .ifEmpty { state.allUniverseInstruments.take(4).map { it.symbol } }
+                    .ifEmpty { listOf("RELIANCE", "TCS", "HDFCBANK", "BTCUSDT") }
             val cells = symbols.mapIndexed { idx, sym ->
                 ChartCellConfig(cellId = "cell_${idx + 1}", symbol = sym, timeframeName = "M5")
+            }
+            val layoutMode = when {
+                cells.size <= 1 -> ChartLayoutMode.SINGLE
+                cells.size == 2 -> ChartLayoutMode.SPLIT_2
+                else -> ChartLayoutMode.GRID_2X2
             }
             val result = workspaceRepository.saveWorkspace(
                 name = name,
@@ -604,7 +722,7 @@ class WatchlistViewModel @Inject constructor(
                 openChartSymbol = symbols.first(),
                 selectedIndicatorPresetId = null,
                 chartIntervals = cells.map { it.timeframeName },
-                layoutMode = if (cells.size >= 4) ChartLayoutMode.GRID_2X2 else ChartLayoutMode.SINGLE,
+                layoutMode = layoutMode,
                 chartCells = cells
             )
             result.onSuccess { saved ->
