@@ -174,7 +174,12 @@ class PatternSignalEngine(
         fun defaultDetectors(): List<PatternDetector> = listOf(
             KLStrategyDetector(),
             CzcDetector(),
-            BlockDetector()
+            BlockDetector(),
+            // Master Institutional Supply-Demand & Price Action manual setups.
+            CentralZoneDetector(),
+            Ema30DualModelDetector(),
+            BodySeamScalpDetector(),
+            PdhPdlSweepDetector()
         )
     }
 }

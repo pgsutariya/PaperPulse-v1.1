@@ -7,7 +7,28 @@ import com.example.domain.signal.Timeframe
 enum class PatternType(val displayName: String, val shortLabel: String) {
     KL_STRATEGY("KL Strategy (30m Bearish)", "KL 30m"),
     CZC("Consolidation Zone Continuation", "CZC"),
-    BLOCK("Order Block BoS (30m)", "BLOCK 30m")
+    BLOCK("Order Block BoS (30m)", "BLOCK 30m"),
+
+    // Setups from the Master Institutional Supply-Demand & Price Action manual.
+    /** Manual §3.1 — Central Zone Concept / Central Order Block (mid-trend absorption candle). */
+    COB("Central Zone Concept / Central OB", "COB"),
+
+    /** Manual §3.2 — 30 EMA Dual-Model (center-cross Marubozu + rejection wick bounce). */
+    EMA30_DUAL("30 EMA Dual-Model System", "30EMA"),
+
+    /** Manual §3.5 — 2-candle body seam liquidity scalp. */
+    BODY_SEAM("2-Candle Body Seam Scalp", "SEAM"),
+
+    /** Manual §4.3 — Previous Day High/Low sweep (Turtle Soup non-acceptance). */
+    PDH_PDL_SWEEP("PDH / PDL Sweep (Turtle Soup)", "PDH/PDL");
+
+    /**
+     * Directional bias a pattern alert should suggest when the setup fires without a side of its
+     * own. Expressed as a property rather than a `when` at each call site so that adding a setup
+     * does not break unrelated code.
+     */
+    val suggestsSellBias: Boolean
+        get() = this == KL_STRATEGY
 }
 
 /**

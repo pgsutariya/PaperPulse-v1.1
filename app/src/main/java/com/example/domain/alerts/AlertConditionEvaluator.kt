@@ -173,10 +173,8 @@ object AlertConditionEvaluator {
         context: AlertEvaluationContext
     ): AlertEvaluationResult {
         val hit = condition.patternType in context.detectedPatterns
-        val side = when (condition.patternType) {
-            PatternType.KL_STRATEGY -> OrderSide.SELL
-            PatternType.CZC, PatternType.BLOCK -> OrderSide.BUY
-        }
+        // Driven by PatternType.suggestsSellBias so new setups never break this branch.
+        val side = if (condition.patternType.suggestsSellBias) OrderSide.SELL else OrderSide.BUY
         val snapshot = if (hit) {
             "Detected ${condition.patternType.displayName} on ${context.timeframe.label}"
         } else {
