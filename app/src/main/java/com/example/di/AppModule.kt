@@ -1,6 +1,7 @@
 package com.example.di
 
 import android.content.Context
+import android.util.Log
 import androidx.room.Room
 import com.example.data.feed.live.createLiveWebSocketOkHttpClient
 import com.example.data.local.AccountDao
@@ -18,6 +19,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,10 +32,23 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object AppModule {
 
+    /**
+     * Scope for work that outlives any one screen: feed collectors, the seeder, the scan watchdog.
+     *
+     * The [SupervisorJob] stops one failed child from cancelling its siblings, but on its own it does
+     * **not** handle the failure — with no handler installed, an exception escaping a `launch` reaches
+     * the thread's default handler and takes the process with it. Every child here is a long-lived
+     * collector touching the database or a socket, so the failure that gets through is exactly the
+     * kind that should be logged and survived: a tick arriving while the database is closing, a
+     * socket dropping mid-read.
+     */
     @Provides
     @Singleton
     fun provideApplicationScope(): CoroutineScope {
-        return CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val handler = CoroutineExceptionHandler { context, throwable ->
+            Log.e("PaperPulse", "Unhandled failure in application scope ($context)", throwable)
+        }
+        return CoroutineScope(SupervisorJob() + Dispatchers.Default + handler)
     }
 
     @Provides
