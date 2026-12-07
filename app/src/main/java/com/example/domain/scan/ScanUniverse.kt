@@ -102,7 +102,10 @@ object ScanUniverse {
         val rotating = allSymbols.filter { canonical(it) !in indices }
         if (rotating.isEmpty()) return always
         val size = minOf(equitiesPerCycle, rotating.size)
-        val start = ((cycle.mod(rotating.size.toLong())).toInt())
+        // The window advances by a whole slice per cycle, not by one symbol. Stepping by `cycle`
+        // alone overlaps each window with the last by all but one name, which stretches a full sweep
+        // of 54 equities from 5 cycles to 43 — over three hours at a five-minute cadence.
+        val start = (cycle * equitiesPerCycle).mod(rotating.size.toLong()).toInt()
         val picked = (0 until size).map { rotating[(start + it) % rotating.size] }
         return always + picked
     }
