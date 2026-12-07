@@ -36,6 +36,9 @@ interface WatchlistDao {
     @Query("SELECT * FROM watchlists WHERE id = :id LIMIT 1")
     suspend fun getWatchlistById(id: String): WatchlistEntity?
 
+    @Query("SELECT * FROM watchlist_items WHERE watchlistId = :watchlistId ORDER BY position ASC, addedAtMillis ASC")
+    suspend fun getItemsForWatchlistOnce(watchlistId: String): List<WatchlistItemEntity>
+
     @Query("SELECT COUNT(*) FROM watchlist_items WHERE watchlistId = :watchlistId")
     suspend fun getSymbolCount(watchlistId: String): Int
 

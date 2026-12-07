@@ -1,5 +1,6 @@
 package com.example.ui.screens.watchlist
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.alerts.PriceAlert
@@ -16,11 +17,15 @@ import com.example.data.news.MarketNewsRepository
 import com.example.data.news.WatchlistNewsGroundingEngine
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingRepository
+import com.example.data.workspace.WatchlistImportResult
+import com.example.data.workspace.WatchlistTransferRepository
 import com.example.data.workspace.WorkspaceRepository
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.OptionLegQuote
 import com.example.domain.engine.RiskMath
 import com.example.domain.options.SeededOptionChainGenerator
+import com.example.domain.watchlist.WatchlistImportMode
+import com.example.domain.watchlist.WatchlistTransferFormat
 import com.example.domain.workspace.ChartCellConfig
 import com.example.domain.workspace.ChartLayoutMode
 import com.example.domain.workspace.SavedWorkspace
@@ -51,6 +56,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -118,7 +124,8 @@ class WatchlistViewModel @Inject constructor(
     private val marketNewsRepository: MarketNewsRepository,
     private val priceAlertRepository: PriceAlertRepository,
     private val marketIntelligenceRepository: MarketIntelligenceRepository,
-    private val workspaceRepository: WorkspaceRepository
+    private val workspaceRepository: WorkspaceRepository,
+    private val watchlistTransferRepository: WatchlistTransferRepository
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
@@ -138,6 +145,16 @@ class WatchlistViewModel @Inject constructor(
 
     private val _workspaceMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val workspaceMessages: SharedFlow<String> = _workspaceMessages.asSharedFlow()
+
+    private val _importReport = MutableStateFlow<WatchlistImportResult?>(null)
+
+    /** Line-by-line outcome of the last watchlist import, shown until the user dismisses it. */
+    val importReport: StateFlow<WatchlistImportResult?> = _importReport.asStateFlow()
+
+    private val _isImporting = MutableStateFlow(false)
+
+    /** True while a file is being read and resolved, so the UI can block a second pick. */
+    val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
 
     private val _openWorkspaceChartEvents = MutableSharedFlow<SavedWorkspace>(extraBufferCapacity = 4)
     val openWorkspaceChartEvents: SharedFlow<SavedWorkspace> = _openWorkspaceChartEvents.asSharedFlow()
@@ -639,6 +656,56 @@ class WatchlistViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    /**
+     * Writes the active watchlist to the document the user picked.
+     *
+     * CSV is the format other platforms read; JSON is the one that round-trips flag colours and
+     * order back into PaperPulse.
+     */
+    fun exportActiveWatchlist(uri: Uri, format: WatchlistTransferFormat) {
+        viewModelScope.launch {
+            val watchlistId = workspaceRepository.activeWatchlistId.value
+            watchlistTransferRepository.exportWatchlist(uri, watchlistId, format)
+                .onSuccess { result ->
+                    _workspaceMessages.emit(
+                        "Exported ${result.symbolCount} symbols from \"${result.watchlistName}\" as ${result.format.label}"
+                    )
+                }
+                .onFailure { err ->
+                    _workspaceMessages.emit(err.message ?: "Could not export the watchlist")
+                }
+        }
+    }
+
+    /**
+     * Imports the document the user picked, then publishes a report for the UI to show.
+     *
+     * The report is always shown, including when everything resolved: an import that lands 41 of
+     * 60 names otherwise looks exactly like one that landed all 60.
+     */
+    fun importWatchlist(uri: Uri, mode: WatchlistImportMode) {
+        if (_isImporting.value) return
+        viewModelScope.launch {
+            _isImporting.value = true
+            val result = watchlistTransferRepository.importWatchlist(
+                uri = uri,
+                mode = mode,
+                targetWatchlistId = workspaceRepository.activeWatchlistId.value
+            )
+            _isImporting.value = false
+            result
+                .onSuccess { outcome -> _importReport.value = outcome }
+                .onFailure { err ->
+                    _workspaceMessages.emit(err.message ?: "Could not read the chosen file")
+                }
+        }
+    }
+
+    /** Dismisses the import report dialog. */
+    fun dismissImportReport() {
+        _importReport.value = null
     }
 
     /** Switches the active watchlist displayed in the Watchlist screen (Phase 6.1). */
