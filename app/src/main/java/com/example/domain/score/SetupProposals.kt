@@ -3,6 +3,7 @@ package com.example.domain.score
 import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.TradeSide
 import com.example.domain.signal.Timeframe
+import kotlin.math.abs
 
 /**
  * Turns the detectors' output into the one proposal per tier that [SetupTracker] expects.
@@ -31,9 +32,40 @@ object SetupProposals {
      * Tiers with contradictory signals are dropped: two detectors pointing opposite ways on the same
      * horizon is not a trade, and arming the louder one would turn a disagreement into a position.
      */
+    /**
+     * Does the option chain's read agree with a trade in [direction]?
+     *
+     * Only a score with some conviction counts: a composite of +8 is noise, and treating it as
+     * confirmation would attach a reassuring label to nothing. Null when there is no usable score.
+     */
+    fun chainAgreement(score: Int?, direction: Int): Boolean? {
+        if (score == null || direction == 0) return null
+        if (abs(score) < MIN_SCORE_FOR_CONFLUENCE) return null
+        return (score > 0) == (direction > 0)
+    }
+
+    /** As above, from a full score. A tracked setup only keeps the number, hence both forms. */
+    fun chainAgreement(score: CompositeScore?, direction: Int): Boolean? =
+        chainAgreement(score?.score, direction)
+
+    /**
+     * Score magnitude below which the chain is treated as having no opinion. Matches the engine's
+     * own NEUTRAL band, so the two never disagree about what "neutral" means.
+     */
+    const val MIN_SCORE_FOR_CONFLUENCE = 25
+
+    /**
+     * One proposal per tier, with [score] — the underlying's composite option-chain read — attached.
+     *
+     * The score is recorded on the setup and shown in its notification, but it does **not** veto a
+     * proposal. A pattern setup has its own stop and its own invalidation; silently suppressing it
+     * because an option-chain factor leans the other way would mean the journal no longer records
+     * what the detectors actually found, and the user could never tell a suppressed setup from one
+     * that never fired. Confluence is information for the person deciding, not a filter.
+     */
     fun fromSignals(
         signals: List<PatternSignal>,
-        scores: Map<SetupTier, CompositeScore> = emptyMap()
+        score: CompositeScore? = null
     ): Map<SetupTier, Proposal?> {
         val byTier = signals.groupBy { tierFor(it.timeframe) }
         val result = mutableMapOf<SetupTier, Proposal?>()
@@ -51,7 +83,6 @@ object SetupProposals {
             val best = candidates.maxWithOrNull(
                 compareBy<PatternSignal> { it.confidenceScore }.thenBy { it.timeframe.durationMillis }
             ) ?: continue
-            val score = scores[tier]
             result[tier] = Proposal(
                 direction = directionOf(best),
                 label = "${sideLabel(best.side)} ${best.patternType.shortLabel} ${best.timeframe.label}",
