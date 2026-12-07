@@ -1,0 +1,122 @@
+package com.example.data.scan
+
+import com.example.data.local.SetupTrackerDao
+import com.example.data.local.toDomain
+import com.example.data.local.toEntity
+import com.example.domain.analysis.SessionCalendar
+import com.example.domain.model.MarketSegment
+import com.example.domain.score.SessionTimes
+import com.example.domain.score.SetupTier
+import com.example.domain.score.SetupTracker
+import com.example.domain.score.TrackedSetup
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import java.time.LocalDate
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Loads the tracker's state for a symbol, advances it by one run, and writes the result back.
+ *
+ * The state machine itself is pure, so everything that could go wrong lives here: which session
+ * clock the symbol runs on, and getting the state onto disk before the next run reads it. State is
+ * persisted after *every* run, including runs that changed nothing, because a run that is lost takes
+ * its price interval with it and the next run would judge stops against a range it never saw.
+ */
+@Singleton
+class SetupTrackerRepository @Inject constructor(
+    private val dao: SetupTrackerDao
+) {
+
+    /** Setups currently open, newest first. */
+    val openSetups: Flow<List<TrackedSetup>> =
+        dao.observeOpenSetups().map { rows -> rows.map { it.toDomain() } }
+
+    /** Closed setups, newest first: the journal. */
+    val closedSetups: Flow<List<TrackedSetup>> =
+        dao.observeClosedSetups().map { rows -> rows.map { it.toDomain() } }
+
+    suspend fun loadState(symbol: String): SetupTracker.SymbolState {
+        val key = symbol.uppercase()
+        val symbolRow = dao.getSymbolState(key)
+        val openById = dao.getOpenSetups(key).associateBy { it.id }
+        val tiers = dao.getTierStates(key).mapNotNull { row ->
+            val tier = SetupTier.ordered.firstOrNull { it.name == row.tier } ?: return@mapNotNull null
+            tier to row.toDomain(row.openSetupId?.let { openById[it]?.toDomain() })
+        }.toMap()
+        return SetupTracker.SymbolState(
+            symbol = key,
+            tiers = tiers,
+            lastSpot = symbolRow?.lastSpot,
+            lastDay = symbolRow?.lastDay ?: "",
+            lastDayHigh = symbolRow?.lastDayHigh,
+            lastDayLow = symbolRow?.lastDayLow,
+            runs = symbolRow?.runs ?: 0L
+        )
+    }
+
+    /**
+     * Advances the symbol by one run and returns what happened.
+     *
+     * [spot] is the price this run observed; [dayHigh], [dayLow] and [dayOpen] come from the session
+     * bar and let the tracker account for the range between runs rather than only the two prices it
+     * sampled.
+     */
+    suspend fun run(
+        symbol: String,
+        segment: MarketSegment?,
+        nowMillis: Long,
+        spot: Double,
+        dayHigh: Double? = null,
+        dayLow: Double? = null,
+        dayOpen: Double? = null,
+        proposals: Map<SetupTier, SetupTracker.Proposal?>,
+        expiryDate: LocalDate? = null
+    ): SetupTracker.Update {
+        val zone = SessionCalendar.zoneFor(segment)
+        val times = SessionTimes.forSegment(segment)
+        val loaded = loadState(symbol)
+        val (interval, withInterval) = SetupTracker.interval(
+            state = loaded,
+            nowMillis = nowMillis,
+            zone = zone,
+            spot = spot,
+            dayHigh = dayHigh,
+            dayLow = dayLow,
+            dayOpen = dayOpen
+        )
+        val update = SetupTracker.update(
+            state = withInterval,
+            nowMillis = nowMillis,
+            zone = zone,
+            times = times,
+            interval = interval,
+            proposals = proposals,
+            expiryDate = expiryDate
+        )
+        persist(update)
+        return update
+    }
+
+    private suspend fun persist(update: SetupTracker.Update) {
+        val state = update.state
+        // Closed rows first, then the open ones. A setup that closed on this run is in `closed` and
+        // no longer in any tier, so the two sets cannot collide.
+        val setups = update.closed.map { it.toEntity() } +
+            state.tiers.values.mapNotNull { it.open?.toEntity() }
+        if (setups.isNotEmpty()) dao.upsertSetups(setups)
+        dao.upsertTierStates(
+            state.tiers.map { (tier, tierState) -> tierState.toEntity(state.symbol, tier) }
+        )
+        dao.upsertSymbolState(state.toEntity())
+    }
+
+    /** Drops journal entries older than [retentionDays]. */
+    suspend fun prune(nowMillis: Long = System.currentTimeMillis(), retentionDays: Long = 180) {
+        dao.pruneClosedBefore(nowMillis - retentionDays * 24L * 60L * 60L * 1000L)
+    }
+
+    /** Wins, losses and net R over everything closed since [sinceMillis]. */
+    suspend fun tallySince(sinceMillis: Long): SetupTracker.Tally =
+        SetupTracker.tally(dao.closedSince(sinceMillis).map { it.toDomain() })
+}

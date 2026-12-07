@@ -108,6 +108,11 @@ data class PatternSignal(
     val stopLoss: Double,
     val target1: Double,
     val target2: Double,
+    /**
+     * Runner target beyond T2, sized from the same risk distance. Defaults to T2 so a detector
+     * that publishes only two targets keeps its existing geometry.
+     */
+    val target3: Double = target2,
     val riskDistance: Double,
     val riskPercent: Double,
     val confidenceScore: Int,

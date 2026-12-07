@@ -17,6 +17,9 @@ internal object ManualSetupSupport {
     const val BULL_COLOR = "#26A69A"
     const val BEAR_COLOR = "#EF5350"
 
+    /** Runner target in R when a setup does not name one of its own. */
+    const val DEFAULT_T3_R_MULTIPLE = 4.0
+
     fun fmt(value: Double): String = String.format(Locale.US, "%.2f", value)
 
     fun zone(
@@ -66,7 +69,12 @@ internal object ManualSetupSupport {
         reasons: List<String>,
         zone: PatternZone? = null,
         isSecondEntry: Boolean = false,
-        idSuffix: String = ""
+        idSuffix: String = "",
+        /**
+         * Runner target. Left null, it is derived from the trade's own risk distance at
+         * [DEFAULT_T3_R_MULTIPLE] R, and never placed behind T2.
+         */
+        target3: Double? = null
     ): PatternSignal? {
         if (!entry.isFinite() || !stop.isFinite() || !target1.isFinite()) return null
         val isLong = side == TradeSide.LONG
@@ -77,6 +85,10 @@ internal object ManualSetupSupport {
         if (!isLong && (stop <= entry || target1 >= entry)) return null
 
         val safeTarget2 = if (target2.isFinite()) target2 else target1
+        val derivedT3 = rrTarget(entry, risk, DEFAULT_T3_R_MULTIPLE, isLong)
+        val candidateT3 = target3?.takeIf { it.isFinite() } ?: derivedT3
+        // The runner must sit beyond T2, never between the entry and it.
+        val safeTarget3 = if (isLong) maxOf(candidateT3, safeTarget2) else minOf(candidateT3, safeTarget2)
         val ts = candle.timestamp.toEpochMilli()
         return PatternSignal(
             id = "${type.name}_${context.symbol}_${context.timeframe.name}_${side.name}_$ts$idSuffix",
@@ -91,6 +103,7 @@ internal object ManualSetupSupport {
             stopLoss = stop,
             target1 = target1,
             target2 = safeTarget2,
+            target3 = safeTarget3,
             riskDistance = risk,
             riskPercent = if (entry != 0.0) risk / abs(entry) * 100.0 else 0.0,
             confidenceScore = confidence.coerceIn(0, 100),

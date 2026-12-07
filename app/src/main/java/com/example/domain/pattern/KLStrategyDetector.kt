@@ -119,7 +119,7 @@ class KLStrategyDetector(
             return PatternDetectionResult(zones = zones)
         }
 
-        val profile = MicroSLCalculator.resolveProfile(context.symbol)
+        val profile = MicroSLCalculator.resolveProfile(context.symbol, context.segment)
         val slResult = MicroSLCalculator.calculate(
             MicroSLRequest(
                 side = TradeSide.SHORT,
@@ -168,6 +168,7 @@ class KLStrategyDetector(
             stopLoss = slResult.stopLoss,
             target1 = slResult.target1,
             target2 = slResult.target2,
+            target3 = slResult.target3,
             riskDistance = slResult.riskDistance,
             riskPercent = slResult.riskPercent,
             confidenceScore = confidence,

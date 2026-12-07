@@ -58,7 +58,7 @@ class CzcDetector(
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?: avgRange
 
-        val profile = MicroSLCalculator.resolveProfile(context.symbol)
+        val profile = MicroSLCalculator.resolveProfile(context.symbol, context.segment)
         val zoneMult = zoneAtrMultiplierFor(profile)
         val customSlBuffer = slBufferMultiplierFor(profile)
         val maxZoneHeight = atr * config.maxZoneAtrMultiple * zoneMult
@@ -256,6 +256,7 @@ class CzcDetector(
             stopLoss = slResult.stopLoss,
             target1 = slResult.target1,
             target2 = slResult.target2,
+            target3 = slResult.target3,
             riskDistance = slResult.riskDistance,
             riskPercent = slResult.riskPercent,
             confidenceScore = confidence,
@@ -371,6 +372,7 @@ class CzcDetector(
             stopLoss = slResult.stopLoss,
             target1 = slResult.target1,
             target2 = slResult.target2,
+            target3 = slResult.target3,
             riskDistance = slResult.riskDistance,
             riskPercent = slResult.riskPercent,
             confidenceScore = confidence,
