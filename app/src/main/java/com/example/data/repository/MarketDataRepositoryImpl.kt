@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -34,6 +35,7 @@ import com.example.domain.model.Instrument
 import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.PriceTick
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -175,38 +177,64 @@ class MarketDataRepositoryImpl private constructor(
 
         // Seed initial data, populate universe, and start all configured segment feeds concurrently
         appScope.launch(Dispatchers.IO) {
-            ensureSeeded()
-            val universe = instrumentDao.getAllOnce().map { it.toDomain() }
-            populateUniverse(universe)
+            guarded("seeding the instrument universe") {
+                ensureSeeded()
+                val universe = instrumentDao.getAllOnce().map { it.toDomain() }
+                populateUniverse(universe)
 
-            val savedSettings = credentialsStore.getCurrent()
-            simulatedFeed.tickIntervalMs = savedSettings.simulatedTickIntervalMs
-            simulatedFeed.start()
+                val savedSettings = credentialsStore.getCurrent()
+                simulatedFeed.tickIntervalMs = savedSettings.simulatedTickIntervalMs
+                simulatedFeed.start()
 
-            val currentConfigs = _segmentConfigs.value
-            currentConfigs.values.forEach { cfg ->
-                if (cfg.isEnabled && !activeInstances.containsKey(cfg.segment)) {
-                    startSegmentInstance(cfg.segment, cfg.feedType)
-                } else if (!cfg.isEnabled && !segmentLiveStatuses.containsKey(cfg.segment)) {
-                    segmentLiveStatuses[cfg.segment] = LiveConnectionStatus.DISCONNECTED to "Disabled"
+                val currentConfigs = _segmentConfigs.value
+                currentConfigs.values.forEach { cfg ->
+                    if (cfg.isEnabled && !activeInstances.containsKey(cfg.segment)) {
+                        startSegmentInstance(cfg.segment, cfg.feedType)
+                    } else if (!cfg.isEnabled && !segmentLiveStatuses.containsKey(cfg.segment)) {
+                        segmentLiveStatuses[cfg.segment] = LiveConnectionStatus.DISCONNECTED to "Disabled"
+                    }
                 }
+                refreshFeedHealthState()
             }
-            refreshFeedHealthState()
         }
 
         // Observe open position segments for per-segment safety suspension checks
         appScope.launch(Dispatchers.IO) {
             positionDao.observeAll().collect { positions ->
-                _openPositionSegments.value = positions.map { it.segment }.toSet()
-                refreshFeedHealthState()
+                guarded("recomputing open position segments") {
+                    _openPositionSegments.value = positions.map { it.segment }.toSet()
+                    refreshFeedHealthState()
+                }
             }
         }
 
         // Fallback simulator ticks (used ONLY for live-configured segments that dropped with NO open positions)
         appScope.launch(Dispatchers.IO) {
             simulatedFeed.ticks.collect { tick ->
-                handleIncomingTick(tick, fromLiveFeed = false, fromFallbackSimulator = true)
+                // Guarded per tick, not per collector. An exception escaping here ends the collect
+                // for the rest of the process: the app would keep reporting a healthy feed while
+                // never updating another price. Dropping the one bad tick is the correct trade.
+                guarded("handling a simulated tick for ${tick.symbol}") {
+                    handleIncomingTick(tick, fromLiveFeed = false, fromFallbackSimulator = true)
+                }
             }
+        }
+    }
+
+    /**
+     * Runs [block], logging and surviving any failure except cancellation.
+     *
+     * A bare `runCatching` would also swallow [CancellationException], which is how a collector ends
+     * up refusing to stop when its scope is cancelled — and, in tests, how it outlives the database
+     * it is querying and reports a closed connection pool as an uncaught exception.
+     */
+    private suspend fun guarded(what: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (failure: Throwable) {
+            Log.w(TAG, "Recovered from a failure while $what", failure)
         }
     }
 
@@ -665,7 +693,11 @@ class MarketDataRepositoryImpl private constructor(
             scope = appScope,
             symbolToSegment = { symbol -> symbolToSegment[symbol] },
             onTick = { tick, fromLiveFeed ->
-                handleIncomingTick(tick, fromLiveFeed = fromLiveFeed, fromFallbackSimulator = false)
+                // Same reasoning as the fallback collector, and it matters more here: this is the
+                // real feed, and the flow collecting it dies with the first exception that escapes.
+                guarded("handling a ${segment.name} tick for ${tick.symbol}") {
+                    handleIncomingTick(tick, fromLiveFeed = fromLiveFeed, fromFallbackSimulator = false)
+                }
             },
             onStatusUpdated = { seg, status, detail ->
                 segmentLiveStatuses[seg] = status to detail
@@ -950,6 +982,8 @@ class MarketDataRepositoryImpl private constructor(
     }
 
     companion object {
+        private const val TAG = "MarketDataRepository"
+
         /**
          * Pure per-segment tick routing & safety predicate:
          * - Simulated-configured segment accepts ticks only from its Simulated ActiveFeedInstance.
