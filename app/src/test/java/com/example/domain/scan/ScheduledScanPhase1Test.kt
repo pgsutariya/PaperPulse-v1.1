@@ -1,0 +1,240 @@
+package com.example.domain.scan
+
+import com.example.domain.model.MarketSegment
+import com.example.domain.pattern.InstrumentRiskProfile
+import com.example.domain.pattern.MicroSLCalculator
+import com.example.domain.pattern.MicroSLRequest
+import com.example.domain.pattern.TradeSide
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.ZoneId
+import java.time.ZonedDateTime
+
+/**
+ * Phase 1 of the options-dashboard port: the scan universe, the scan clock, and the per-instrument
+ * ATR levels that now carry a third target.
+ */
+class ScheduledScanPhase1Test {
+
+    private val ist: ZoneId = ZoneId.of("Asia/Kolkata")
+
+    private fun istMillis(y: Int, mo: Int, d: Int, h: Int, mi: Int): Long =
+        ZonedDateTime.of(y, mo, d, h, mi, 0, 0, ist).toInstant().toEpochMilli()
+
+    // ------------------------------------------------------------------ scan universe
+
+    @Test
+    fun `an empty watchlist still scans the indices and the NIFTY 50`() {
+        val universe = ScanUniverse.resolve(emptyList())
+
+        assertTrue("indices must always be scanned", universe.containsAll(ScanUniverse.CORE_INDICES))
+        assertTrue("NIFTY 50 must always be scanned", universe.containsAll(ScanUniverse.NIFTY_50))
+        assertTrue("RELIANCE is a NIFTY 50 constituent", "RELIANCE" in universe)
+        assertTrue(ScanUniverse.isAlwaysOn("reliance"))
+        assertFalse("a non-constituent is not always-on", ScanUniverse.isAlwaysOn("SUZLON"))
+    }
+
+    @Test
+    fun `watchlist symbols are added once, whatever their case`() {
+        val universe = ScanUniverse.resolve(listOf("suzlon", "SUZLON", "Reliance", "  IDEA  "))
+
+        assertEquals("SUZLON must not be duplicated", 1, universe.count { it == "SUZLON" })
+        assertEquals("RELIANCE is already in the core", 1, universe.count { it == "RELIANCE" })
+        assertTrue("IDEA" in universe)
+        assertEquals("symbols are canonicalised", universe, universe.map { it.trim().uppercase() })
+    }
+
+    @Test
+    fun `every slice carries the indices and the equity tail rotates through`() {
+        val universe = ScanUniverse.resolve(listOf("SUZLON"))
+        val perCycle = 12
+
+        val seen = mutableSetOf<String>()
+        val cycles = (universe.size / perCycle) + 2
+        for (cycle in 0 until cycles) {
+            val slice = ScanUniverse.slice(universe, cycle.toLong(), perCycle)
+            assertTrue(
+                "cycle $cycle must still carry every index",
+                slice.containsAll(ScanUniverse.CORE_INDICES)
+            )
+            assertTrue(
+                "cycle $cycle is capped at indices plus the per-cycle equities",
+                slice.size <= ScanUniverse.CORE_INDICES.size + perCycle
+            )
+            seen += slice
+        }
+        assertEquals("rotation must reach every symbol", universe.toSet(), seen)
+    }
+
+    @Test
+    fun `the constituent list is clean even though it needs reconciling`() {
+        val names = ScanUniverse.NIFTY_50
+        assertEquals("no duplicate constituents", names.size, names.toSet().size)
+        assertEquals("names are already canonical", names, names.map { ScanUniverse.canonical(it) })
+        assertTrue("the list is populated", names.size > 40)
+    }
+
+    @Test
+    fun `segments default by where the underlying trades`() {
+        assertEquals(MarketSegment.BSE, ScanUniverse.defaultSegment("SENSEX"))
+        assertEquals(MarketSegment.BSE, ScanUniverse.defaultSegment("BANKEX"))
+        assertEquals(MarketSegment.NSE, ScanUniverse.defaultSegment("NIFTY"))
+        assertEquals(MarketSegment.NSE, ScanUniverse.defaultSegment("RELIANCE"))
+    }
+
+    // ------------------------------------------------------------------ scan clock
+
+    @Test
+    fun `scans run during the India session and stand down at the weekend`() {
+        // Wednesday 11:00 IST: NSE, BSE and MCX are all trading.
+        val midSession = istMillis(2026, 11, 18, 11, 0)
+        assertTrue(ScanSchedule.shouldScan(midSession))
+        assertTrue(MarketSegment.NSE in ScanSchedule.openSegments(midSession))
+        assertTrue(ScanSchedule.statusLabel(midSession)!!.startsWith("Scanning"))
+
+        // Sunday 10:00 IST: nothing scheduled is open, including FX and US.
+        val sunday = istMillis(2026, 11, 22, 10, 0)
+        assertFalse(ScanSchedule.shouldScan(sunday))
+        assertEquals(emptyList<MarketSegment>(), ScanSchedule.openSegments(sunday))
+        assertEquals(null, ScanSchedule.statusLabel(sunday))
+    }
+
+    @Test
+    fun `crypto is never scheduled because its socket already drives it`() {
+        assertFalse(MarketSegment.CRYPTO in ScanSchedule.SCHEDULED_SEGMENTS)
+    }
+
+    @Test
+    fun `ticks align to the wall clock so stored runs are evenly spaced`() {
+        val period = ScanSchedule.CADENCE_MINUTES * 60_000L
+        for (offsetSeconds in listOf(0L, 1L, 59L, 60L, 149L, 299L)) {
+            val now = istMillis(2026, 11, 18, 11, 0) + offsetSeconds * 1000L
+            val wait = ScanSchedule.millisUntilNextTick(now)
+            assertTrue("wait must be positive", wait > 0L)
+            assertTrue("wait never exceeds one period", wait <= period)
+            assertEquals("the next tick lands on a period boundary", 0L, (now + wait).mod(period))
+        }
+    }
+
+    // ------------------------------------------------------------------ ATR levels
+
+    @Test
+    fun `the runner target sits one R beyond T2`() {
+        val result = MicroSLCalculator.calculate(
+            MicroSLRequest(
+                side = TradeSide.LONG,
+                entryPrice = 1000.0,
+                structureExtreme = 990.0,
+                atr = 10.0,
+                profile = InstrumentRiskProfile.EQUITY,
+                riskRewardT1 = 2.0,
+                riskRewardT2 = 3.0,
+                riskRewardT3 = 4.0
+            )
+        )
+        val r = result.riskDistance
+        assertEquals(result.entryPrice + 2.0 * r, result.target1, 1e-9)
+        assertEquals(result.entryPrice + 3.0 * r, result.target2, 1e-9)
+        assertEquals(result.entryPrice + 4.0 * r, result.target3, 1e-9)
+        assertTrue("T3 must sit beyond T2 on a long", result.target3 > result.target2)
+    }
+
+    @Test
+    fun `short targets step down and never go negative`() {
+        val result = MicroSLCalculator.calculate(
+            MicroSLRequest(
+                side = TradeSide.SHORT,
+                entryPrice = 1000.0,
+                structureExtreme = 1010.0,
+                atr = 10.0,
+                riskRewardT1 = 2.0,
+                riskRewardT2 = 3.0,
+                riskRewardT3 = 4.0
+            )
+        )
+        assertTrue(result.target1 < result.entryPrice)
+        assertTrue(result.target2 < result.target1)
+        assertTrue("T3 must sit beyond T2 on a short", result.target3 < result.target2)
+        assertTrue("prices stay positive", result.target3 > 0.0)
+    }
+
+    @Test
+    fun `T3 defaults to one to four without being asked for`() {
+        val result = MicroSLCalculator.calculate(
+            MicroSLRequest(
+                side = TradeSide.LONG,
+                entryPrice = 500.0,
+                structureExtreme = 495.0,
+                atr = 5.0
+            )
+        )
+        assertEquals(result.entryPrice + 4.0 * result.riskDistance, result.target3, 1e-9)
+    }
+
+    @Test
+    fun `the exchange decides the risk profile, not the symbol alone`() {
+        assertEquals(
+            InstrumentRiskProfile.MCX_COMMODITY,
+            MicroSLCalculator.resolveProfile("CRUDEOIL", MarketSegment.MCX)
+        )
+        assertEquals(
+            "bullion keeps its own profile on MCX",
+            InstrumentRiskProfile.GOLD,
+            MicroSLCalculator.resolveProfile("GOLDM", MarketSegment.MCX)
+        )
+        assertEquals(
+            InstrumentRiskProfile.FOREX,
+            MicroSLCalculator.resolveProfile("EURUSD", MarketSegment.FOREX)
+        )
+        assertEquals(
+            "spot gold is bullion, not an FX major",
+            InstrumentRiskProfile.GOLD,
+            MicroSLCalculator.resolveProfile("XAUUSD", MarketSegment.FOREX)
+        )
+        assertEquals(
+            InstrumentRiskProfile.US_EQUITY,
+            MicroSLCalculator.resolveProfile("AAPL", MarketSegment.US_STOCK)
+        )
+        assertEquals(
+            InstrumentRiskProfile.INDEX,
+            MicroSLCalculator.resolveProfile("NIFTY", MarketSegment.NSE)
+        )
+        assertEquals(
+            InstrumentRiskProfile.EQUITY,
+            MicroSLCalculator.resolveProfile("RELIANCE", MarketSegment.NSE)
+        )
+        assertEquals(
+            InstrumentRiskProfile.BTC_CRYPTO,
+            MicroSLCalculator.resolveProfile("BTCUSDT", MarketSegment.CRYPTO)
+        )
+        assertEquals(
+            "an unknown exchange falls back to the symbol-only rules",
+            MicroSLCalculator.resolveProfile("RELIANCE"),
+            MicroSLCalculator.resolveProfile("RELIANCE", null)
+        )
+    }
+
+    @Test
+    fun `an FX stop is not forced wide by an equity percentage floor`() {
+        // EURUSD at 1.0550 with a 0.0008 ATR. The equity floor of 0.12% would demand a 0.00127
+        // stop, more than 1.5x the instrument's entire average range; the FX profile lands at
+        // 0.00042, which is three times inside that floor.
+        val fx = MicroSLCalculator.calculate(
+            MicroSLRequest(
+                side = TradeSide.LONG,
+                entryPrice = 1.0550,
+                structureExtreme = 1.0548,
+                atr = 0.0008,
+                profile = InstrumentRiskProfile.FOREX
+            )
+        )
+        val equityFloor = 1.0550 * InstrumentRiskProfile.EQUITY.minRiskPct
+        assertTrue(
+            "FX risk ${fx.riskDistance} must not be dragged up to the equity floor $equityFloor",
+            fx.riskDistance < equityFloor
+        )
+        assertTrue("the stop still sits below the entry", fx.stopLoss < fx.entryPrice)
+    }
+}

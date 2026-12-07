@@ -134,7 +134,7 @@ class BlockDetector(
             .filter { !it.zone.isInvalidated && it.bosIndex < lastIdx }
             .sortedByDescending { it.bosIndex }
 
-        val profile = MicroSLCalculator.resolveProfile(context.symbol)
+        val profile = MicroSLCalculator.resolveProfile(context.symbol, context.segment)
         val trend = TrendFilter.assess(candles)
         val metrics = CandleQuality.analyze(last, avgRange)
 
@@ -196,6 +196,7 @@ class BlockDetector(
                 stopLoss = slResult.stopLoss,
                 target1 = slResult.target1,
                 target2 = slResult.target2,
+                target3 = slResult.target3,
                 riskDistance = slResult.riskDistance,
                 riskPercent = slResult.riskPercent,
                 confidenceScore = confidence,

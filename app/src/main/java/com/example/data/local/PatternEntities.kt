@@ -54,6 +54,8 @@ data class PatternSignalEntity(
     val stopLoss: Double,
     val target1: Double,
     val target2: Double,
+    /** Added in schema v10; rows written before it default to the signal's T2. */
+    val target3: Double = 0.0,
     val riskDistance: Double,
     val riskPercent: Double,
     val confidenceScore: Int,
@@ -111,6 +113,7 @@ fun PatternSignal.toEntity(): PatternSignalEntity = PatternSignalEntity(
     stopLoss = stopLoss,
     target1 = target1,
     target2 = target2,
+    target3 = target3,
     riskDistance = riskDistance,
     riskPercent = riskPercent,
     confidenceScore = confidenceScore,
@@ -132,6 +135,8 @@ fun PatternSignalEntity.toDomain(zone: PatternZone? = null): PatternSignal = Pat
     stopLoss = stopLoss,
     target1 = target1,
     target2 = target2,
+    // Pre-v10 rows stored 0.0; fall back to T2 so the runner target is never behind the entry.
+    target3 = if (target3 > 0.0) target3 else target2,
     riskDistance = riskDistance,
     riskPercent = riskPercent,
     confidenceScore = confidenceScore,

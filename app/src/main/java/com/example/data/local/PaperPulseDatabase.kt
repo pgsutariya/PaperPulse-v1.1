@@ -28,7 +28,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WatchlistItemEntity::class,
         WorkspaceEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -252,6 +252,17 @@ abstract class PaperPulseDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_workspaces_updatedAtMillis` ON `workspaces` (`updatedAtMillis`)"
                 )
+            }
+        }
+
+        /**
+         * Adds the runner target to pattern signals. Existing rows default to 0.0 and are read back
+         * as their own T2 (see `PatternSignalEntity.toDomain`), so no stored setup gains a target
+         * behind its entry.
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pattern_signals ADD COLUMN target3 REAL NOT NULL DEFAULT 0.0")
             }
         }
     }

@@ -6,6 +6,10 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Scheduled market scanning runs in a foreground service: it is the only way to hold the
+         five-minute cadence the setup tiers need (WorkManager's periodic floor is 15 minutes). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application
         android:name=".PaperPulseApplication"
@@ -39,6 +43,24 @@
                     android:host="broker-callback" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".data.scan.MarketScanService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Hilt supplies the WorkerFactory from PaperPulseApplication, so WorkManager must not
+             initialise itself first through App Startup. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
     </application>
 
 </manifest>

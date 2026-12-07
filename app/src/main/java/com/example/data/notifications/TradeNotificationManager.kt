@@ -54,9 +54,30 @@ class TradeNotificationManager @Inject constructor(
             ).apply {
                 description = "Instant alerts when a Watchlist symbol hits your target price."
             }
+            // Setups need IMPORTANCE_HIGH to arrive as a heads-up pop-up. CHANNEL_SIGNALS is
+            // deliberately left at IMPORTANCE_DEFAULT: it carries routine signal chatter, and
+            // making every one of those pop up is how users mute the app entirely.
+            val setupChannel = NotificationChannel(
+                CHANNEL_SETUPS,
+                "Scheduled Setup Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Pop-up alerts when a background scan finds a setup, with entry, stop and targets."
+                enableVibration(true)
+            }
+            val scanChannel = NotificationChannel(
+                CHANNEL_SCAN_STATUS,
+                "Background Scanning",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "The quiet ongoing notice shown while PaperPulse scans in the background."
+                setShowBadge(false)
+            }
             manager.createNotificationChannel(tradeChannel)
             manager.createNotificationChannel(signalChannel)
             manager.createNotificationChannel(priceAlertChannel)
+            manager.createNotificationChannel(setupChannel)
+            manager.createNotificationChannel(scanChannel)
         }
     }
 
@@ -82,6 +103,18 @@ class TradeNotificationManager @Inject constructor(
 
     fun notifyPriceAlert(title: String, body: String) {
         post(CHANNEL_PRICE_ALERTS, title, body, NotificationCompat.PRIORITY_HIGH)
+    }
+
+    /**
+     * Heads-up pop-up for a setup found by a scheduled scan.
+     *
+     * Honours the same `signalNotificationsEnabled` preference as [notifySignalEvent], so one
+     * switch still silences everything signal-related.
+     */
+    suspend fun notifySetup(title: String, body: String) {
+        val config = runCatching { prefsRepository.getConfig() }.getOrNull() ?: return
+        if (!config.signalNotificationsEnabled) return
+        post(CHANNEL_SETUPS, title, body, NotificationCompat.PRIORITY_HIGH)
     }
 
     private fun post(channelId: String, title: String, body: String, priority: Int) {
@@ -113,5 +146,7 @@ class TradeNotificationManager @Inject constructor(
         const val CHANNEL_TRADE_ACTIVITY = "paperpulse_trade_activity"
         const val CHANNEL_SIGNALS = "paperpulse_signals"
         const val CHANNEL_PRICE_ALERTS = "paperpulse_price_alerts"
+        const val CHANNEL_SETUPS = "paperpulse_setups"
+        const val CHANNEL_SCAN_STATUS = "paperpulse_scan_status"
     }
 }

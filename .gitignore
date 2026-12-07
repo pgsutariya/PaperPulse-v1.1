@@ -16,3 +16,7 @@
 local.properties
 .env
 debug.keystore
+
+# Firebase config: kept out of git because every AI Studio export deletes it.
+# CI restores it from the GOOGLE_SERVICES_JSON secret (see .github/workflows/build-apk.yml).
+app/google-services.json
