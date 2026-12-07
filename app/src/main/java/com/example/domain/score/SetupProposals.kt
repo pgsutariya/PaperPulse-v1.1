@@ -37,16 +37,17 @@ object SetupProposals {
      *
      * Only a score with some conviction counts: a composite of +8 is noise, and treating it as
      * confirmation would attach a reassuring label to nothing. Null when there is no usable score.
+     *
+     * Takes the bare number rather than a [CompositeScore] because that is what a [TrackedSetup]
+     * keeps. There was briefly an overload taking the full score too, which made `chainAgreement
+     * (null, dir)` ambiguous — two overloads differing only in a nullable parameter type are a trap
+     * for every caller, so there is deliberately just the one.
      */
     fun chainAgreement(score: Int?, direction: Int): Boolean? {
         if (score == null || direction == 0) return null
         if (abs(score) < MIN_SCORE_FOR_CONFLUENCE) return null
         return (score > 0) == (direction > 0)
     }
-
-    /** As above, from a full score. A tracked setup only keeps the number, hence both forms. */
-    fun chainAgreement(score: CompositeScore?, direction: Int): Boolean? =
-        chainAgreement(score?.score, direction)
 
     /**
      * Score magnitude below which the chain is treated as having no opinion. Matches the engine's
