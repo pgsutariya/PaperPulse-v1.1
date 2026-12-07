@@ -4,10 +4,15 @@ import com.example.data.alerts.AlertScannerService
 import com.example.data.notifications.TradeNotificationManager
 import com.example.data.pattern.PatternSignalService
 import com.example.data.repository.MarketDataRepository
+import com.example.data.signal.CandleAggregator
+import com.example.domain.model.MarketSegment
 import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.TradeSide
 import com.example.domain.scan.ScanSchedule
 import com.example.domain.scan.ScanUniverse
+import com.example.domain.score.SetupProposals
+import com.example.domain.score.SetupTracker
+import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
 import kotlinx.coroutines.flow.first
 import java.util.Locale
@@ -18,7 +23,7 @@ import kotlin.math.abs
 
 /**
  * Performs one scheduled scan: resolve the universe, evaluate the pattern detectors over it, run
- * the alert rules, and raise a pop-up for anything new.
+ * the alert rules, follow everything already armed, and raise a pop-up for anything new.
  *
  * Deliberately built on [PatternSignalService] and [AlertScannerService] rather than re-running
  * detectors itself. Both already own deduplication, feed-health gating and persistence; a second
@@ -29,7 +34,9 @@ class ScheduledScanRunner @Inject constructor(
     private val patternSignalService: PatternSignalService,
     private val alertScannerService: AlertScannerService,
     private val marketDataRepository: MarketDataRepository,
-    private val notificationManager: TradeNotificationManager
+    private val notificationManager: TradeNotificationManager,
+    private val candleAggregator: CandleAggregator,
+    private val setupTracker: SetupTrackerRepository
 ) {
 
     private val cycle = AtomicLong(0L)
@@ -41,6 +48,8 @@ class ScheduledScanRunner @Inject constructor(
         val symbolsScanned: Int,
         val setupsFound: Int,
         val alertsFired: Int,
+        /** Setups armed, triggered, advanced or closed on this run. */
+        val setupsTracked: Int = 0,
         val skipped: Boolean = false
     )
 
@@ -64,14 +73,18 @@ class ScheduledScanRunner @Inject constructor(
         val slice = ScanUniverse.slice(universe, n)
 
         val found = mutableListOf<PatternSignal>()
+        var tracked = 0
         for (symbol in slice) {
             val segment = ScanUniverse.defaultSegment(symbol)
+            val perSymbol = mutableListOf<PatternSignal>()
             for (timeframe in SCAN_TIMEFRAMES) {
                 val outcome = runCatching {
                     patternSignalService.evaluateClosedHistory(symbol, segment, timeframe)
                 }.getOrNull() ?: continue
-                found += outcome.emittedSignals
+                perSymbol += outcome.emittedSignals
             }
+            found += perSymbol
+            tracked += trackSymbol(symbol, segment, perSymbol, nowMillis)
         }
 
         val alerts = runCatching { alertScannerService.scanAllNow() }.getOrDefault(0)
@@ -85,9 +98,97 @@ class ScheduledScanRunner @Inject constructor(
             cycle = n,
             symbolsScanned = slice.size,
             setupsFound = found.size,
-            alertsFired = alerts
+            alertsFired = alerts,
+            setupsTracked = tracked
         )
     }
+
+    /**
+     * Runs the symbol's tracker for this interval and raises a pop-up for every state change.
+     *
+     * This runs even when the symbol produced no signal, because an already-armed setup still has to
+     * be advanced, timed out or stopped. Skipping quiet symbols is exactly how a tracker ends up
+     * reporting a trade that was closed hours earlier.
+     */
+    private suspend fun trackSymbol(
+        symbol: String,
+        segment: MarketSegment,
+        signals: List<PatternSignal>,
+        nowMillis: Long
+    ): Int {
+        val candles = runCatching {
+            candleAggregator.getCandles(symbol, includeInProgress = true)
+        }.getOrNull() ?: return 0
+
+        val latest = latestCandle(candles) ?: return 0
+        val day = candles[Timeframe.D1]?.lastOrNull()
+
+        val update = runCatching {
+            setupTracker.run(
+                symbol = symbol,
+                segment = segment,
+                nowMillis = nowMillis,
+                spot = latest.close,
+                dayHigh = day?.high,
+                dayLow = day?.low,
+                dayOpen = day?.open,
+                proposals = SetupProposals.fromSignals(signals)
+            )
+        }.getOrNull() ?: return 0
+
+        for (event in update.events) {
+            val (title, body) = describe(event) ?: continue
+            runCatching { notificationManager.notifySetup(title, body) }
+        }
+        return update.events.size
+    }
+
+    /**
+     * The freshest candle across the scanned timeframes.
+     *
+     * The shortest timeframe usually holds it, but not always: a symbol may have no 5-minute history
+     * yet while its hourly series is populated, so the newest bar is taken by timestamp rather than
+     * by assuming which series leads.
+     */
+    private fun latestCandle(candles: Map<Timeframe, List<Candle>>): Candle? =
+        SCAN_TIMEFRAMES.mapNotNull { candles[it]?.lastOrNull() }
+            .maxByOrNull { it.timestamp.toEpochMilli() }
+
+    /** A tracker event as a notification, or null for events not worth interrupting the user. */
+    private fun describe(event: SetupTracker.Event): Pair<String, String>? {
+        val setup = event.setup
+        val head = "${setup.symbol} · ${setup.title}"
+        return when (event) {
+            is SetupTracker.Event.Armed -> head to buildString {
+                append("Trigger ${fmt(setup.trigger)} · SL ${fmt(setup.initialStop)}")
+                append("\nT1 ${fmt(setup.target1)} · T2 ${fmt(setup.target2)} · T3 ${fmt(setup.target3)}")
+                append("\nValid ${event.validity}")
+                setup.compositeScore?.let { score -> append(" · score $score") }
+            }
+
+            is SetupTracker.Event.Triggered ->
+                "$head triggered" to "In at ${fmt(setup.trigger)} · SL ${fmt(setup.stop)}"
+
+            is SetupTracker.Event.TargetBooked ->
+                "$head: T${event.target} hit" to
+                    "Booked at ${fmt(event.price)} (${rMultiple(event.r)}) · stop now ${fmt(setup.stop)}"
+
+            is SetupTracker.Event.StopToCost ->
+                "$head: stop at cost" to
+                    "Moved to ${fmt(setup.trigger)} after reaching ${rMultiple(event.mfe)}"
+
+            is SetupTracker.Event.OpposingSignal ->
+                "$head: opposite signal" to
+                    "The bias has flipped while the trade is open. Levels are unchanged."
+
+            // Expired, cancelled and invalidated setups never became trades. They belong in the
+            // journal, not in a notification that interrupts the user to report nothing happening.
+            is SetupTracker.Event.Closed ->
+                if (setup.status.isTriggered) "$head closed" to event.headline else null
+        }
+    }
+
+    private fun rMultiple(r: Double): String = String.format(Locale.US, "%+.2fR", r)
 
     /**
      * True the first time a signal id is seen. The engine already deduplicates within its bar

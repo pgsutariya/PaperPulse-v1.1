@@ -26,9 +26,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AlertEventEntity::class,
         WatchlistEntity::class,
         WatchlistItemEntity::class,
-        WorkspaceEntity::class
+        WorkspaceEntity::class,
+        TrackedSetupEntity::class,
+        SetupTrackerTierEntity::class,
+        SetupTrackerSymbolEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -51,6 +54,7 @@ abstract class PaperPulseDatabase : RoomDatabase() {
     abstract fun alertEventDao(): AlertEventDao
     abstract fun watchlistDao(): WatchlistDao
     abstract fun workspaceDao(): WorkspaceDao
+    abstract fun setupTrackerDao(): SetupTrackerDao
 
     companion object {
         val MIGRATION_3_4 = object : Migration(3, 4) {
@@ -263,6 +267,99 @@ abstract class PaperPulseDatabase : RoomDatabase() {
         val MIGRATION_9_10 = object : Migration(9, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE pattern_signals ADD COLUMN target3 REAL NOT NULL DEFAULT 0.0")
+            }
+        }
+
+        /**
+         * Adds the setup tracker: the setups themselves, the per-tier confirmation state, and the
+         * previous run's price per symbol.
+         *
+         * Three new tables and nothing touched, so there is nothing to back-fill — an install that
+         * upgrades simply starts tracking from its next scan.
+         */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tracked_setups` (
+                        `id` TEXT NOT NULL,
+                        `symbol` TEXT NOT NULL,
+                        `tier` TEXT NOT NULL,
+                        `direction` INTEGER NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `trigger` REAL NOT NULL,
+                        `stop` REAL NOT NULL,
+                        `initialStop` REAL NOT NULL,
+                        `target1` REAL NOT NULL,
+                        `target2` REAL NOT NULL,
+                        `target3` REAL NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `armedAtMillis` INTEGER NOT NULL,
+                        `triggeredAtMillis` INTEGER,
+                        `t1AtMillis` INTEGER,
+                        `t2AtMillis` INTEGER,
+                        `closedAtMillis` INTEGER,
+                        `touchedAtMillis` INTEGER,
+                        `breakEvenAtMillis` INTEGER,
+                        `entryType` TEXT NOT NULL,
+                        `confirmPoints` REAL NOT NULL,
+                        `level` REAL,
+                        `expiryDay` INTEGER NOT NULL,
+                        `mfe` REAL NOT NULL,
+                        `mae` REAL NOT NULL,
+                        `exitPrice` REAL,
+                        `resultR` REAL NOT NULL,
+                        `note` TEXT NOT NULL,
+                        `sessions` TEXT NOT NULL,
+                        `opposingSignalNote` TEXT,
+                        `compositeScore` INTEGER,
+                        `strength` INTEGER,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_tracked_setups_symbol_tier` " +
+                        "ON `tracked_setups` (`symbol`, `tier`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_tracked_setups_status` " +
+                        "ON `tracked_setups` (`status`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_tracked_setups_armedAtMillis` " +
+                        "ON `tracked_setups` (`armedAtMillis`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `setup_tracker_tiers` (
+                        `symbol` TEXT NOT NULL,
+                        `tier` TEXT NOT NULL,
+                        `streakDirection` INTEGER NOT NULL,
+                        `streakSinceMillis` INTEGER NOT NULL,
+                        `streakRuns` INTEGER NOT NULL,
+                        `streakDay` TEXT NOT NULL,
+                        `fadeSinceMillis` INTEGER,
+                        `fadeRuns` INTEGER NOT NULL,
+                        `cooldownUntilMillis` INTEGER,
+                        `openSetupId` TEXT,
+                        PRIMARY KEY(`symbol`, `tier`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `setup_tracker_symbols` (
+                        `symbol` TEXT NOT NULL,
+                        `lastSpot` REAL,
+                        `lastDay` TEXT NOT NULL,
+                        `lastDayHigh` REAL,
+                        `lastDayLow` REAL,
+                        `runs` INTEGER NOT NULL,
+                        PRIMARY KEY(`symbol`)
+                    )
+                    """.trimIndent()
+                )
             }
         }
     }

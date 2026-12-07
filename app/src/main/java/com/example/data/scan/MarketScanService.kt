@@ -75,7 +75,10 @@ class MarketScanService : Service() {
     private fun statusFor(outcome: ScheduledScanRunner.ScanOutcome?): String {
         val base = ScanSchedule.statusLabel() ?: "Waiting for the next session"
         if (outcome == null || outcome.skipped) return base
-        return "$base · ${outcome.symbolsScanned} symbols, ${outcome.setupsFound} setups"
+        return buildString {
+            append("$base · ${outcome.symbolsScanned} symbols, ${outcome.setupsFound} setups")
+            if (outcome.setupsTracked > 0) append(", ${outcome.setupsTracked} updates")
+        }
     }
 
     private fun startInForeground(status: String) {

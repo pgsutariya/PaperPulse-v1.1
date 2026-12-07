@@ -1,0 +1,79 @@
+package com.example.domain.score
+
+import com.example.domain.pattern.PatternSignal
+import com.example.domain.pattern.TradeSide
+import com.example.domain.signal.Timeframe
+
+/**
+ * Turns the detectors' output into the one proposal per tier that [SetupTracker] expects.
+ *
+ * The tiers are horizons, and a pattern's horizon is the timeframe it was found on, so the mapping
+ * is by bar length rather than by pattern. Deriving it from [Timeframe.durationMillis] instead of
+ * matching each constant means a new timeframe lands in a sensible tier on its own.
+ */
+object SetupProposals {
+
+    fun tierFor(timeframe: Timeframe): SetupTier = when {
+        timeframe.durationMillis <= Timeframe.M5.durationMillis -> SetupTier.SCALP
+        timeframe.durationMillis <= Timeframe.M45.durationMillis -> SetupTier.INTRADAY
+        timeframe.isIntraday -> SetupTier.TRADE
+        else -> SetupTier.SWING
+    }
+
+    /**
+     * One proposal per tier, taken from the most confident signal that tier received.
+     *
+     * A tier holds one setup at a time, so when several timeframes in the same tier fire together
+     * something has to choose. Confidence is the detectors' own ranking, and preferring it keeps the
+     * choice in the layer that actually knows the setups. Ties go to the longer bar, which has the
+     * wider structure behind it.
+     *
+     * Tiers with contradictory signals are dropped: two detectors pointing opposite ways on the same
+     * horizon is not a trade, and arming the louder one would turn a disagreement into a position.
+     */
+    fun fromSignals(
+        signals: List<PatternSignal>,
+        scores: Map<SetupTier, CompositeScore> = emptyMap()
+    ): Map<SetupTier, Proposal?> {
+        val byTier = signals.groupBy { tierFor(it.timeframe) }
+        val result = mutableMapOf<SetupTier, Proposal?>()
+        for (tier in SetupTier.ordered) {
+            val candidates = byTier[tier].orEmpty()
+            if (candidates.isEmpty()) {
+                result[tier] = null
+                continue
+            }
+            val directions = candidates.map { directionOf(it) }.distinct()
+            if (directions.size > 1) {
+                result[tier] = null
+                continue
+            }
+            val best = candidates.maxWithOrNull(
+                compareBy<PatternSignal> { it.confidenceScore }.thenBy { it.timeframe.durationMillis }
+            ) ?: continue
+            val score = scores[tier]
+            result[tier] = Proposal(
+                direction = directionOf(best),
+                label = "${sideLabel(best.side)} ${best.patternType.shortLabel} ${best.timeframe.label}",
+                trigger = best.entryPrice,
+                stop = best.stopLoss,
+                target1 = best.target1,
+                target2 = best.target2,
+                target3 = best.target3,
+                entryType = EntryType.STOP,
+                compositeScore = score?.score,
+                strength = score?.strength
+            )
+        }
+        return result
+    }
+
+    private fun directionOf(signal: PatternSignal): Int =
+        if (signal.side == TradeSide.LONG) 1 else -1
+
+    private fun sideLabel(side: TradeSide): String =
+        if (side == TradeSide.LONG) "BUY" else "SELL"
+}
+
+/** Alias so callers can write `Proposal` without reaching through the tracker. */
+typealias Proposal = SetupTracker.Proposal
