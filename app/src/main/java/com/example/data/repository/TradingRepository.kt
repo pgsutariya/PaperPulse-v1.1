@@ -53,7 +53,18 @@ class TradingRepository private constructor(
     private val ledgerService: TradingLedgerService,
     private val executionEngine: ExecutionEngine,
     private val notificationManager: com.example.data.notifications.TradeNotificationManager?,
-    @Suppress("UNUSED_PARAMETER") internalTag: Boolean
+    @Suppress("UNUSED_PARAMETER") internalTag: Boolean,
+    /**
+     * Clock for the intraday square-off *guard* only — the one wall-clock read here that decides
+     * whether an action is allowed rather than stamping a record.
+     *
+     * It is injectable because reading the real clock made three integration tests fail only
+     * between 15:15 and 15:30 IST: `placeOrder` refuses an INTRADAY order inside NSE's square-off
+     * window, so a CI run that happened to land in those fifteen minutes failed, and every run
+     * outside them passed. Record timestamps deliberately still use the real clock — pinning those
+     * would change what the ledger writes, which is not what this is for.
+     */
+    private val squareOffClock: () -> Long = { System.currentTimeMillis() }
 ) {
     @Inject
     constructor(
@@ -84,11 +95,12 @@ class TradingRepository private constructor(
         accountDao: AccountDao,
         prefsRepository: TradingPreferencesRepository,
         ledgerService: TradingLedgerService,
-        executionEngine: ExecutionEngine
+        executionEngine: ExecutionEngine,
+        squareOffClock: () -> Long = { System.currentTimeMillis() }
     ) : this(
         database, instrumentDao, orderDao, positionDao, ocoLinkDao,
         tradeJournalDao, accountDao, prefsRepository, ledgerService,
-        executionEngine, null, false
+        executionEngine, null, false, squareOffClock
     )
 
     val orders: Flow<List<Order>> = orderDao.observeAll().map { list -> list.map { it.toDomain() } }
@@ -115,7 +127,7 @@ class TradingRepository private constructor(
             )
         }
 
-        val nowMillis = System.currentTimeMillis()
+        val nowMillis = squareOffClock()
         if (request.productType == ProductType.INTRADAY &&
             MarketClock.isIntradaySquareOffTime(instrument.segment, instrument.type, nowMillis)
         ) {

@@ -84,7 +84,8 @@ object AppModule {
                 PaperPulseDatabase.MIGRATION_7_8,
                 PaperPulseDatabase.MIGRATION_8_9,
                 PaperPulseDatabase.MIGRATION_9_10,
-                PaperPulseDatabase.MIGRATION_10_11
+                PaperPulseDatabase.MIGRATION_10_11,
+                PaperPulseDatabase.MIGRATION_11_12
             )
             .build()
     }
@@ -108,6 +109,7 @@ object AppModule {
     @Provides fun provideWatchlistDao(db: PaperPulseDatabase): com.example.data.local.WatchlistDao = db.watchlistDao()
     @Provides fun provideWorkspaceDao(db: PaperPulseDatabase): com.example.data.local.WorkspaceDao = db.workspaceDao()
     @Provides fun provideSetupTrackerDao(db: PaperPulseDatabase): com.example.data.local.SetupTrackerDao = db.setupTrackerDao()
+    @Provides fun provideOptionScoreDao(db: PaperPulseDatabase): com.example.data.local.OptionScoreDao = db.optionScoreDao()
 
     @Provides
     @Singleton
