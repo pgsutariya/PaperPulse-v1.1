@@ -5,6 +5,9 @@ import com.example.data.notifications.TradeNotificationManager
 import com.example.data.pattern.PatternSignalService
 import com.example.data.repository.MarketDataRepository
 import com.example.data.signal.CandleAggregator
+import com.example.domain.calendar.EconomicCalendarRepository
+import com.example.domain.calendar.EconomicEvent
+import com.example.domain.calendar.EventRiskWindow
 import com.example.domain.model.MarketSegment
 import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.TradeSide
@@ -36,7 +39,8 @@ class ScheduledScanRunner @Inject constructor(
     private val marketDataRepository: MarketDataRepository,
     private val notificationManager: TradeNotificationManager,
     private val candleAggregator: CandleAggregator,
-    private val setupTracker: SetupTrackerRepository
+    private val setupTracker: SetupTrackerRepository,
+    private val economicCalendar: EconomicCalendarRepository
 ) {
 
     private val cycle = AtomicLong(0L)
@@ -72,6 +76,12 @@ class ScheduledScanRunner @Inject constructor(
         val universe = ScanUniverse.resolve(watchlist)
         val slice = ScanUniverse.slice(universe, n)
 
+        // Refreshed here rather than on its own timer: this is the only place that already runs on
+        // a market-hours clock. The repository enforces its own six-hour minimum interval, so the
+        // five-minute cadence does not become five-minute polling of a feed that rate-limits.
+        runCatching { economicCalendar.refresh(nowMillis = nowMillis) }
+        val calendar = runCatching { economicCalendar.events.first() }.getOrDefault(emptyList())
+
         val found = mutableListOf<PatternSignal>()
         var tracked = 0
         for (symbol in slice) {
@@ -84,7 +94,7 @@ class ScheduledScanRunner @Inject constructor(
                 perSymbol += outcome.emittedSignals
             }
             found += perSymbol
-            tracked += trackSymbol(symbol, segment, perSymbol, nowMillis)
+            tracked += trackSymbol(symbol, segment, perSymbol, nowMillis, calendar)
         }
 
         val alerts = runCatching { alertScannerService.scanAllNow() }.getOrDefault(0)
@@ -114,7 +124,8 @@ class ScheduledScanRunner @Inject constructor(
         symbol: String,
         segment: MarketSegment,
         signals: List<PatternSignal>,
-        nowMillis: Long
+        nowMillis: Long,
+        calendar: List<EconomicEvent>
     ): Int {
         val candles = runCatching {
             candleAggregator.getCandles(symbol, includeInProgress = true)
@@ -122,6 +133,17 @@ class ScheduledScanRunner @Inject constructor(
 
         val latest = latestCandle(candles) ?: return 0
         val day = candles[Timeframe.D1]?.lastOrNull()
+
+        // The gate is applied only where the connected feed can actually see the events that matter
+        // to the segment. It publishes no INR rows, so for NSE / BSE / MCX it cannot see an RBI
+        // decision — the one scheduled event an Indian setup most needs to dodge. Gating those
+        // segments on it would look like protection and provide none, which is worse than leaving
+        // them ungated and saying so on the calendar screen.
+        val blackout = if (EventRiskWindow.hasFeedCoverage(segment, economicCalendar.coveredRegions)) {
+            EventRiskWindow.blackoutEvent(calendar, segment, nowMillis)
+        } else {
+            null
+        }
 
         val update = runCatching {
             setupTracker.run(
@@ -132,7 +154,16 @@ class ScheduledScanRunner @Inject constructor(
                 dayHigh = day?.high,
                 dayLow = day?.low,
                 dayOpen = day?.open,
-                proposals = SetupProposals.fromSignals(signals)
+                // Nothing new is armed inside a high-impact event's blackout window, while
+                // everything already open is still advanced, trailed and exited. A setup armed
+                // ninety seconds before a CPI print is not a read of the chart; the next candle is
+                // decided by a number nobody has seen. An empty proposal map is the path a quiet
+                // symbol already takes, so this adds no new state.
+                proposals = if (blackout == null) {
+                    SetupProposals.fromSignals(signals)
+                } else {
+                    emptyMap()
+                }
             )
         }.getOrNull() ?: return 0
 

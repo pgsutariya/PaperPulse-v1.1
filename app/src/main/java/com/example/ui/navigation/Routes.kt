@@ -67,6 +67,10 @@ data class OptionChainRoute(
 @Serializable
 data object NewsRoute
 
+/** Scheduled economic releases and policy decisions, filtered by segment. */
+@Serializable
+data object EconomicCalendarRoute
+
 @Serializable
 data class MarketPulseRoute(
     val initialTab: Int = 0

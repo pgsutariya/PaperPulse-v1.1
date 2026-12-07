@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.Search
@@ -196,6 +197,12 @@ class MarketNewsViewModel @Inject constructor(
 fun MarketNewsScreen(
     onBack: () -> Unit,
     onOpenSymbol: (String) -> Unit,
+    /**
+     * Optional so existing call sites compile unchanged. The economic calendar lives behind this
+     * screen because the two answer the same question from opposite ends: news is what already
+     * happened, the calendar is what is scheduled to.
+     */
+    onOpenEconomicCalendar: (() -> Unit)? = null,
     viewModel: MarketNewsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -225,6 +232,17 @@ fun MarketNewsScreen(
                     }
                 },
                 actions = {
+                    if (onOpenEconomicCalendar != null) {
+                        IconButton(
+                            onClick = onOpenEconomicCalendar,
+                            modifier = Modifier.testTag("news_screen_calendar_action")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CalendarMonth,
+                                contentDescription = "Economic calendar"
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = { viewModel.refresh(focusSymbol = state.selectedSymbol, force = true) },
                         enabled = !state.feedState.isGroundingLoading,

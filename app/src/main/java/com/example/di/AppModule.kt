@@ -84,7 +84,8 @@ object AppModule {
                 PaperPulseDatabase.MIGRATION_7_8,
                 PaperPulseDatabase.MIGRATION_8_9,
                 PaperPulseDatabase.MIGRATION_9_10,
-                PaperPulseDatabase.MIGRATION_10_11
+                PaperPulseDatabase.MIGRATION_10_11,
+                PaperPulseDatabase.MIGRATION_11_12
             )
             .build()
     }
@@ -108,6 +109,7 @@ object AppModule {
     @Provides fun provideWatchlistDao(db: PaperPulseDatabase): com.example.data.local.WatchlistDao = db.watchlistDao()
     @Provides fun provideWorkspaceDao(db: PaperPulseDatabase): com.example.data.local.WorkspaceDao = db.workspaceDao()
     @Provides fun provideSetupTrackerDao(db: PaperPulseDatabase): com.example.data.local.SetupTrackerDao = db.setupTrackerDao()
+    @Provides fun provideEconomicEventDao(db: PaperPulseDatabase): com.example.data.local.EconomicEventDao = db.economicEventDao()
 
     @Provides
     @Singleton
@@ -166,4 +168,24 @@ abstract class RepositoryBindingModule {
     abstract fun bindAlertWebhookDispatcher(
         impl: com.example.data.alerts.OkHttpAlertWebhookDispatcher
     ): com.example.domain.alerts.AlertWebhookDispatcher
+
+    /**
+     * The live economic-calendar feed.
+     *
+     * Swap this one line for [com.example.data.calendar.EmptyEconomicCalendarSource] to run the
+     * whole calendar — storage, screen, event gate — against no feed at all. That is the point of
+     * the interface: the feed it currently points at is an undocumented JSON endpoint behind a
+     * third party's widget, and it will stop answering one day.
+     */
+    @Binds
+    @Singleton
+    abstract fun bindEconomicCalendarSource(
+        impl: com.example.data.calendar.FairEconomyCalendarSource
+    ): com.example.data.calendar.EconomicCalendarSource
+
+    @Binds
+    @Singleton
+    abstract fun bindEconomicCalendarRepository(
+        impl: com.example.data.calendar.RoomEconomicCalendarRepository
+    ): com.example.domain.calendar.EconomicCalendarRepository
 }
