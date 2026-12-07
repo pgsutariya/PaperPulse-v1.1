@@ -82,9 +82,10 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
+      # No continue-on-error: a failing test must fail the build. With it, the check stayed green
+      # while tests failed, and a real scan-rotation bug survived a whole phase behind that badge.
       - name: Run unit tests
         run: gradle :app:testDebugUnitTest --stacktrace
-        continue-on-error: true
 
       - name: Upload test reports
         if: always()

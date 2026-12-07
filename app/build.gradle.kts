@@ -65,7 +65,15 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      // Un-mocked android.* methods return a default instead of throwing. Without this, a stub like
+      // android.util.Log.w throws in a plain JVM test, so a recovery path that logs its failure
+      // raises a second exception from inside the catch block and defeats the recovery.
+      isReturnDefaultValues = true
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
