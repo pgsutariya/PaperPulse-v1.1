@@ -17,7 +17,9 @@ import kotlinx.serialization.Serializable
 data class WorkbenchState(
     val taxLots: List<SavedTaxLot> = emptyList(),
     val rebalanceTargets: List<SavedTarget> = emptyList(),
-    val screenRules: List<SavedScreenRule> = defaultScreenRules()
+    val screenRules: List<SavedScreenRule> = defaultScreenRules(),
+    /** Global delta-based signal validation: vetoes setups when opposing aggressive flow hits POC retest. */
+    val deltaValidationAtPocRetest: Boolean = true
 )
 
 @Serializable

@@ -233,6 +233,7 @@ fun SignalsScreen(
                 onSelectMarketFilter = viewModel::setAmdMarketFilter,
                 onSelectTimeframe = viewModel::setAmdTimeframe,
                 onToggleActionableOnly = viewModel::toggleAmdActionableOnly,
+                onToggleDeltaValidation = viewModel::toggleAmdDeltaValidation,
                 onScanNow = { viewModel.scanAmdPocSetups(forceHistoryFetch = true) },
                 onOpenChart = onOpenChart,
                 onTradeFutures = { analysis ->

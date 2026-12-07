@@ -327,6 +327,30 @@ private fun ScannerPane(
                     )
                     Text("Only rows with a setup", style = MaterialTheme.typography.bodySmall)
                 }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Switch(
+                        checked = state.workbench.deltaValidationAtPocRetest,
+                        onCheckedChange = viewModel::setDeltaValidationAtPocRetest,
+                        modifier = Modifier.testTag("workbench_delta_validation_switch")
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Validate delta at POC retest",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Filter out entries where aggressive flow opposes the setup at POC • synced globally with Chart & Signals",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier
@@ -353,6 +377,15 @@ private fun ScannerPane(
                     modifier = Modifier.testTag("workbench_scan_button")
                 ) {
                     Text("Rescan")
+                }
+                if (state.workbench.deltaValidationAtPocRetest && state.scannerDeltaVetoedCount > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "${state.scannerDeltaVetoedCount} setup(s) filtered out by opposing aggressive delta at POC retest.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.amber,
+                        modifier = Modifier.testTag("workbench_delta_vetoed_note")
+                    )
                 }
                 if (state.scannerSkippedForHistory > 0) {
                     Spacer(Modifier.height(6.dp))
@@ -443,8 +476,65 @@ private fun ScannerPane(
                     }
                 }
 
+                row.amdPoc?.let { amd ->
+                    Spacer(Modifier.height(8.dp))
+                    val dirLabel = amd.direction?.name?.let { " • $it" }.orEmpty()
+                    val stageColor = when {
+                        row.isDeltaVetoed -> colors.bearish
+                        amd.isActionable -> colors.bullish
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    StatRow(
+                        "AMD + POC",
+                        "${amd.stage.shortLabel}$dirLabel (${amd.convictionScore}%)",
+                        stageColor
+                    )
+                    val netSign = if (amd.profile.netDelta >= 0.0) "+" else ""
+                    StatRow(
+                        "POC / Delta Flow",
+                        "${String.format("%.2f", amd.profile.pocPrice)} • Δ $netSign${String.format("%.0f", amd.profile.netDelta)} (${amd.deltaDataLabel})",
+                        if (amd.profile.netDelta >= 0.0) colors.bullish else colors.bearish
+                    )
+                    if (row.isDeltaVetoed && !state.workbench.deltaValidationAtPocRetest) {
+                        Spacer(Modifier.height(4.dp))
+                        AssistChip(
+                            onClick = {},
+                            label = {
+                                Text(
+                                    "Opposing aggressive Δ @ POC (Validation OFF)",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = colors.amberContainer,
+                                labelColor = colors.amber
+                            )
+                        )
+                    } else if (amd.isActionable && amd.compatibility.deltaProfileEnabled) {
+                        Spacer(Modifier.height(4.dp))
+                        AssistChip(
+                            onClick = {},
+                            label = {
+                                Text(
+                                    "POC Retest Δ Validated",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = colors.bullishContainer,
+                                labelColor = colors.bullish
+                            )
+                        )
+                    }
+                }
+
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = { onOpenTicket(row.symbol, "BUY", 0) }) {
+                val ticketSide = if (
+                    row.amdPoc?.direction == com.example.domain.signal.SignalDirection.SHORT &&
+                    !row.scan.hasSetup &&
+                    row.breakout == null
+                ) "SELL" else "BUY"
+                OutlinedButton(onClick = { onOpenTicket(row.symbol, ticketSide, 0) }) {
                     Text("Open ticket")
                 }
             }

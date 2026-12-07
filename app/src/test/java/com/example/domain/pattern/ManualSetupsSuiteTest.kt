@@ -125,9 +125,9 @@ class ManualSetupsSuiteTest {
         "walk-a-320" to randomWalk(11L, 320, stepSeconds),
         "walk-b-320" to randomWalk(29L, 320, stepSeconds),
         "walk-c-150" to randomWalk(43L, 150, stepSeconds),
-        // Known-firing shape, so the geometry sweep below can never pass vacuously. This is the
-        // same Central Zone continuation fixture asserted bar-by-bar in InstitutionalManualSetupsTest.
-        "central-zone" to centralZoneSeries(stepSeconds)
+        // Known-firing shapes, so the geometry sweep below can never pass vacuously.
+        "central-zone" to centralZoneSeries(stepSeconds),
+        "sr-pro-box" to srProBoxSeries(stepSeconds)
     )
 
     /**
@@ -145,34 +145,6 @@ class ManualSetupsSuiteTest {
         out += candle(23, 106.5, 107.6, 106.3, 107.5, stepSeconds)
         return out
     }
-
-    private fun context(
-        candles: List<Candle>,
-        timeframe: Timeframe,
-        segment: MarketSegment = MarketSegment.CRYPTO,
-        symbol: String = "BTCUSDT"
-    ) = PatternDetectionContext(
-        symbol = symbol,
-        segment = segment,
-        timeframe = timeframe,
-        closedCandles = candles
-    )
-
-    /** Every series shape worth throwing at a detector, across the timeframe band. */
-    private fun allSeries(stepSeconds: Long): List<Pair<String, List<Candle>>> = listOf(
-        "empty" to emptyList(),
-        "single" to listOf(candle(0, 100.0, 101.0, 99.0, 100.5, stepSeconds)),
-        "three" to (0 until 3).map { candle(it, 100.0, 101.0, 99.0, 100.5, stepSeconds) },
-        "short-10" to randomWalk(7L, 10, stepSeconds),
-        "flat-40" to flatline(40, stepSeconds),
-        "ramp-up-60" to ramp(60, stepSeconds, up = true),
-        "ramp-down-60" to ramp(60, stepSeconds, up = false),
-        "walk-a-320" to randomWalk(11L, 320, stepSeconds),
-        "walk-b-320" to randomWalk(29L, 320, stepSeconds),
-        "walk-c-150" to randomWalk(43L, 150, stepSeconds),
-        // Known-firing shape, so the geometry sweep below can never pass vacuously.
-        "sr-pro-box" to srProBoxSeries(stepSeconds)
-    )
 
     /** Zig-zag uptrend closed by a displacement Marubozu through the last swing high. */
     private fun srProBoxSeries(stepSeconds: Long): List<Candle> {

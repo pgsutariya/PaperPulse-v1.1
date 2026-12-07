@@ -77,6 +77,8 @@ data class AmdPocSignalsTabState(
     val marketFilter: AmdMarketFilter = AmdMarketFilter.ALL,
     val timeframe: Timeframe = Timeframe.M5,
     val actionableOnly: Boolean = false,
+    val deltaValidationEnabled: Boolean = true,
+    val deltaVetoedCount: Int = 0,
     val isScanning: Boolean = false,
     val lastScannedLabel: String = ""
 )
@@ -95,6 +97,7 @@ fun AmdPocSignalsTab(
     onSelectMarketFilter: (AmdMarketFilter) -> Unit,
     onSelectTimeframe: (Timeframe) -> Unit,
     onToggleActionableOnly: () -> Unit,
+    onToggleDeltaValidation: () -> Unit = {},
     onScanNow: () -> Unit,
     onOpenChart: (symbol: String, timeframe: String) -> Unit,
     onTradeFutures: (AmdPocAnalysis) -> Unit,
@@ -228,6 +231,21 @@ fun AmdPocSignalsTab(
                 label = { Text("POC Retest / Reclaim Only") },
                 modifier = Modifier.testTag("amd_actionable_only_chip")
             )
+            FilterChip(
+                selected = state.deltaValidationEnabled,
+                onClick = onToggleDeltaValidation,
+                label = {
+                    val suffix = if (state.deltaValidationEnabled && state.deltaVetoedCount > 0) {
+                        " (${state.deltaVetoedCount} vetoed)"
+                    } else if (state.deltaValidationEnabled) {
+                        ": ON"
+                    } else {
+                        ": OFF"
+                    }
+                    Text("Δ Veto @ POC$suffix")
+                },
+                modifier = Modifier.testTag("amd_signals_delta_veto_chip")
+            )
         }
 
         // Filtered cards
@@ -242,8 +260,9 @@ fun AmdPocSignalsTab(
                 AmdMarketFilter.LIQUID_CASH ->
                     (a.segment == MarketSegment.NSE || a.segment == MarketSegment.BSE) && a.instrumentType == InstrumentType.STOCK
             }
+            val deltaOk = !state.deltaValidationEnabled || !a.retestDeltaVetoed
             val stageOk = !state.actionableOnly || a.isActionable
-            marketOk && stageOk
+            marketOk && deltaOk && stageOk
         }
 
         if (visibleItems.isEmpty()) {

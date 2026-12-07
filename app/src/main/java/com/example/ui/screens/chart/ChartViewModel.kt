@@ -122,7 +122,8 @@ data class ChartOverlays(
     val setupLevels: Boolean = false,
     val redBar: Boolean = false,
     val firstRedRange: Boolean = false,
-    val amdFrvpDelta: Boolean = true
+    val amdFrvpDelta: Boolean = true,
+    val deltaProfile: Boolean = true
 ) {
     companion object {
         fun fromPreset(preset: ChartIndicatorPreset): ChartOverlays = ChartOverlays(
@@ -167,7 +168,8 @@ enum class OverlayKey(val label: String) {
     VP("Volume Profile"),
     DIVERGENCE("Divergences"),
     SETUP("Setup Levels"),
-    AMD_FRVP_DELTA("AMD + FRVP/Δ")
+    AMD_FRVP_DELTA("AMD + FRVP"),
+    DELTA_PROFILE("Delta Profile")
 }
 
 enum class LowerPane(val label: String) {
@@ -518,6 +520,14 @@ class ChartViewModel @Inject constructor(
                 val mode = runCatching { ChartEngineMode.valueOf(saved) }.getOrDefault(ChartEngineMode.CANVAS)
                 _interactive.update { cur ->
                     if (cur.chartEngine == mode) cur else cur.copy(chartEngine = mode)
+                }
+            }
+        }
+        viewModelScope.launch {
+            tradingPreferencesRepository.deltaValidationAtPocRetestFlow.collect { enabled ->
+                if (_interactive.value.amdDeltaVetoEnabled != enabled) {
+                    _interactive.update { it.copy(amdDeltaVetoEnabled = enabled) }
+                    recomputeSoon()
                 }
             }
         }
@@ -1275,6 +1285,7 @@ class ChartViewModel @Inject constructor(
                 OverlayKey.DIVERGENCE -> o.copy(divergences = !o.divergences)
                 OverlayKey.SETUP -> o.copy(setupLevels = !o.setupLevels)
                 OverlayKey.AMD_FRVP_DELTA -> o.copy(amdFrvpDelta = !o.amdFrvpDelta)
+                OverlayKey.DELTA_PROFILE -> o.copy(deltaProfile = !o.deltaProfile)
             }
         }
     }
@@ -1481,6 +1492,9 @@ class ChartViewModel @Inject constructor(
     fun setAmdDeltaVetoEnabled(enabled: Boolean) {
         _interactive.update { it.copy(amdDeltaVetoEnabled = enabled) }
         recomputeSoon()
+        viewModelScope.launch {
+            tradingPreferencesRepository.updateDeltaValidationAtPocRetest(enabled)
+        }
     }
 
     fun buildAmdFuturesOrderRoute(): InstrumentDetailRoute? {

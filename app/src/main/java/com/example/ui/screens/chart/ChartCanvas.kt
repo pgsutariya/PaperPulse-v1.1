@@ -843,19 +843,21 @@ fun PriceChartCanvas(
                 }
         }
 
-        // AMD + Fixed Range Volume Profile (FRVP) + Side-by-Side Delta Profile + POC Retest Overlay
+        // AMD + Fixed Range Volume Profile (FRVP) + Standalone Aggressive Buy/Sell Delta Profile + POC Retest Overlay
         val amd = amdPocAnalysis
-        if (overlays.amdFrvpDelta && amd != null && amd.profile.bins.isNotEmpty() && amd.compatibility.directChartingWorks) {
+        val showFrvp = overlays.amdFrvpDelta
+        val showDeltaProfile = overlays.deltaProfile && (amd?.compatibility?.deltaProfileEnabled == true)
+        if ((showFrvp || showDeltaProfile) && amd != null && amd.profile.bins.isNotEmpty() && amd.compatibility.directChartingWorks) {
             val sIdx = amd.rangeStartIndex.coerceIn(window.start, (window.end - 1).coerceAtLeast(window.start))
             val eIdx = amd.rangeEndIndex.coerceIn(sIdx, (window.end - 1).coerceAtLeast(sIdx))
             val boxLeftX = xOf(sIdx) - barW * 0.5f
             val boxRightX = xOf(eIdx) + barW * 0.5f
-            val boxW = (boxRightX - boxLeftX).coerceAtLeast(24f)
+            val boxW = (boxRightX - boxLeftX).coerceAtLeast(36f)
             val boxTopY = yOf(amd.rangeHigh).coerceIn(topHudH, plotBottom)
             val boxBotY = yOf(amd.rangeLow).coerceIn(boxTopY + 4f, plotBottom)
 
             drawRect(
-                color = palette.primary.copy(alpha = 0.09f),
+                color = palette.primary.copy(alpha = 0.08f),
                 topLeft = Offset(boxLeftX, boxTopY),
                 size = Size(boxW, (boxBotY - boxTopY).coerceAtLeast(4f))
             )
@@ -865,31 +867,81 @@ fun PriceChartCanvas(
                 size = Size(boxW, (boxBotY - boxTopY).coerceAtLeast(4f)),
                 style = Stroke(1.1f)
             )
-            safeText(tm, "ACCUMULATION", boxLeftX + 4f, (boxTopY - 12f).coerceAtLeast(topHudH), palette.primary, sizeSp = 8, bold = true)
+            if (showFrvp) {
+                safeText(tm, "ACCUMULATION • FRVP", boxLeftX + 4f, (boxTopY - 12f).coerceAtLeast(topHudH), palette.primary, sizeSp = 8, bold = true)
+            }
 
             val bins = amd.profile.bins
             val maxBinVol = bins.maxOf { it.totalVolume }.coerceAtLeast(1e-6)
+            val maxSideVol = bins.maxOf { maxOf(it.buyVolume, it.sellVolume) }.coerceAtLeast(1e-6)
             val maxBinDelta = bins.maxOf { abs(it.delta) }.coerceAtLeast(1e-6)
-            val vpMaxW = (boxW * 0.46f).coerceIn(14f, chartW * 0.24f)
-            val deltaMaxW = (boxW * 0.34f).coerceIn(10f, chartW * 0.16f)
-            val deltaEnabled = amd.compatibility.deltaProfileEnabled
+            val vpMaxW = (boxW * 0.44f).coerceIn(14f, chartW * 0.22f)
+            val deltaHalfW = (if (showFrvp) boxW * 0.22f else boxW * 0.36f).coerceIn(8f, chartW * 0.13f)
+            val deltaCenterX = (if (showFrvp) boxRightX - deltaHalfW - 2f else (boxLeftX + boxRightX) * 0.5f)
+                .coerceIn(boxLeftX + deltaHalfW + 2f, (chartW - deltaHalfW - 2f).coerceAtLeast(boxLeftX + deltaHalfW + 2f))
+
+            if (showDeltaProfile) {
+                drawLine(
+                    color = palette.muted.copy(alpha = 0.45f),
+                    start = Offset(deltaCenterX, boxTopY),
+                    end = Offset(deltaCenterX, boxBotY),
+                    strokeWidth = 0.9f
+                )
+                val dHeader = if (amd.profile.isDeltaEstimated) "Δ SELL|BUY (EST)" else "Δ SELL|BUY (TICK)"
+                safeText(
+                    tm,
+                    dHeader,
+                    (deltaCenterX - 38f).coerceIn(boxLeftX + 2f, chartW - 86f),
+                    (boxTopY - 12f).coerceAtLeast(topHudH),
+                    if (amd.profile.netDelta >= 0.0) palette.bull else palette.bear,
+                    sizeSp = 8,
+                    bold = true
+                )
+            }
 
             bins.forEach { bin ->
                 val yHigh = yOf(bin.priceHigh).coerceIn(topHudH, plotBottom)
                 val yLow = yOf(bin.priceLow).coerceIn(yHigh + 1f, plotBottom)
-                val bh = (yLow - yHigh - 0.8f).coerceAtLeast(1.4f)
-                val volW = ((bin.totalVolume / maxBinVol) * vpMaxW).toFloat().coerceAtLeast(1.5f)
-                val vpCol = when {
-                    bin.isPoc -> palette.amber.copy(alpha = 0.88f)
-                    bin.inValueArea -> palette.primary.copy(alpha = 0.40f)
-                    else -> palette.muted.copy(alpha = 0.22f)
-                }
-                drawRect(vpCol, Offset(boxLeftX + 1f, yHigh), Size(volW, bh))
+                val bh = (yLow - yHigh - 0.8f).coerceAtLeast(1.6f)
 
-                if (deltaEnabled && abs(bin.delta) > 0.0) {
-                    val dW = ((abs(bin.delta) / maxBinDelta) * deltaMaxW).toFloat().coerceAtLeast(1.5f)
-                    val dCol = (if (bin.delta >= 0.0) palette.bull else palette.bear).copy(alpha = if (bin.isPoc) 0.80f else 0.50f)
-                    drawRect(dCol, Offset((boxRightX - dW - 1f).coerceAtLeast(boxLeftX), yHigh), Size(dW, bh))
+                if (showFrvp) {
+                    val volW = ((bin.totalVolume / maxBinVol) * vpMaxW).toFloat().coerceAtLeast(1.5f)
+                    val vpCol = when {
+                        bin.isPoc -> palette.amber.copy(alpha = 0.88f)
+                        bin.inValueArea -> palette.primary.copy(alpha = 0.40f)
+                        else -> palette.muted.copy(alpha = 0.22f)
+                    }
+                    drawRect(vpCol, Offset(boxLeftX + 1f, yHigh), Size(volW, bh))
+                }
+
+                if (showDeltaProfile) {
+                    // Aggressive Sell volume extends LEFT from deltaCenterX; Aggressive Buy extends RIGHT
+                    val sellW = ((bin.sellVolume / maxSideVol) * deltaHalfW).toFloat()
+                    val buyW = ((bin.buyVolume / maxSideVol) * deltaHalfW).toFloat()
+                    if (sellW > 0.8f) {
+                        drawRect(
+                            color = palette.bear.copy(alpha = if (bin.isPoc) 0.55f else 0.34f),
+                            topLeft = Offset((deltaCenterX - sellW).coerceAtLeast(boxLeftX), yHigh),
+                            size = Size(sellW, bh)
+                        )
+                    }
+                    if (buyW > 0.8f) {
+                        drawRect(
+                            color = palette.bull.copy(alpha = if (bin.isPoc) 0.55f else 0.34f),
+                            topLeft = Offset(deltaCenterX, yHigh),
+                            size = Size(buyW.coerceAtMost((chartW - deltaCenterX).coerceAtLeast(1f)), bh)
+                        )
+                    }
+                    // High-contrast net delta core bar highlighting dominant aggressor imbalance at this level
+                    if (abs(bin.delta) > 0.0) {
+                        val netW = ((abs(bin.delta) / maxBinDelta) * deltaHalfW).toFloat().coerceAtLeast(1.5f)
+                        val coreH = (bh * 0.55f).coerceAtLeast(1.2f)
+                        val coreY = yHigh + (bh - coreH) * 0.5f
+                        val netCol = (if (bin.delta >= 0.0) palette.bull else palette.bear)
+                            .copy(alpha = if (bin.isPoc) 0.96f else 0.82f)
+                        val netX = if (bin.delta >= 0.0) deltaCenterX else (deltaCenterX - netW).coerceAtLeast(boxLeftX)
+                        drawRect(netCol, Offset(netX, coreY), Size(netW, coreH))
+                    }
                 }
             }
 

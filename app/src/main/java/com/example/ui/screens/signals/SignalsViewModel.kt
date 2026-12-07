@@ -161,6 +161,7 @@ class SignalsViewModel @Inject constructor(
     private val _amdPocItems = MutableStateFlow<List<AmdPocSignalScanItem>>(emptyList())
     private val _isScanningAmdPoc = MutableStateFlow(false)
     private val _amdPocLastScannedLabel = MutableStateFlow("")
+    private val _amdDeltaValidationEnabled = MutableStateFlow(true)
     @Volatile
     private var cachedInstruments: List<com.example.domain.model.Instrument> = emptyList()
 
@@ -171,6 +172,17 @@ class SignalsViewModel @Inject constructor(
             while (true) {
                 delay(4_000L)
                 computeAnalytics(forceHistoryFetch = false)
+            }
+        }
+        // Sync global POC-retest delta validation toggle from Strategy Workbench / Chart
+        viewModelScope.launch {
+            prefsRepository.deltaValidationAtPocRetestFlow.collect { enabled ->
+                if (_amdDeltaValidationEnabled.value != enabled) {
+                    _amdDeltaValidationEnabled.value = enabled
+                    if (_amdPocItems.value.isNotEmpty()) {
+                        scanAmdPocSetupsInternal(forceHistoryFetch = false)
+                    }
+                }
             }
         }
         // Dedicated AMD + FRVP + POC Retest + Delta multi-market scanner
@@ -264,14 +276,17 @@ class SignalsViewModel @Inject constructor(
         _amdPocPrefs,
         _amdPocItems,
         _isScanningAmdPoc,
-        _amdPocLastScannedLabel
-    ) { prefs, items, scanning, lastLabel ->
+        _amdPocLastScannedLabel,
+        _amdDeltaValidationEnabled
+    ) { prefs, items, scanning, lastLabel, deltaValidation ->
         AmdPocSignalsTabState(
             items = items,
             actionableCount = items.count { it.analysis.isActionable },
             marketFilter = prefs.marketFilter,
             timeframe = prefs.timeframe,
             actionableOnly = prefs.actionableOnly,
+            deltaValidationEnabled = deltaValidation,
+            deltaVetoedCount = items.count { it.analysis.retestDeltaVetoed },
             isScanning = scanning,
             lastScannedLabel = lastLabel
         )
@@ -498,6 +513,15 @@ class SignalsViewModel @Inject constructor(
         _amdPocPrefs.update { it.copy(actionableOnly = !it.actionableOnly) }
     }
 
+    fun toggleAmdDeltaValidation() {
+        val next = !_amdDeltaValidationEnabled.value
+        _amdDeltaValidationEnabled.value = next
+        viewModelScope.launch {
+            prefsRepository.updateDeltaValidationAtPocRetest(next)
+            scanAmdPocSetupsInternal(forceHistoryFetch = false)
+        }
+    }
+
     fun scanAmdPocSetups(forceHistoryFetch: Boolean = true) {
         if (_isScanningAmdPoc.value) return
         viewModelScope.launch {
@@ -510,6 +534,7 @@ class SignalsViewModel @Inject constructor(
         _isScanningAmdPoc.value = true
         try {
             val tf = _amdPocPrefs.value.timeframe
+            val deltaVetoEnabled = _amdDeltaValidationEnabled.value
             val allInstruments = signalRepository.instrumentsFlow.first()
             cachedInstruments = allInstruments
             val prioritySymbols = listOf(
@@ -555,7 +580,7 @@ class SignalsViewModel @Inject constructor(
                         liveTrades = liveTrades,
                         availableInstruments = allInstruments,
                         rowCount = 28,
-                        enableDeltaVeto = true
+                        enableDeltaVeto = deltaVetoEnabled
                     )
                     if (analysis.stage == AmdSetupStage.NO_RANGE) {
                         null

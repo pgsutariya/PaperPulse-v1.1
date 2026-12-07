@@ -11,6 +11,10 @@ import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.Position
 import com.example.domain.model.ProductType
+import com.example.domain.orderflow.AmdFrvpDeltaEngine
+import com.example.domain.orderflow.AmdPocAnalysis
+import com.example.domain.orderflow.AmdSetupStage
+import com.example.domain.orderflow.OrderflowTapeRepository
 import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
 import com.example.domain.strategy.ExitPlanner
@@ -27,6 +31,7 @@ import com.example.domain.strategy.TradeOutcomeSimulator
 import com.example.domain.strategy.TraderRules
 import com.example.domain.strategy.WorkbenchState
 import com.example.domain.strategy.defaultScreenRules
+import com.example.ui.screens.chart.FallbackCandleSynthesizer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,18 +56,21 @@ enum class WorkbenchTab(val label: String) {
     SCREENER("Screener")
 }
 
-/** One scanned instrument: its daily setups plus any opening-range breakout today. */
+/** One scanned instrument: its daily setups, opening-range breakout, and AMD + POC delta validation. */
 data class ScannerRow(
     val symbol: String,
     val displayName: String,
     val segment: MarketSegment,
     val ltp: BigDecimal,
     val scan: SetupScanner.DailyScan,
-    val breakout: SetupScanner.Breakout?
+    val breakout: SetupScanner.Breakout?,
+    val amdPoc: AmdPocAnalysis? = null,
+    val opposingDeltaAtPoc: Boolean = false
 ) {
     val vsHigh20Pct: Double get() = (ltp.toDouble() / scan.high20 - 1.0) * 100.0
     val vsMa20Pct: Double get() = (ltp.toDouble() / scan.ma20 - 1.0) * 100.0
-    val hasAnything: Boolean get() = scan.hasSetup || breakout != null
+    val isDeltaVetoed: Boolean get() = opposingDeltaAtPoc || (amdPoc?.retestDeltaVetoed == true)
+    val hasAnything: Boolean get() = scan.hasSetup || breakout != null || (amdPoc?.isActionable == true)
 }
 
 /** A harvest candidate carries its symbol, which the engine's own type does not. */
@@ -84,6 +92,7 @@ data class StrategyWorkbenchUiState(
     val scannerOnlySetups: Boolean = true,
     val scannerSegment: MarketSegment? = null,
     val scannerSkippedForHistory: Int = 0,
+    val scannerDeltaVetoedCount: Int = 0,
     val scannerHasRun: Boolean = false,
 
     // --- plan & size
@@ -142,7 +151,14 @@ data class StrategyWorkbenchUiState(
     val screenHasRun: Boolean = false
 ) {
     val visibleScannerRows: List<ScannerRow>
-        get() = if (scannerOnlySetups) scannerRows.filter { it.hasAnything } else scannerRows
+        get() {
+            val validated = if (workbench.deltaValidationAtPocRetest) {
+                scannerRows.filterNot { it.isDeltaVetoed }
+            } else {
+                scannerRows
+            }
+            return if (scannerOnlySetups) validated.filter { it.hasAnything } else validated
+        }
 
     val lotsForSymbol: List<SavedTaxLot>
         get() = workbench.taxLots.filter { it.symbol == lotSymbol }
@@ -161,7 +177,8 @@ class StrategyWorkbenchViewModel @Inject constructor(
     private val marketDataRepository: MarketDataRepository,
     private val tradingRepository: TradingRepository,
     private val signalRepository: SignalRepository,
-    private val preferencesRepository: TradingPreferencesRepository
+    private val preferencesRepository: TradingPreferencesRepository,
+    private val orderflowTapeRepository: OrderflowTapeRepository
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(StrategyWorkbenchUiState())
@@ -196,8 +213,12 @@ class StrategyWorkbenchViewModel @Inject constructor(
         }
         viewModelScope.launch {
             preferencesRepository.workbenchFlow.collect { wb ->
+                val deltaChanged = _state.value.workbench.deltaValidationAtPocRetest != wb.deltaValidationAtPocRetest
                 _state.update { it.copy(workbench = wb) }
                 refreshHarvest()
+                if (deltaChanged && _state.value.scannerHasRun) {
+                    runScanner()
+                }
             }
         }
     }
@@ -224,6 +245,13 @@ class StrategyWorkbenchViewModel @Inject constructor(
 
     fun setScannerOnlySetups(only: Boolean) = _state.update { it.copy(scannerOnlySetups = only) }
 
+    fun setDeltaValidationAtPocRetest(enabled: Boolean) {
+        val next = _state.value.workbench.copy(deltaValidationAtPocRetest = enabled)
+        _state.update { it.copy(workbench = next) }
+        viewModelScope.launch { preferencesRepository.updateDeltaValidationAtPocRetest(enabled) }
+        runScanner()
+    }
+
     fun setScannerSegment(segment: MarketSegment?) {
         _state.update { it.copy(scannerSegment = segment) }
         runScanner()
@@ -231,13 +259,16 @@ class StrategyWorkbenchViewModel @Inject constructor(
 
     fun runScanner() {
         val snapshot = _state.value
+        val validateDelta = snapshot.workbench.deltaValidationAtPocRetest
         viewModelScope.launch {
             _state.update { it.copy(isWorking = true) }
             dailyCloseCache.clear()
             val rows = mutableListOf<ScannerRow>()
             var skipped = 0
+            var deltaVetoed = 0
 
-            val universe = snapshot.instruments
+            val allInstruments = snapshot.instruments
+            val universe = allInstruments
                 .filter { snapshot.scannerSegment == null || it.segment == snapshot.scannerSegment }
 
             for (inst in universe) {
@@ -256,21 +287,73 @@ class StrategyWorkbenchViewModel @Inject constructor(
                     )
                 }.getOrNull()
 
+                val compat = AmdFrvpDeltaEngine.evaluateCompatibility(
+                    symbol = inst.symbol,
+                    segment = inst.segment,
+                    instrumentType = inst.type,
+                    availableInstruments = allInstruments
+                )
+                val amdCandles = if (intraday.size >= 24) {
+                    intraday
+                } else {
+                    FallbackCandleSynthesizer.synthesize(inst.symbol, Timeframe.M5, inst, count = 90)
+                }
+                val liveTrades = orderflowTapeRepository.tradesFor(inst.symbol).value
+                val strictAmd = if (compat.directChartingWorks) {
+                    runCatching {
+                        AmdFrvpDeltaEngine.analyze(
+                            symbol = inst.symbol,
+                            segment = inst.segment,
+                            instrumentType = inst.type,
+                            candles = amdCandles,
+                            liveTrades = liveTrades,
+                            availableInstruments = allInstruments,
+                            rowCount = 28,
+                            enableDeltaVeto = true
+                        )
+                    }.getOrNull()?.takeUnless { it.stage == AmdSetupStage.NO_RANGE }
+                } else {
+                    null
+                }
+                val opposingDelta = strictAmd?.retestDeltaVetoed == true
+                val effectiveAmd = if (validateDelta || strictAmd == null || !opposingDelta) {
+                    strictAmd
+                } else {
+                    runCatching {
+                        AmdFrvpDeltaEngine.analyze(
+                            symbol = inst.symbol,
+                            segment = inst.segment,
+                            instrumentType = inst.type,
+                            candles = amdCandles,
+                            liveTrades = liveTrades,
+                            availableInstruments = allInstruments,
+                            rowCount = 28,
+                            enableDeltaVeto = false
+                        )
+                    }.getOrNull()?.takeUnless { it.stage == AmdSetupStage.NO_RANGE }
+                }
+                if (opposingDelta) {
+                    deltaVetoed++
+                }
+
                 rows += ScannerRow(
                     symbol = inst.symbol,
                     displayName = inst.displayName,
                     segment = inst.segment,
                     ltp = inst.ltp,
                     scan = scan,
-                    breakout = breakout
+                    breakout = breakout,
+                    amdPoc = effectiveAmd,
+                    opposingDeltaAtPoc = opposingDelta
                 )
             }
 
-            // Anything with both a daily setup and a breakout first, then either, then
-            // alphabetically, so the order does not shuffle between runs.
+            // Rank actionable AMD POC retest + daily setup + breakout first, then alphabetically.
             rows.sortWith(
                 compareByDescending<ScannerRow> {
-                    (if (it.scan.hasSetup) 2 else 0) + (if (it.breakout != null) 1 else 0)
+                    (if (it.amdPoc?.isActionable == true) 4 else 0) +
+                        (if (it.scan.hasSetup) 2 else 0) +
+                        (if (it.breakout != null) 1 else 0)
                 }.thenBy { it.symbol }
             )
 
@@ -278,6 +361,7 @@ class StrategyWorkbenchViewModel @Inject constructor(
                 it.copy(
                     scannerRows = rows,
                     scannerSkippedForHistory = skipped,
+                    scannerDeltaVetoedCount = deltaVetoed,
                     scannerHasRun = true,
                     isWorking = false
                 )

@@ -604,10 +604,12 @@ fun ChartScreen(
                     rowCount = state.amdRowCount,
                     deltaVetoEnabled = state.amdDeltaVetoEnabled,
                     overlayEnabled = state.overlays.amdFrvpDelta,
+                    deltaProfileOverlayEnabled = state.overlays.deltaProfile,
                     onSelectAnchorMode = viewModel::setAmdAnchorMode,
                     onChangeRowCount = viewModel::setAmdRowCount,
                     onToggleDeltaVeto = viewModel::setAmdDeltaVetoEnabled,
                     onToggleOverlay = { viewModel.toggleOverlay(OverlayKey.AMD_FRVP_DELTA) },
+                    onToggleDeltaProfileOverlay = { viewModel.toggleOverlay(OverlayKey.DELTA_PROFILE) },
                     onSwitchToUnderlying = { target ->
                         viewModel.selectSymbol(target)
                     },
@@ -1145,6 +1147,7 @@ private fun isOverlayOn(o: ChartOverlays, key: OverlayKey): Boolean = when (key)
     OverlayKey.DIVERGENCE -> o.divergences
     OverlayKey.SETUP -> o.setupLevels
     OverlayKey.AMD_FRVP_DELTA -> o.amdFrvpDelta
+    OverlayKey.DELTA_PROFILE -> o.deltaProfile
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

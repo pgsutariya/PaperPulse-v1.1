@@ -109,6 +109,25 @@ class TradingPreferencesRepository @Inject constructor(
         context.dataStore.edit { it[Keys.STRATEGY_WORKBENCH] = encoded }
     }
 
+    /** Global delta-based POC retest validation toggle shared by Strategy Workbench, Chart, and Signals. */
+    val deltaValidationAtPocRetestFlow: Flow<Boolean> = workbenchFlow.map { it.deltaValidationAtPocRetest }
+
+    suspend fun updateDeltaValidationAtPocRetest(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.STRATEGY_WORKBENCH]
+                ?.let { raw ->
+                    runCatching {
+                        workbenchJson.decodeFromString(WorkbenchState.serializer(), raw)
+                    }.getOrNull()
+                }
+                ?: WorkbenchState()
+            if (current.deltaValidationAtPocRetest != enabled) {
+                val updated = current.copy(deltaValidationAtPocRetest = enabled)
+                prefs[Keys.STRATEGY_WORKBENCH] = workbenchJson.encodeToString(WorkbenchState.serializer(), updated)
+            }
+        }
+    }
+
     /** Saved default indicator preset for Instrument Detail / Chart screens. */
     override val chartIndicatorPresetFlow: Flow<ChartIndicatorPreset> = context.dataStore.data.map { prefs ->
         prefs[Keys.CHART_INDICATOR_PRESET]

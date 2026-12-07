@@ -13,6 +13,7 @@ private const val TAG = "AppCheckInit"
 
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
+private const val TOKEN_STORE_PREFIX = "com.google.firebase.appcheck.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
@@ -38,7 +39,8 @@ fun ensureFirebaseInitialized(context: Context): Boolean {
  */
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (!ensureFirebaseInitialized(context)) {
+        val appContext = context.applicationContext ?: context
+        if (!ensureFirebaseInitialized(appContext)) {
             Log.w(
                 TAG,
                 "Default FirebaseApp could not be initialized. Ensure app/google-services.json is bundled at build time."
@@ -50,14 +52,21 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)?.trim()
             if (!debugToken.isNullOrEmpty()) {
                 val persistenceKey = FirebaseApp.getInstance().persistenceKey
-                val prefs = context.getSharedPreferences(
+                val debugPrefs = appContext.getSharedPreferences(
                     "$DEBUG_STORE_PREFIX$persistenceKey",
                     Context.MODE_PRIVATE
                 )
+                val previousSecret = debugPrefs.getString(DEBUG_SECRET_KEY, null)
                 // Synchronous commit ensures the secret is persisted before DebugAppCheckProviderFactory initializes.
-                prefs.edit()
+                debugPrefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
+                if (previousSecret != debugToken) {
+                    appContext.getSharedPreferences(
+                        "$TOKEN_STORE_PREFIX$persistenceKey",
+                        Context.MODE_PRIVATE
+                    ).edit().clear().commit()
+                }
                 Log.d(TAG, "App Check debug secret configured successfully.")
             } else {
                 Log.w(TAG, "No debug token found in Intent extra.")

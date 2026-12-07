@@ -210,10 +210,12 @@ fun AmdFrvpDeltaTabContent(
     rowCount: Int,
     deltaVetoEnabled: Boolean,
     overlayEnabled: Boolean,
+    deltaProfileOverlayEnabled: Boolean = true,
     onSelectAnchorMode: (AmdRangeAnchorMode) -> Unit,
     onChangeRowCount: (Int) -> Unit,
     onToggleDeltaVeto: (Boolean) -> Unit,
     onToggleOverlay: () -> Unit,
+    onToggleDeltaProfileOverlay: () -> Unit = {},
     onSwitchToUnderlying: (String) -> Unit,
     onReturnToChart: () -> Unit,
     onExecuteFutures: () -> Unit,
@@ -528,17 +530,36 @@ fun AmdFrvpDeltaTabContent(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = overlayEnabled,
+                        onClick = onToggleOverlay,
+                        label = { Text("FRVP on Chart", maxLines = 1) },
+                        modifier = Modifier.testTag("amd_toggle_frvp_overlay_chip")
+                    )
+                    FilterChip(
+                        selected = deltaProfileOverlayEnabled && compat.deltaProfileEnabled,
+                        onClick = onToggleDeltaProfileOverlay,
+                        enabled = compat.deltaProfileEnabled,
+                        label = { Text("Delta Profile on Chart", maxLines = 1) },
+                        modifier = Modifier.testTag("amd_toggle_delta_overlay_chip")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Delta Veto Filter at POC Retest",
+                            text = "Delta Validation at POC Retest",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Skip entry if heavy opposing delta slices straight through POC",
+                            text = "Filter entries where aggressive flow opposes POC retest • synced with Strategy Workbench & Signals",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -557,7 +578,7 @@ fun AmdFrvpDeltaTabContent(
                     deltaEnabled = compat.deltaProfileEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(220.dp)
+                        .height(235.dp)
                         .testTag("amd_side_by_side_profile_canvas")
                 )
             }
@@ -876,9 +897,9 @@ fun SideBySideVolumeDeltaProfileChart(
                 .padding(bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("VOLUME PROFILE (POC / VA)", style = MaterialTheme.typography.labelSmall, color = textCol, fontWeight = FontWeight.SemiBold)
+            Text("FIXED RANGE VP (POC / VA)", style = MaterialTheme.typography.labelSmall, color = textCol, fontWeight = FontWeight.SemiBold)
             Text(
-                text = if (deltaEnabled) "DELTA PROFILE (BUY - SELL)" else "DELTA DISABLED",
+                text = if (deltaEnabled) "DELTA PROFILE (SELL | BUY)" else "DELTA DISABLED",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (deltaEnabled) textCol else colors.amber,
                 fontWeight = FontWeight.SemiBold
@@ -895,21 +916,22 @@ fun SideBySideVolumeDeltaProfileChart(
                 val bins = profile.bins
                 if (bins.isEmpty()) return@Canvas
                 val maxVol = bins.maxOf { it.totalVolume }.coerceAtLeast(1e-6)
+                val maxSideVol = bins.maxOf { maxOf(it.buyVolume, it.sellVolume) }.coerceAtLeast(1e-6)
                 val maxAbsDelta = bins.maxOf { abs(it.delta) }.coerceAtLeast(1e-6)
                 val rowH = size.height / bins.size.toFloat()
                 val gap = (rowH * 0.14f).coerceIn(0.6f, 2f)
-                val leftPaneW = if (deltaEnabled) size.width * 0.50f else size.width * 0.96f
-                val deltaCenterX = size.width * 0.75f
-                val deltaHalfW = size.width * 0.22f
+                val leftPaneW = if (deltaEnabled) size.width * 0.48f else size.width * 0.96f
+                val deltaCenterX = size.width * 0.74f
+                val deltaHalfW = size.width * 0.23f
 
                 if (deltaEnabled) {
                     drawLine(dividerCol, Offset(leftPaneW, 0f), Offset(leftPaneW, size.height), strokeWidth = 1f)
-                    drawLine(dividerCol.copy(alpha = 0.5f), Offset(deltaCenterX, 0f), Offset(deltaCenterX, size.height), strokeWidth = 0.8f)
+                    drawLine(dividerCol.copy(alpha = 0.65f), Offset(deltaCenterX, 0f), Offset(deltaCenterX, size.height), strokeWidth = 0.9f)
                 }
 
                 bins.forEachIndexed { idx, bin ->
                     val yTop = idx * rowH + gap * 0.5f
-                    val h = (rowH - gap).coerceAtLeast(1.5f)
+                    val h = (rowH - gap).coerceAtLeast(1.6f)
 
                     val volFrac = (bin.totalVolume / maxVol).toFloat().coerceIn(0f, 1f)
                     val volW = (volFrac * (leftPaneW - 8f)).coerceAtLeast(2f)
@@ -926,15 +948,37 @@ fun SideBySideVolumeDeltaProfileChart(
                     )
 
                     if (deltaEnabled) {
+                        // Aggressive Sell volume (red, extends left) vs Aggressive Buy volume (green, extends right)
+                        val sellW = ((bin.sellVolume / maxSideVol).toFloat().coerceIn(0f, 1f) * deltaHalfW)
+                        val buyW = ((bin.buyVolume / maxSideVol).toFloat().coerceIn(0f, 1f) * deltaHalfW)
+                        if (sellW > 0.8f) {
+                            drawRoundRect(
+                                color = bearCol.copy(alpha = if (bin.isPoc) 0.48f else 0.30f),
+                                topLeft = Offset((deltaCenterX - sellW).coerceAtLeast(leftPaneW + 2f), yTop),
+                                size = Size(sellW, h),
+                                cornerRadius = CornerRadius(2f, 2f)
+                            )
+                        }
+                        if (buyW > 0.8f) {
+                            drawRoundRect(
+                                color = bullCol.copy(alpha = if (bin.isPoc) 0.48f else 0.30f),
+                                topLeft = Offset(deltaCenterX, yTop),
+                                size = Size(buyW.coerceAtMost((size.width - deltaCenterX - 2f).coerceAtLeast(1f)), h),
+                                cornerRadius = CornerRadius(2f, 2f)
+                            )
+                        }
+                        // Vivid net delta core bar (Buy - Sell)
                         val dFrac = (abs(bin.delta) / maxAbsDelta).toFloat().coerceIn(0f, 1f)
                         val dW = (dFrac * deltaHalfW).coerceAtLeast(1.5f)
-                        val dCol = if (bin.delta >= 0.0) bullCol.copy(alpha = if (bin.isPoc) 0.95f else 0.78f)
-                        else bearCol.copy(alpha = if (bin.isPoc) 0.95f else 0.78f)
-                        val xStart = if (bin.delta >= 0.0) deltaCenterX else (deltaCenterX - dW)
+                        val coreH = (h * 0.54f).coerceAtLeast(1.2f)
+                        val coreY = yTop + (h - coreH) * 0.5f
+                        val dCol = if (bin.delta >= 0.0) bullCol.copy(alpha = if (bin.isPoc) 0.98f else 0.86f)
+                        else bearCol.copy(alpha = if (bin.isPoc) 0.98f else 0.86f)
+                        val xStart = if (bin.delta >= 0.0) deltaCenterX else (deltaCenterX - dW).coerceAtLeast(leftPaneW + 2f)
                         drawRoundRect(
                             color = dCol,
-                            topLeft = Offset(xStart, yTop),
-                            size = Size(dW, h),
+                            topLeft = Offset(xStart, coreY),
+                            size = Size(dW, coreH),
                             cornerRadius = CornerRadius(2f, 2f)
                         )
                     }
@@ -952,6 +996,29 @@ fun SideBySideVolumeDeltaProfileChart(
                     val cy = ((topPrice - currentPrice) / span * size.height).toFloat().coerceIn(2f, size.height - 2f)
                     drawLine(Color.White.copy(alpha = 0.85f), Offset(0f, cy), Offset(size.width, cy), strokeWidth = 1.4f)
                 }
+            }
+        }
+        if (deltaEnabled && profile.totalVolume > 0.0) {
+            val buyPct = ((profile.totalBuyVolume / profile.totalVolume) * 100.0).coerceIn(0.0, 100.0)
+            val sellPct = (100.0 - buyPct).coerceIn(0.0, 100.0)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Agg Sell ${fmtAmdVol(profile.totalSellVolume)} (${String.format(Locale.US, "%.0f%%", sellPct)})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = bearCol,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Agg Buy ${fmtAmdVol(profile.totalBuyVolume)} (${String.format(Locale.US, "%.0f%%", buyPct)})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = bullCol,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }
