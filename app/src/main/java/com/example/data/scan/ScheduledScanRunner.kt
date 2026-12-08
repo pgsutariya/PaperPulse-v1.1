@@ -88,8 +88,13 @@ class ScheduledScanRunner @Inject constructor(
         // scanner actually wants, and it is restated by a file the app already downloads daily.
         val foStocks = runCatching { optionScoreService.candidates(watchlist).rotating }
             .getOrDefault(emptyList())
-        val universe = ScanUniverse.resolve(watchlist, foStocks)
-        val slice = ScanUniverse.slice(universe, n)
+        // Three tiers, not one rotation. The indices and the user's own watchlist are scanned
+        // every cycle; the large-cap core sweeps in three cycles; the rest of the F&O universe
+        // sweeps slowly behind them. Under the previous flat rotation a watchlist symbol and the
+        // 180th F&O stock shared one queue, so a name the user had explicitly added was looked at
+        // roughly every 105 minutes — twice a session, which is not tracking it.
+        val tiers = ScanUniverse.tiers(watchlist, foStocks)
+        val slice = ScanUniverse.slice(tiers, n)
 
         // Score the option chains this cycle can afford before scanning, so each symbol's setups
         // are judged against a chain read from the same cycle rather than the previous one.

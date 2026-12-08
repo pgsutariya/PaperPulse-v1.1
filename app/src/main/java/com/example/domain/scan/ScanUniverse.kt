@@ -121,6 +121,11 @@ object ScanUniverse {
      * Index underlyings are always in the slice; the equity tail rotates, so every name is covered
      * within `ceil(equities / perCycle)` cycles without any single cycle issuing hundreds of
      * requests. [cycle] is any monotonically increasing counter, such as a run index.
+     *
+     * This flat form treats every non-index symbol as one undifferentiated tail, which is why
+     * [tiers] and the [slice] overload below exist: a watchlist name and the 180th F&O stock
+     * deserve very different revisit rates. Kept because it is still the right answer when a caller
+     * genuinely has one flat list.
      */
     fun slice(
         allSymbols: List<String>,
@@ -132,12 +137,107 @@ object ScanUniverse {
         val always = allSymbols.filter { canonical(it) in indices }
         val rotating = allSymbols.filter { canonical(it) !in indices }
         if (rotating.isEmpty()) return always
-        val size = minOf(equitiesPerCycle, rotating.size)
-        // The window advances by a whole slice per cycle, not by one symbol. Stepping by `cycle`
-        // alone overlaps each window with the last by all but one name, which stretches a full sweep
-        // of 54 equities from 5 cycles to 43 — over three hours at a five-minute cadence.
-        val start = (cycle * equitiesPerCycle).mod(rotating.size.toLong()).toInt()
-        val picked = (0 until size).map { rotating[(start + it) % rotating.size] }
-        return always + picked
+        return always + window(rotating, cycle, equitiesPerCycle)
     }
+
+    /**
+     * One rotating window into [items], advancing by a whole window per cycle.
+     *
+     * The step is `perCycle`, not 1. Stepping by [cycle] alone overlaps each window with the last
+     * by all but one name, which stretched a full sweep of 54 equities from 5 cycles to 43 — over
+     * three hours at a five-minute cadence. That was a real bug; it lives in one function now so it
+     * cannot be reintroduced in a second place.
+     */
+    private fun window(items: List<String>, cycle: Long, perCycle: Int): List<String> {
+        if (items.isEmpty() || perCycle <= 0) return emptyList()
+        val size = minOf(perCycle, items.size)
+        val start = (cycle * perCycle).mod(items.size.toLong()).toInt()
+        return (0 until size).map { items[(start + it) % items.size] }
+    }
+
+    /**
+     * The universe split by how often each part deserves to be looked at.
+     *
+     * Three tiers rather than two, because "index or not" was the wrong distinction. Under the flat
+     * [slice] a watchlist symbol sat in the same rotation as the 180th F&O stock, so a symbol the
+     * user had explicitly added was scanned about once every 105 minutes — and the large-cap core
+     * fared no better. On a five-minute cadence that is not tracking a symbol, it is checking on it
+     * twice a session.
+     */
+    data class ScanTiers(
+        /** Scanned every cycle: the index underlyings, and whatever the user actually follows. */
+        val everyCycle: List<String>,
+        /** The large-cap core. Swept in a few cycles, so a signal is minutes old, not hours. */
+        val core: List<String>,
+        /** The rest of the F&O universe. Swept slowly; breadth matters more than latency here. */
+        val tail: List<String>
+    ) {
+        val all: List<String> get() = everyCycle + core + tail
+    }
+
+    /**
+     * Large caps scanned per cycle.
+     *
+     * Eighteen sweeps the 53-name core in three cycles — fifteen minutes — so a setup on a NIFTY 50
+     * stock is found inside the life of even a SCALP tier setup.
+     */
+    const val CORE_PER_CYCLE = 18
+
+    /**
+     * F&O tail names scanned per cycle.
+     *
+     * Eight sweeps roughly 195 names in about 25 cycles, close to two hours — deliberately
+     * unchanged from what the flat rotation already gave the tail. The latency budget freed up for
+     * the core came from re-dividing the work, not from scanning the tail less.
+     */
+    const val TAIL_PER_CYCLE = 8
+
+    /**
+     * Splits the universe into [ScanTiers].
+     *
+     * [extraEquities] is the broker's F&O stock list. Anything in it that is also a large cap stays
+     * in [ScanTiers.core] rather than being duplicated into the tail, so the core keeps its fast
+     * sweep even though the scrip master also names those stocks.
+     */
+    fun tiers(
+        watchlistSymbols: Collection<String> = emptyList(),
+        extraEquities: Collection<String> = emptyList()
+    ): ScanTiers {
+        val seen = mutableSetOf<String>()
+        val indices = CORE_INDICES.map(::canonical).filter(seen::add)
+        val watchlist = watchlistSymbols.map(::canonical).filter { it.isNotBlank() && seen.add(it) }
+        val core = LARGE_CAP_SEED.map(::canonical).filter { seen.add(it) }
+        // Sorted so the tail's rotation is stable across cycles; a window that reshuffles when the
+        // user edits a watchlist would re-scan some names and skip others.
+        val tail = extraEquities.map(::canonical)
+            .filter { it.isNotBlank() && seen.add(it) }
+            .sorted()
+        return ScanTiers(everyCycle = indices + watchlist, core = core, tail = tail)
+    }
+
+    /**
+     * Symbols to scan this cycle: everything in [ScanTiers.everyCycle], plus a fast window into the
+     * core and a slow one into the tail.
+     */
+    fun slice(
+        tiers: ScanTiers,
+        cycle: Long,
+        corePerCycle: Int = CORE_PER_CYCLE,
+        tailPerCycle: Int = TAIL_PER_CYCLE
+    ): List<String> = tiers.everyCycle +
+        window(tiers.core, cycle, corePerCycle) +
+        window(tiers.tail, cycle, tailPerCycle)
+
+    /** Cycles to sweep every name in [tiers] once, so a caller can state the revisit interval. */
+    fun cyclesToSweep(
+        tiers: ScanTiers,
+        corePerCycle: Int = CORE_PER_CYCLE,
+        tailPerCycle: Int = TAIL_PER_CYCLE
+    ): Int {
+        val coreCycles = if (corePerCycle <= 0) 0 else ceilDiv(tiers.core.size, corePerCycle)
+        val tailCycles = if (tailPerCycle <= 0) 0 else ceilDiv(tiers.tail.size, tailPerCycle)
+        return maxOf(1, coreCycles, tailCycles)
+    }
+
+    private fun ceilDiv(a: Int, b: Int): Int = if (b <= 0) 0 else (a + b - 1) / b
 }

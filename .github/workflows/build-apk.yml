@@ -42,6 +42,23 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
+      # Robolectric downloads its android-all framework JARs from Maven at *test* runtime, not at
+      # build time, so a network hiccup on the runner fails every Robolectric class in setUp and
+      # takes the whole suite red for a reason that has nothing to do with the code. That happened
+      # on da18586: six classes died in classMethod and 21 tests never ran, while the identical
+      # tree had passed minutes earlier.
+      #
+      # Deliberately a cache and not a retry on the test step. A retry cannot tell a failed
+      # download from a genuine flake, so it would quietly restore the green-but-meaningless checks
+      # that removing continue-on-error was meant to end.
+      - name: Cache Robolectric framework JARs
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-${{ runner.os }}-
+
       - name: Create debug keystore (referenced by the debugConfig signing config)
         run: |
           if [ ! -f debug.keystore ]; then

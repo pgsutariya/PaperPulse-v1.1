@@ -114,6 +114,22 @@ class PatternSignalEngine(
             detectedZones += result.zones
         }
 
+        // One instrument-aware risk pass over everything the detectors produced.
+        //
+        // Only four of the registered detectors size their stop through MicroSLCalculator; the rest
+        // derive it from structure alone, which is the right shape for a stop and says nothing
+        // about whether the distance suits the contract. Clamping here means each detector keeps
+        // owning what it knows — where the structure is, and what R-multiples its setup is worth —
+        // while the instrument's volatility band is applied once, where every signal already
+        // passes. Signals already inside the band come back untouched, so the four that size
+        // themselves are unaffected.
+        val normalizedSignals = AtrRiskNormalizer.normalize(
+            signals = candidateSignals,
+            candles = batch.closedCandles,
+            symbol = batch.symbol,
+            segment = batch.segment
+        )
+
         if (detectedZones.isNotEmpty()) {
             store.saveZones(detectedZones)
         }
@@ -122,7 +138,7 @@ class PatternSignalEngine(
         var deduplicated = 0
         val dedupWindowMillis = config.dedupWindowBars.coerceAtLeast(1) * batch.timeframe.durationMillis
 
-        for (candidate in candidateSignals) {
+        for (candidate in normalizedSignals) {
             val key = DedupKey(
                 symbol = candidate.symbol.uppercase(),
                 timeframe = candidate.timeframe,
