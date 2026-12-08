@@ -41,7 +41,7 @@ class EconomicCalendarPersistenceTest {
     // ----------------------------------------------------------------- migration
 
     @Test
-    fun `migration 11 to 12 creates the economic event table and its indices without dropping anything`() {
+    fun `migration 12 to 13 creates the economic event table and its indices without dropping anything`() {
         val executedSql = mutableListOf<String>()
         val fakeDb = Proxy.newProxyInstance(
             SupportSQLiteDatabase::class.java.classLoader,
@@ -53,9 +53,9 @@ class EconomicCalendarPersistenceTest {
             null
         } as SupportSQLiteDatabase
 
-        assertEquals(11, PaperPulseDatabase.MIGRATION_11_12.startVersion)
-        assertEquals(12, PaperPulseDatabase.MIGRATION_11_12.endVersion)
-        PaperPulseDatabase.MIGRATION_11_12.migrate(fakeDb)
+        assertEquals(12, PaperPulseDatabase.MIGRATION_12_13.startVersion)
+        assertEquals(13, PaperPulseDatabase.MIGRATION_12_13.endVersion)
+        PaperPulseDatabase.MIGRATION_12_13.migrate(fakeDb)
 
         assertTrue(
             executedSql.toString(),
@@ -90,7 +90,7 @@ class EconomicCalendarPersistenceTest {
             }
             null
         } as SupportSQLiteDatabase
-        PaperPulseDatabase.MIGRATION_11_12.migrate(fakeDb)
+        PaperPulseDatabase.MIGRATION_12_13.migrate(fakeDb)
         val create = executedSql.first { it.contains("CREATE TABLE IF NOT EXISTS `economic_events`") }
 
         // Taken from the entity's own constructor rather than retyped, so adding a field to

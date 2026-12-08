@@ -284,6 +284,29 @@ class AngelScripMasterStore @Inject constructor(
             .map { it.first }
     }
 
+    /**
+     * Every underlying in the loaded scrip master that actually has option contracts.
+     *
+     * This is the authoritative F&O list and it replaces maintaining one by hand. NSE revises its
+     * F&O universe periodically, so a hardcoded list of a couple of hundred tickers is wrong within
+     * a quarter; the master is downloaded daily and simply states which contracts exist.
+     *
+     * Empty until the master has loaded, which is why callers union it with
+     * [com.example.domain.options.OptionChainEligibility.SEED_NSE_FO_STOCK_UNDERLYINGS] rather than
+     * trusting it alone — a cold start must not make the whole app look optionless.
+     */
+    fun optionUnderlyings(): Set<String> = optionsByUnderlying.keys.toSet()
+
+    /**
+     * Underlyings with option contracts on the given exchange segments, e.g. only NFO names.
+     * [exchanges] is matched against the scrip master's `exch_seg` ("NFO", "BFO", "MCX").
+     */
+    fun optionUnderlyings(exchanges: Set<String>): Set<String> =
+        optionsByUnderlying.entries
+            .filter { (_, contracts) -> contracts.any { it.exchange in exchanges } }
+            .map { it.key }
+            .toSet()
+
     fun getOptionChainContracts(underlying: String, expiry: String): List<AngelScripSearchResult> {
         val key = canonicalUnderlying(underlying)
         val cleanExpiry = expiry.trim().uppercase()

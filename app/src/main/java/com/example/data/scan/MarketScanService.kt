@@ -78,6 +78,7 @@ class MarketScanService : Service() {
         return buildString {
             append("$base · ${outcome.symbolsScanned} symbols, ${outcome.setupsFound} setups")
             if (outcome.setupsTracked > 0) append(", ${outcome.setupsTracked} updates")
+            if (outcome.chainsScored > 0) append(", ${outcome.chainsScored} chains")
         }
     }
 

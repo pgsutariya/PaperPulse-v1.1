@@ -30,7 +30,7 @@ class ScheduledScanPhase1Test {
         val universe = ScanUniverse.resolve(emptyList())
 
         assertTrue("indices must always be scanned", universe.containsAll(ScanUniverse.CORE_INDICES))
-        assertTrue("NIFTY 50 must always be scanned", universe.containsAll(ScanUniverse.NIFTY_50))
+        assertTrue("the large-cap seed must always be scanned", universe.containsAll(ScanUniverse.LARGE_CAP_SEED))
         assertTrue("RELIANCE is a NIFTY 50 constituent", "RELIANCE" in universe)
         assertTrue(ScanUniverse.isAlwaysOn("reliance"))
         assertFalse("a non-constituent is not always-on", ScanUniverse.isAlwaysOn("SUZLON"))
@@ -70,7 +70,7 @@ class ScheduledScanPhase1Test {
 
     @Test
     fun `the constituent list is clean even though it needs reconciling`() {
-        val names = ScanUniverse.NIFTY_50
+        val names = ScanUniverse.LARGE_CAP_SEED
         assertEquals("no duplicate constituents", names.size, names.toSet().size)
         assertEquals("names are already canonical", names, names.map { ScanUniverse.canonical(it) })
         assertTrue("the list is populated", names.size > 40)

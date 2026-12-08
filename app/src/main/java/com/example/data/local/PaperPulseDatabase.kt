@@ -30,9 +30,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EconomicEventEntity::class,
         TrackedSetupEntity::class,
         SetupTrackerTierEntity::class,
-        SetupTrackerSymbolEntity::class
+        SetupTrackerSymbolEntity::class,
+        OptionScoreEntity::class,
+        RiskReversalSampleEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -56,6 +58,7 @@ abstract class PaperPulseDatabase : RoomDatabase() {
     abstract fun watchlistDao(): WatchlistDao
     abstract fun workspaceDao(): WorkspaceDao
     abstract fun setupTrackerDao(): SetupTrackerDao
+    abstract fun optionScoreDao(): OptionScoreDao
     abstract fun economicEventDao(): EconomicEventDao
 
     companion object {
@@ -366,6 +369,61 @@ abstract class PaperPulseDatabase : RoomDatabase() {
         }
 
         /**
+         * Adds the option-chain score and the risk-reversal history its skew factor measures against.
+         *
+         * Two new tables, nothing touched. The samples table is the one that needs the index: the
+         * baseline query reads the newest rows for one underlying and expiry on every scan.
+         */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `option_scores` (
+                        `underlying` TEXT NOT NULL,
+                        `expiry` TEXT NOT NULL,
+                        `score` INTEGER NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `strength` INTEGER NOT NULL,
+                        `pcr` REAL NOT NULL,
+                        `support` REAL,
+                        `resistance` REAL,
+                        `maxPain` REAL,
+                        `spot` REAL NOT NULL,
+                        `daysToExpiry` INTEGER NOT NULL,
+                        `breakdown` TEXT NOT NULL,
+                        `missingFactors` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`underlying`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_option_scores_updatedAtMillis` " +
+                        "ON `option_scores` (`updatedAtMillis`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `risk_reversal_samples` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `underlying` TEXT NOT NULL,
+                        `expiry` TEXT NOT NULL,
+                        `riskReversal` REAL NOT NULL,
+                        `observedAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_risk_reversal_samples_underlying_expiry` " +
+                        "ON `risk_reversal_samples` (`underlying`, `expiry`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_risk_reversal_samples_observedAtMillis` " +
+                        "ON `risk_reversal_samples` (`observedAtMillis`)"
+                )
+            }
+        }
+
+        /**
          * Adds the economic-event cache.
          *
          * One new table and nothing touched, so there is nothing to back-fill — an install that
@@ -375,8 +433,11 @@ abstract class PaperPulseDatabase : RoomDatabase() {
          *
          * Index names follow Room's own `index_<table>_<cols>` convention so that the hand-written
          * schema and the one Room generates from the entity compare equal.
+         *
+         * Numbered 12 -> 13 rather than 11 -> 12 because the option-score tables landed on main
+         * first and took that step.
          */
-        val MIGRATION_11_12 = object : Migration(11, 12) {
+        val MIGRATION_12_13 = object : Migration(12, 13) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     """
