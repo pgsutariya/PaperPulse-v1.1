@@ -27,13 +27,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WatchlistEntity::class,
         WatchlistItemEntity::class,
         WorkspaceEntity::class,
+        EconomicEventEntity::class,
         TrackedSetupEntity::class,
         SetupTrackerTierEntity::class,
         SetupTrackerSymbolEntity::class,
         OptionScoreEntity::class,
         RiskReversalSampleEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -58,6 +59,7 @@ abstract class PaperPulseDatabase : RoomDatabase() {
     abstract fun workspaceDao(): WorkspaceDao
     abstract fun setupTrackerDao(): SetupTrackerDao
     abstract fun optionScoreDao(): OptionScoreDao
+    abstract fun economicEventDao(): EconomicEventDao
 
     companion object {
         val MIGRATION_3_4 = object : Migration(3, 4) {
@@ -417,6 +419,49 @@ abstract class PaperPulseDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_risk_reversal_samples_observedAtMillis` " +
                         "ON `risk_reversal_samples` (`observedAtMillis`)"
+                )
+            }
+        }
+
+        /**
+         * Adds the economic-event cache.
+         *
+         * One new table and nothing touched, so there is nothing to back-fill — an install that
+         * upgrades simply has an empty calendar until its first refresh. Both indexes are the ones
+         * actually read: the window query filters on `timestampMillis`, and the event gate narrows
+         * by region and importance before it looks at anything else.
+         *
+         * Index names follow Room's own `index_<table>_<cols>` convention so that the hand-written
+         * schema and the one Room generates from the entity compare equal.
+         *
+         * Numbered 12 -> 13 rather than 11 -> 12 because the option-score tables landed on main
+         * first and took that step.
+         */
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `economic_events` (
+                        `id` TEXT NOT NULL,
+                        `timestampMillis` INTEGER NOT NULL,
+                        `region` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `importance` TEXT NOT NULL,
+                        `previous` TEXT,
+                        `forecast` TEXT,
+                        `actual` TEXT,
+                        `fetchedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_economic_events_timestampMillis` " +
+                        "ON `economic_events` (`timestampMillis`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_economic_events_region_importance` " +
+                        "ON `economic_events` (`region`, `importance`)"
                 )
             }
         }

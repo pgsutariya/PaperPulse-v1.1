@@ -99,6 +99,15 @@ data class TierPolicy(
  * [squareOff] is fifteen minutes before the close — the last sensible moment to exit a same-day
  * position — and [entryCutoffOnExpiry] is forty-five minutes before it, after which an untriggered
  * expiry-day setup has no time left to work.
+ *
+ * [close] is the **regular** session close and stays that way now that
+ * [com.example.domain.analysis.SessionCalendar] also models pre-open and post-close / extended
+ * hours. Every time in here is an exit deadline, and an exit has to happen while there is a book to
+ * exit into: a square-off pushed to the end of US after-hours (20:00 ET) or of an NSE closing
+ * session (16:00 IST) would be filled against a fraction of the regular-session depth, which is
+ * worse than being out on time. The extended boundaries are reachable from
+ * [com.example.domain.analysis.SessionCalendar.extendedClose] for callers that want "is the venue
+ * still accepting orders"; position management is deliberately not one of them.
  */
 data class SessionTimes(
     val close: LocalTime,

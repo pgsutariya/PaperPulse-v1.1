@@ -132,6 +132,7 @@ import com.example.ui.navigation.SetupsRoute
 import com.example.ui.navigation.LipiScriptRoute
 import com.example.ui.navigation.MarketPulseRoute
 import com.example.ui.navigation.MultiChartRoute
+import com.example.ui.navigation.EconomicCalendarRoute
 import com.example.ui.navigation.NewsRoute
 import com.example.ui.navigation.OptionChainRoute
 import com.example.ui.navigation.OrdersRoute
@@ -155,6 +156,7 @@ import com.example.ui.screens.journal.JournalScreen
 import com.example.ui.screens.setups.SetupsScreen
 import com.example.ui.screens.market.GlobalInstrumentDetailScreen
 import com.example.ui.screens.market.MarketPulseScreen
+import com.example.ui.screens.calendar.EconomicCalendarScreen
 import com.example.ui.screens.news.MarketNewsScreen
 import com.example.ui.screens.optionchain.OptionChainScreen
 import com.example.ui.screens.orders.OrdersScreen
@@ -1156,8 +1158,14 @@ fun PaperPulseApp(
                             onOpenSymbol = { symbol ->
                                 shellViewModel.setActiveSymbol(symbol)
                                 navController.navigate(InstrumentDetailRoute(symbol))
+                            },
+                            onOpenEconomicCalendar = {
+                                navController.navigate(EconomicCalendarRoute)
                             }
                         )
+                    }
+                    composable<EconomicCalendarRoute> {
+                        EconomicCalendarScreen(onBack = { navController.popBackStack() })
                     }
                     composable<OptionChainRoute> {
                         OptionChainScreen(
