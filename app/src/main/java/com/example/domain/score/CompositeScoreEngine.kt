@@ -24,7 +24,24 @@ data class CompositeScore(
     val votes: Map<String, Double>,
     /** Factors with no usable reading this run, e.g. skew before its baseline exists. */
     val missingFactors: List<String>,
-    val breakdown: String
+    val breakdown: String,
+    /**
+     * The chain geometry the score was read from, carried along so a consumer does not have to
+     * re-derive it from a snapshot it no longer holds.
+     *
+     * [ChainSniper] and [com.example.domain.options.FnoStructurePlan] both need the spot, the
+     * strike step and the expected move alongside the walls, and the alternative — passing a score
+     * and four loose doubles that have to agree with it — is how a level gets priced against the
+     * wrong spot. Defaulted so that a test constructing a score by hand need only set what it
+     * asserts on.
+     *
+     * [expectedMove] is a **to-expiry** figure, not a daily one: `spot * atmIv * sqrt(dte / 365)`.
+     * Anything reasoning over a shorter horizon has to scale it down — see [ChainSniper.moveOver].
+     */
+    val spot: Double = 0.0,
+    val strikeStep: Double = 0.0,
+    val expectedMove: Double = 0.0,
+    val daysToExpiry: Int = 0
 )
 
 /**
@@ -284,7 +301,11 @@ object CompositeScoreEngine {
             missingFactors = rawVotes.filterValues { it == null }.keys.sorted(),
             breakdown = used.entries
                 .sortedBy { WEIGHTS.keys.indexOf(it.key) }
-                .joinToString(" · ") { (k, v) -> "$k ${fmtSigned(v)}" }
+                .joinToString(" · ") { (k, v) -> "$k ${fmtSigned(v)}" },
+            spot = spot,
+            strikeStep = step,
+            expectedMove = expectedMove,
+            daysToExpiry = daysToExpiry
         )
     }
 

@@ -6,6 +6,7 @@ import com.example.data.pattern.PatternSignalService
 import com.example.data.repository.MarketDataRepository
 import com.example.data.score.OptionScoreService
 import com.example.data.signal.CandleAggregator
+import com.example.domain.analysis.SessionCalendar
 import com.example.domain.calendar.EconomicCalendarRepository
 import com.example.domain.calendar.EconomicEvent
 import com.example.domain.calendar.EventRiskWindow
@@ -15,9 +16,12 @@ import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.TradeSide
 import com.example.domain.scan.ScanSchedule
 import com.example.domain.scan.ScanUniverse
+import com.example.domain.score.ChainSniper
 import com.example.domain.score.CompositeScore
 import com.example.domain.score.SetupProposals
+import com.example.domain.score.SetupTier
 import com.example.domain.score.SetupTracker
+import com.example.domain.score.TierPolicies
 import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
 import kotlinx.coroutines.flow.first
@@ -182,7 +186,12 @@ class ScheduledScanRunner @Inject constructor(
                 // decided by a number nobody has seen. An empty proposal map is the path a quiet
                 // symbol already takes, so this adds no new state.
                 proposals = if (blackout == null) {
-                    SetupProposals.fromSignals(signals, score)
+                    // The pattern detectors feed four of the five tiers; SNIPER is fed by the
+                    // option chain instead, so its entry overrides the null `fromSignals` always
+                    // leaves there. A sniper is suppressed by the event blackout on exactly the
+                    // same terms as the rest — a defended level means nothing across a print.
+                    SetupProposals.fromSignals(signals, score) +
+                        (SetupTier.SNIPER to chainSniper(score, segment))
                 } else {
                     emptyMap()
                 }
@@ -194,6 +203,24 @@ class ScheduledScanRunner @Inject constructor(
             runCatching { notificationManager.notifySetup(title, body) }
         }
         return update.events.size
+    }
+
+    /**
+     * The sniper proposal for this symbol's chain read, or null when the chain describes none.
+     *
+     * The waiting window and the session length both come from the same places the tracker reads
+     * them, so the reach test and the tier's own expiry cannot disagree about how long price has to
+     * come back to the level.
+     */
+    private fun chainSniper(score: CompositeScore?, segment: MarketSegment): SetupTracker.Proposal? {
+        val chain = score ?: return null
+        val policy = TierPolicies[SetupTier.SNIPER]
+        val waitMinutes = policy.waitMinutes ?: return null
+        return ChainSniper.propose(
+            score = chain,
+            waitMinutes = waitMinutes,
+            sessionMinutes = SessionCalendar.regularSessionMinutes(segment)
+        )
     }
 
     /**
