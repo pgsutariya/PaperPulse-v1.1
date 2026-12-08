@@ -51,7 +51,7 @@ class EconomicCalendarTest {
            "impact":"Low","forecast":"117.0%","previous":"116.4%"},
           {"title":"Bank Holiday","country":"CHF","date":"2026-12-08T00:00:00-05:00",
            "impact":"Holiday","forecast":"","previous":""},
-          {"title":"RBI Policy","country":"INR","date":"2026-12-09T00:00:00-05:00",
+          {"title":"Riksbank Rate","country":"SEK","date":"2026-12-09T00:00:00-05:00",
            "impact":"High","forecast":"","previous":""},
           {"title":"Unparseable","country":"USD","date":"not a date",
            "impact":"High","forecast":"","previous":""}
@@ -62,8 +62,8 @@ class EconomicCalendarTest {
     fun `the feed parser reads the fields it was verified against`() {
         val events = FairEconomyCalendarParser.parse(sample)
 
-        // Six rows in; the INR row has no region in this app's map and the undated row cannot be
-        // placed in time, so four come out.
+        // Six rows in; the SEK row is a currency this app has no region for and the undated row
+        // cannot be placed in time, so four come out.
         assertEquals(4, events.size)
         assertTrue("events must come out in time order", events.zipWithNext().all { (a, b) -> a.timestampMillis <= b.timestampMillis })
 
@@ -89,10 +89,26 @@ class EconomicCalendarTest {
     }
 
     @Test
-    fun `the feed publishes no Indian events, which is why an INR row is dropped`() {
+    fun `a currency with no region is dropped, but a gap in coverage is not a drop rule`() {
         val events = FairEconomyCalendarParser.parse(sample)
-        assertTrue(events.none { it.title == "RBI Policy" })
+
+        // A row this app cannot place in a region is dropped rather than mislabelled: there is no
+        // honest region to file a Swedish print under, and guessing one would put it in front of
+        // whichever segment that region maps to.
+        assertTrue(events.none { it.title == "Riksbank Rate" })
+
+        // The feed publishes no INR rows, which is why India is absent from COVERED_REGIONS and the
+        // Indian segments are told they are uncovered (see the coverage test below).
         assertFalse(EventRegion.INDIA in FairEconomyCalendarParser.COVERED_REGIONS)
+
+        // That gap is a statement about the feed, not a filter in the parser. If the feed ever did
+        // publish an Indian row, it must come through and be shown — silently dropping rows because
+        // a comment says they should not exist is how a live RBI decision goes missing.
+        val indian = FairEconomyCalendarParser.parse(
+            """[{"title":"RBI Policy","country":"INR","date":"2026-12-09T00:00:00-05:00","impact":"High"}]"""
+        )
+        assertEquals(1, indian.size)
+        assertEquals(EventRegion.INDIA, indian.single().region)
     }
 
     @Test
