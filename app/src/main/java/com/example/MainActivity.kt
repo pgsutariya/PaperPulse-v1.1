@@ -128,6 +128,7 @@ import com.example.ui.navigation.GoChartingRoute
 import com.example.ui.navigation.HeatmapsRoute
 import com.example.ui.navigation.InstrumentDetailRoute
 import com.example.ui.navigation.JournalRoute
+import com.example.ui.navigation.SetupsRoute
 import com.example.ui.navigation.LipiScriptRoute
 import com.example.ui.navigation.MarketPulseRoute
 import com.example.ui.navigation.MultiChartRoute
@@ -152,6 +153,7 @@ import com.example.ui.screens.strategy.StrategyWorkbenchScreen
 import com.example.ui.screens.detail.InstrumentDetailScreen
 import com.example.ui.screens.heatmaps.HeatmapsScreen
 import com.example.ui.screens.journal.JournalScreen
+import com.example.ui.screens.setups.SetupsScreen
 import com.example.ui.screens.market.GlobalInstrumentDetailScreen
 import com.example.ui.screens.market.MarketPulseScreen
 import com.example.ui.screens.calendar.EconomicCalendarScreen
@@ -547,6 +549,13 @@ fun PaperPulseApp(
                 testTag = "nav_orders"
             ),
             TopLevelDestination(
+                label = "Setups",
+                route = SetupsRoute,
+                selectedIcon = Icons.Filled.Bolt,
+                unselectedIcon = Icons.Outlined.Bolt,
+                testTag = "nav_setups"
+            ),
+            TopLevelDestination(
                 label = "Journal",
                 route = JournalRoute,
                 selectedIcon = Icons.Filled.Book,
@@ -562,7 +571,8 @@ fun PaperPulseApp(
             dest.hasRoute<SignalsRoute>() ||
             dest.hasRoute<PositionsRoute>() ||
             dest.hasRoute<OrdersRoute>() ||
-            dest.hasRoute<JournalRoute>()
+            dest.hasRoute<JournalRoute>() ||
+            dest.hasRoute<SetupsRoute>()
     } ?: true
 
     val isImeVisible = observeGlobalImeVisibility(hotkeyGuard)
@@ -1291,6 +1301,14 @@ fun PaperPulseApp(
                     }
                     composable<OrdersRoute> {
                         OrdersScreen()
+                    }
+                    composable<SetupsRoute> {
+                        SetupsScreen(
+                            onOpenInstrument = { symbol ->
+                                shellViewModel.setActiveSymbol(symbol)
+                                navController.navigate(InstrumentDetailRoute(symbol))
+                            }
+                        )
                     }
                     composable<JournalRoute> {
                         JournalScreen(
