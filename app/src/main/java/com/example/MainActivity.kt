@@ -1,13 +1,19 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.Image
@@ -85,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -346,6 +353,13 @@ class MainActivity : ComponentActivity() {
             val isDarkTheme by preferencesRepository.darkThemeFlow
                 .collectAsStateWithLifecycle(initialValue = true)
             PaperPulseTheme(darkTheme = isDarkTheme) {
+                // Asked for once, at launch, because the setup alerts are the app's main output
+                // when it is not on screen. The permission was only ever requested from the
+                // Signals screen and the price-alert sheet, so a user who never opened either had
+                // POST_NOTIFICATIONS denied by default on Android 13+ — and
+                // TradeNotificationManager.post() returns silently without it. Every background
+                // scan would find setups and none of them would ever reach the phone.
+                RequestNotificationPermissionOnce()
                 CompositionLocalProvider(LocalGlobalHotkeyGuard provides hotkeyGuard) {
                     PaperPulseApp(
                         isDarkTheme = isDarkTheme,
@@ -1378,5 +1392,35 @@ fun PaperPulseApp(
                 onDismiss = { showSentimentDialog = false }
             )
         }
+    }
+}
+
+/**
+ * Requests POST_NOTIFICATIONS once per process, on first composition.
+ *
+ * Deliberately fire-and-forget: the result is not stored and nothing is gated on it. If the user
+ * declines, the app carries on exactly as before — [com.example.data.notifications.TradeNotificationManager]
+ * already checks the permission before every post, and the Signals screen still offers the toggle
+ * that re-asks. Nagging on every launch is how an app gets its notifications turned off in system
+ * settings, which is the one state that cannot be recovered from in-app.
+ *
+ * Below Android 13 there is no runtime permission to request and this does nothing.
+ */
+@Composable
+private fun RequestNotificationPermissionOnce() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Nothing to do either way; the manager re-checks before it posts. */ }
+
+    LaunchedEffect(Unit) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        // Only asked when not already held. The system itself stops showing the dialog after the
+        // user has declined twice, so this cannot become a loop.
+        if (!granted) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }
