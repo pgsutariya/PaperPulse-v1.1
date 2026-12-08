@@ -16,14 +16,37 @@ import java.util.Locale
  */
 object OptionChainEligibility {
 
+    /**
+     * Index underlyings with listed option contracts.
+     *
+     * Order matters a little: it is the order [com.example.domain.scan.ScanUniverse.CORE_INDICES]
+     * inherits, so the names most setups trade come first.
+     *
+     * NIFTYNXT50 and SENSEX50 were absent until their spot tokens could be read out of the broker's
+     * own scrip master rather than guessed. Both are real — 1,174 NFO contracts for the first and
+     * 558 BFO contracts for the second — and adding a name here alone is not enough: an index with
+     * no spot token resolves as eligible and then silently produces no chain, because every factor
+     * in the score is measured relative to spot. See [AngelScripMasterStore.KNOWN_INDEX_SPOTS].
+     */
     private val INDEX_UNDERLYINGS: Set<String> = setOf(
         "NIFTY",
         "BANKNIFTY",
         "FINNIFTY",
         "MIDCPNIFTY",
+        "NIFTYNXT50",
         "SENSEX",
-        "BANKEX"
+        "BANKEX",
+        "SENSEX50"
     )
+
+    /**
+     * The subset that trades on BSE, so a caller can resolve the segment without string-matching.
+     *
+     * Previously `ScanUniverse.defaultSegment` tested `name == "SENSEX" || name == "BANKEX"`, which
+     * would have put SENSEX50 on an NSE clock and sized it with an NSE equity profile. A set that
+     * lives next to the index list cannot drift from it the way a literal comparison does.
+     */
+    private val BSE_INDEX_UNDERLYINGS: Set<String> = setOf("SENSEX", "BANKEX", "SENSEX50")
 
     private val MCX_OPTION_UNDERLYINGS: Set<String> = setOf(
         "CRUDEOIL",
@@ -140,6 +163,9 @@ object OptionChainEligibility {
 
     /** MCX commodity underlyings with option contracts. */
     val mcxUnderlyings: Set<String> get() = MCX_OPTION_UNDERLYINGS
+
+    /** Index underlyings that trade on BSE rather than NSE. */
+    val bseIndexUnderlyings: Set<String> get() = BSE_INDEX_UNDERLYINGS
 
     private fun normalizeSymbol(raw: String): String {
         // Exchange-prefix stripping lives in SymbolNormalizer so that watchlist import and this

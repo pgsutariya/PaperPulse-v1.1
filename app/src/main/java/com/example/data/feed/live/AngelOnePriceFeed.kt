@@ -1621,9 +1621,15 @@ class AngelOnePriceFeed : PriceFeed {
             )
         }
 
-        private fun inferDefaultLotSize(tradingSymbol: String, type: InstrumentType): Int {
+        internal fun inferDefaultLotSize(tradingSymbol: String, type: InstrumentType): Int {
             if (type == InstrumentType.STOCK) return 1
+            // Order is load-bearing: this matches on prefixes, so every narrower index name has to
+            // be tested before the one it starts with. NIFTYNXT50 starts with NIFTY and SENSEX50
+            // with SENSEX, so without the first two branches they would silently take 75 and 20
+            // instead of 25 and 75 — a lot size wrong by 3x feeds straight into position sizing.
             return when {
+                tradingSymbol.startsWith("NIFTYNXT50") -> 25
+                tradingSymbol.startsWith("SENSEX50") -> 75
                 tradingSymbol.startsWith("BANKNIFTY") -> 30
                 tradingSymbol.startsWith("FINNIFTY") -> 65
                 tradingSymbol.startsWith("MIDCPNIFTY") -> 120

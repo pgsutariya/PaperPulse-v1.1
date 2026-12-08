@@ -18,15 +18,16 @@ import java.util.Locale
  */
 object ScanUniverse {
 
-    /** Index underlyings scanned on every cycle. */
-    val CORE_INDICES: List<String> = listOf(
-        "NIFTY",
-        "BANKNIFTY",
-        "FINNIFTY",
-        "MIDCPNIFTY",
-        "SENSEX",
-        "BANKEX"
-    )
+    /**
+     * Index underlyings scanned on every cycle.
+     *
+     * Derived from [OptionChainEligibility.indexUnderlyings] rather than written out again. This
+     * list and that set were separate copies of the same decision, which is how NIFTYNXT50 and
+     * SENSEX50 could be added to one and stay invisible to the other — the third instance of the
+     * same gap in two days, after the watchlist and the commodities. Membership now comes from the
+     * one place that already has to know it.
+     */
+    val CORE_INDICES: List<String> = OptionChainEligibility.indexUnderlyings.toList()
 
     /**
      * MCX commodity underlyings, scanned every cycle alongside the indices.
@@ -128,7 +129,11 @@ object ScanUniverse {
     fun defaultSegment(symbol: String): MarketSegment {
         val name = canonical(symbol)
         return when {
-            name == "SENSEX" || name == "BANKEX" -> MarketSegment.BSE
+            // A set rather than two literal comparisons: `name == "SENSEX" || name == "BANKEX"`
+            // would have put SENSEX50 on an NSE clock, closing it at 15:30 — which is correct for
+            // BSE too, but sizing it with an NSE equity ATR profile would not have been, and the
+            // next BSE index added would have repeated the mistake.
+            name in OptionChainEligibility.bseIndexUnderlyings -> MarketSegment.BSE
             name in OptionChainEligibility.mcxUnderlyings -> MarketSegment.MCX
             else -> MarketSegment.NSE
         }

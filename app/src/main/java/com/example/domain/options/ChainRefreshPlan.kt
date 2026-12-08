@@ -55,15 +55,17 @@ object ChainRefreshPlan {
         alwaysOn: List<String>,
         rotating: List<String>,
         cycle: Long,
-        callBudget: Int = DEFAULT_CALL_BUDGET
+        callBudget: Int = DEFAULT_CALL_BUDGET,
+        isTradeable: (String) -> Boolean = { true }
     ): List<String> {
         val affordable = chainsAffordable(callBudget)
         if (affordable == 0) return emptyList()
 
-        val priority = alwaysOn.distinct()
+        val open = tradeable(alwaysOn, rotating, isTradeable)
+        val priority = open.first.distinct()
         if (priority.size >= affordable) return priority.take(affordable)
 
-        val tail = rotating.distinct().filter { it !in priority.toSet() }
+        val tail = open.second.distinct().filter { it !in priority.toSet() }
         if (tail.isEmpty()) return priority
 
         val perCycle = (affordable - priority.size).coerceAtMost(tail.size)
@@ -72,6 +74,29 @@ object ChainRefreshPlan {
         val start = (cycle * perCycle).mod(tail.size.toLong()).toInt()
         val picked = (0 until perCycle).map { tail[(start + it) % tail.size] }
         return priority + picked
+    }
+
+    /**
+     * Both lists with anything [isTradeable] rejects removed, or unchanged when that empties them.
+     *
+     * The budget exists because the broker rate-limits, so spending it on a market that is shut is
+     * the one waste with no upside: NSE closes at 15:30 and MCX trades to 23:30, and without this
+     * the plan spent eight hours a day refreshing index and stock chains whose prices cannot move
+     * while the commodities — the only thing still trading — got whatever the rotation reached.
+     *
+     * The all-closed fallback returns both lists untouched rather than nothing. A refresh asked for
+     * out of hours is deliberate — a manual pull, or a test — and an empty cycle there would read as
+     * a broken feed rather than a closed market.
+     */
+    private fun tradeable(
+        alwaysOn: List<String>,
+        rotating: List<String>,
+        isTradeable: (String) -> Boolean
+    ): Pair<List<String>, List<String>> {
+        val openAlways = alwaysOn.filter(isTradeable)
+        val openRotating = rotating.filter(isTradeable)
+        if (openAlways.isEmpty() && openRotating.isEmpty()) return alwaysOn to rotating
+        return openAlways to openRotating
     }
 
     /**

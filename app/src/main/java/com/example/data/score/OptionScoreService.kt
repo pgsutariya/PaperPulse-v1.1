@@ -5,10 +5,12 @@ import com.example.data.local.OptionScoreDao
 import com.example.data.local.OptionScoreEntity
 import com.example.data.local.RiskReversalSampleEntity
 import com.example.data.repository.MarketDataRepository
+import com.example.domain.analysis.SessionCalendar
 import com.example.domain.engine.OptionChainSnapshot
 import com.example.domain.engine.OptionGreeksCalculator
 import com.example.domain.options.ChainRefreshPlan
 import com.example.domain.options.OptionChainEligibility
+import com.example.domain.scan.ScanUniverse
 import com.example.domain.score.CompositeScore
 import com.example.domain.score.CompositeScoreEngine
 import com.example.domain.score.SkewBaseline
@@ -139,7 +141,13 @@ class OptionScoreService @Inject constructor(
             alwaysOn = candidates.alwaysOn,
             rotating = candidates.rotating,
             cycle = cycle,
-            callBudget = callBudget
+            callBudget = callBudget,
+            // Only chains whose own market is trading are worth a call. The segment comes from
+            // ScanUniverse so that a chain and a scan can never disagree about which exchange an
+            // underlying belongs to.
+            isTradeable = { underlying ->
+                SessionCalendar.isMarketOpen(nowMillis, ScanUniverse.defaultSegment(underlying))
+            }
         )
 
         val scored = mutableMapOf<String, CompositeScore>()

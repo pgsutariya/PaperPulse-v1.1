@@ -48,6 +48,12 @@ object SeededOptionChainGenerator {
         "MIDCPNIFTY" -> UnderlyingSpec(12_850.0, 25.0, 120, "NFO", MarketSegment.NSE, 0.175)
         "SENSEX" -> UnderlyingSpec(80_100.0, 100.0, 20, "BFO", MarketSegment.BSE, 0.142)
         "BANKEX" -> UnderlyingSpec(59_200.0, 100.0, 30, "BFO", MarketSegment.BSE, 0.160)
+        // Strike step and lot size read from the broker's scrip master; the level is the midpoint
+        // of the listed strike range, which is the best proxy for spot available offline. Without
+        // these two the `else` branch below gave both a 1,500 level on 20-point strikes, which for
+        // an index trading in the tens of thousands is not a thin simulation but a wrong one.
+        "NIFTYNXT50" -> UnderlyingSpec(70_000.0, 100.0, 25, "NFO", MarketSegment.NSE, 0.170)
+        "SENSEX50" -> UnderlyingSpec(25_375.0, 50.0, 75, "BFO", MarketSegment.BSE, 0.150)
         "RELIANCE" -> UnderlyingSpec(1_315.0, 20.0, 500, "NFO", MarketSegment.NSE, 0.22)
         "HDFCBANK" -> UnderlyingSpec(1_740.0, 20.0, 550, "NFO", MarketSegment.NSE, 0.19)
         "INFY" -> UnderlyingSpec(1_860.0, 20.0, 400, "NFO", MarketSegment.NSE, 0.24)

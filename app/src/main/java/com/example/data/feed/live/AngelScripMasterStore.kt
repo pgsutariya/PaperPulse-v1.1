@@ -541,8 +541,12 @@ class AngelScripMasterStore @Inject constructor(
             exch == "NSE" && (sym == "BANKNIFTY" || sym == "NIFTY BANK" || nm == "BANKNIFTY") -> "BANKNIFTY"
             exch == "NSE" && (sym == "FINNIFTY" || sym == "NIFTY FIN SERVICE" || nm == "FINNIFTY") -> "FINNIFTY"
             exch == "NSE" && (sym == "MIDCPNIFTY" || sym.contains("MID SELECT") || nm == "MIDCPNIFTY") -> "MIDCPNIFTY"
+            exch == "NSE" && (sym == "NIFTYNXT50" || sym == "NIFTY NEXT 50" || nm == "NIFTYNXT50") -> "NIFTYNXT50"
             exch == "BSE" && (sym == "SENSEX" || nm == "SENSEX") -> "SENSEX"
             exch == "BSE" && (sym == "BANKEX" || nm == "BANKEX") -> "BANKEX"
+            // Matched on the symbol SNSX50 and the exact index name, never on a "SENSEX 50"
+            // substring: "S&P BSE SENSEX NEXT 50" (SNXT50) contains it and is a different index.
+            exch == "BSE" && (sym == "SNSX50" || nm == "SENSEX50" || nm == "S&P BSE SENSEX 50") -> "SENSEX50"
             else -> null
         }
         if (mapped != null) {
@@ -583,13 +587,31 @@ class AngelScripMasterStore @Inject constructor(
             "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
         )
 
+        /**
+         * Offline spot tokens for the index underlyings.
+         *
+         * Every token here was read out of the live scrip master, not guessed. That distinction
+         * matters more than it looks: a token is an opaque id, so a wrong one quietly returns a
+         * *different* instrument's price and every factor in the composite score is then computed
+         * against the wrong spot — walls on the wrong side of the money, a nonsense max-pain gap, a
+         * mis-sized expected move. The output looks confident and is entirely wrong, which is worse
+         * than having no chain at all.
+         *
+         * [captureSpotIndex] refreshes these from the daily file; this map is the cold-start
+         * fallback.
+         */
         internal val KNOWN_INDEX_SPOTS = mapOf(
             "NIFTY" to SpotTokenInfo("NIFTY", "NSE", 1, "99926000", "NIFTY 50"),
             "BANKNIFTY" to SpotTokenInfo("BANKNIFTY", "NSE", 1, "99926009", "NIFTY BANK"),
             "FINNIFTY" to SpotTokenInfo("FINNIFTY", "NSE", 1, "99926037", "NIFTY FIN SERVICE"),
             "MIDCPNIFTY" to SpotTokenInfo("MIDCPNIFTY", "NSE", 1, "99926074", "NIFTY MIDCAP SELECT"),
+            "NIFTYNXT50" to SpotTokenInfo("NIFTYNXT50", "NSE", 1, "99926013", "Nifty Next 50"),
             "SENSEX" to SpotTokenInfo("SENSEX", "BSE", 3, "99919000", "SENSEX"),
-            "BANKEX" to SpotTokenInfo("BANKEX", "BSE", 3, "99919012", "BANKEX")
+            "BANKEX" to SpotTokenInfo("BANKEX", "BSE", 3, "99919012", "BANKEX"),
+            // The option contracts are named SENSEX50 while the index row is "S&P BSE SENSEX 50"
+            // with symbol SNSX50. Do not confuse it with SNXT50 / 99919083, which is the different
+            // "S&P BSE SENSEX NEXT 50".
+            "SENSEX50" to SpotTokenInfo("SENSEX50", "BSE", 3, "99919082", "S&P BSE SENSEX 50")
         )
 
         internal fun canonicalUnderlying(raw: String): String {
@@ -598,6 +620,8 @@ class AngelScripMasterStore @Inject constructor(
                 "NIFTY BANK", "BANK NIFTY" -> "BANKNIFTY"
                 "NIFTY FIN SERVICE", "FIN NIFTY" -> "FINNIFTY"
                 "MIDCAP NIFTY", "MIDCAP" -> "MIDCPNIFTY"
+                "NIFTY NEXT 50", "NIFTYNEXT50", "NIFTY NXT 50" -> "NIFTYNXT50"
+                "SNSX50", "S&P BSE SENSEX 50", "SENSEX 50" -> "SENSEX50"
                 "NATURAL GAS", "NATGAS" -> "NATURALGAS"
                 "CRUDE OIL", "CRUDE" -> "CRUDEOIL"
                 else -> u
