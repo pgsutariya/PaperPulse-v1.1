@@ -4,12 +4,15 @@ import com.example.data.alerts.AlertScannerService
 import com.example.data.notifications.TradeNotificationManager
 import com.example.data.pattern.PatternSignalService
 import com.example.data.repository.MarketDataRepository
+import com.example.data.score.OptionScoreService
 import com.example.data.signal.CandleAggregator
 import com.example.domain.model.MarketSegment
+import com.example.domain.options.OptionChainEligibility
 import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.TradeSide
 import com.example.domain.scan.ScanSchedule
 import com.example.domain.scan.ScanUniverse
+import com.example.domain.score.CompositeScore
 import com.example.domain.score.SetupProposals
 import com.example.domain.score.SetupTracker
 import com.example.domain.signal.Candle
@@ -36,7 +39,8 @@ class ScheduledScanRunner @Inject constructor(
     private val marketDataRepository: MarketDataRepository,
     private val notificationManager: TradeNotificationManager,
     private val candleAggregator: CandleAggregator,
-    private val setupTracker: SetupTrackerRepository
+    private val setupTracker: SetupTrackerRepository,
+    private val optionScoreService: OptionScoreService
 ) {
 
     private val cycle = AtomicLong(0L)
@@ -50,6 +54,8 @@ class ScheduledScanRunner @Inject constructor(
         val alertsFired: Int,
         /** Setups armed, triggered, advanced or closed on this run. */
         val setupsTracked: Int = 0,
+        /** Option chains refreshed and scored on this run. */
+        val chainsScored: Int = 0,
         val skipped: Boolean = false
     )
 
@@ -69,8 +75,19 @@ class ScheduledScanRunner @Inject constructor(
             marketDataRepository.instruments.first().map { it.symbol }
         }.getOrDefault(emptyList())
 
-        val universe = ScanUniverse.resolve(watchlist)
+        // The equity tier comes from the broker's scrip master — every stock with option contracts
+        // — rather than a hand-maintained large-cap list. F&O membership is the liquidity filter a
+        // scanner actually wants, and it is restated by a file the app already downloads daily.
+        val foStocks = runCatching { optionScoreService.candidates(watchlist).rotating }
+            .getOrDefault(emptyList())
+        val universe = ScanUniverse.resolve(watchlist, foStocks)
         val slice = ScanUniverse.slice(universe, n)
+
+        // Score the option chains this cycle can afford before scanning, so each symbol's setups
+        // are judged against a chain read from the same cycle rather than the previous one.
+        val chainScores = runCatching {
+            optionScoreService.refreshCycle(cycle = n, watchlistSymbols = watchlist).scored
+        }.getOrDefault(emptyMap())
 
         val found = mutableListOf<PatternSignal>()
         var tracked = 0
@@ -84,7 +101,7 @@ class ScheduledScanRunner @Inject constructor(
                 perSymbol += outcome.emittedSignals
             }
             found += perSymbol
-            tracked += trackSymbol(symbol, segment, perSymbol, nowMillis)
+            tracked += trackSymbol(symbol, segment, perSymbol, nowMillis, scoreFor(symbol, chainScores))
         }
 
         val alerts = runCatching { alertScannerService.scanAllNow() }.getOrDefault(0)
@@ -99,7 +116,8 @@ class ScheduledScanRunner @Inject constructor(
             symbolsScanned = slice.size,
             setupsFound = found.size,
             alertsFired = alerts,
-            setupsTracked = tracked
+            setupsTracked = tracked,
+            chainsScored = chainScores.size
         )
     }
 
@@ -114,7 +132,8 @@ class ScheduledScanRunner @Inject constructor(
         symbol: String,
         segment: MarketSegment,
         signals: List<PatternSignal>,
-        nowMillis: Long
+        nowMillis: Long,
+        score: CompositeScore?
     ): Int {
         val candles = runCatching {
             candleAggregator.getCandles(symbol, includeInProgress = true)
@@ -132,7 +151,7 @@ class ScheduledScanRunner @Inject constructor(
                 dayHigh = day?.high,
                 dayLow = day?.low,
                 dayOpen = day?.open,
-                proposals = SetupProposals.fromSignals(signals)
+                proposals = SetupProposals.fromSignals(signals, score)
             )
         }.getOrNull() ?: return 0
 
@@ -141,6 +160,20 @@ class ScheduledScanRunner @Inject constructor(
             runCatching { notificationManager.notifySetup(title, body) }
         }
         return update.events.size
+    }
+
+    /**
+     * The chain score for a scanned symbol, matched by its option-chain underlying.
+     *
+     * A symbol and its underlying are usually the same string, but not always — an index trades as
+     * "NIFTY 50" and scores as "NIFTY" — so resolve rather than look up the raw symbol. A symbol
+     * with no chain, or one whose chain was not in this cycle's budget, simply has no score, and the
+     * setup is still tracked without one.
+     */
+    private fun scoreFor(symbol: String, scores: Map<String, CompositeScore>): CompositeScore? {
+        if (scores.isEmpty()) return null
+        val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(symbol) ?: return null
+        return scores[underlying]
     }
 
     /**
@@ -163,7 +196,16 @@ class ScheduledScanRunner @Inject constructor(
                 append("Trigger ${fmt(setup.trigger)} · SL ${fmt(setup.initialStop)}")
                 append("\nT1 ${fmt(setup.target1)} · T2 ${fmt(setup.target2)} · T3 ${fmt(setup.target3)}")
                 append("\nValid ${event.validity}")
-                setup.compositeScore?.let { score -> append(" · score $score") }
+                setup.compositeScore?.let { score ->
+                    append("\nChain $score")
+                    // Say which way the chain leans relative to this trade rather than just the
+                    // number: "+62" means nothing to a reader holding a short.
+                    when (SetupProposals.chainAgreement(score, setup.direction)) {
+                        true -> append(" — agrees")
+                        false -> append(" — disagrees")
+                        null -> append(" — neutral")
+                    }
+                }
             }
 
             is SetupTracker.Event.Triggered ->

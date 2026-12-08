@@ -1,6 +1,7 @@
 package com.example.domain.scan
 
 import com.example.domain.model.MarketSegment
+import com.example.domain.options.OptionChainEligibility
 import java.util.Locale
 
 /**
@@ -28,18 +29,21 @@ object ScanUniverse {
     )
 
     /**
-     * Large-cap NSE constituents scanned on every cycle.
+     * Offline seed for the equity tier — the large caps worth scanning with no network.
      *
-     * **This list is hand-maintained and currently holds 53 names, not exactly the index's 50.**
-     * It was assembled from the project's own sector map rather than from an official feed, so
-     * treat it as "the large caps worth scanning" and reconcile it against NSE's published
-     * constituents before relying on the count.
+     * This holds 53 names, not an index's 50, because it was assembled from the project's own sector
+     * map rather than an official feed. Rather than keep trying to reconcile it against NSE's
+     * published constituents, the real list now comes from the broker's scrip master at runtime:
+     * every stock with option contracts, passed to [resolve] as `extraEquities`. That is a better
+     * definition for a scanner anyway — F&O membership is exactly the liquidity filter a signal
+     * engine wants, and unlike index membership it is stated by data the app already downloads
+     * daily.
      *
-     * It is deliberately a constant rather than a fetch: a scan universe that silently empties
-     * because a request failed is worse than one that is a few names out of date. A couple of extra
-     * large caps cost one rotation slot each; a missing one costs every signal in it.
+     * This stays as a constant because a scan universe that silently empties when a download fails
+     * is worse than one a few names out of date. A spare name costs one rotation slot; a missing one
+     * costs every signal in it.
      */
-    val NIFTY_50: List<String> = listOf(
+    val LARGE_CAP_SEED: List<String> = listOf(
         "ADANIENT", "ADANIPORTS", "APOLLOHOSP", "ASIANPAINT", "AXISBANK",
         "BAJAJ-AUTO", "BAJFINANCE", "BAJAJFINSV", "BEL", "BHARTIARTL",
         "BPCL", "BRITANNIA", "CIPLA", "COALINDIA", "DRREDDY",
@@ -53,8 +57,16 @@ object ScanUniverse {
         "TRENT", "ULTRACEMCO", "WIPRO"
     )
 
+    /** Kept so existing callers and tests that named the list still resolve. */
+    @Deprecated(
+        "Renamed: this was never exactly the NIFTY 50. Use LARGE_CAP_SEED, and prefer passing the " +
+            "scrip master's F&O list to resolve(extraEquities = ...).",
+        ReplaceWith("LARGE_CAP_SEED")
+    )
+    val NIFTY_50: List<String> get() = LARGE_CAP_SEED
+
     /** Everything scanned regardless of what the user has added. */
-    val ALWAYS_ON: List<String> = (CORE_INDICES + NIFTY_50).distinct()
+    val ALWAYS_ON: List<String> = (CORE_INDICES + LARGE_CAP_SEED).distinct()
 
     /** Canonical form used for membership tests and de-duplication. */
     fun canonical(symbol: String): String = symbol.trim().uppercase(Locale.US)
@@ -63,25 +75,44 @@ object ScanUniverse {
      * Symbols to scan this cycle: the always-on core first, then any watchlist symbol not already
      * in it. Order is stable so a rotating refresh can slice the list deterministically.
      */
-    fun resolve(watchlistSymbols: Collection<String> = emptyList()): List<String> {
+    fun resolve(
+        watchlistSymbols: Collection<String> = emptyList(),
+        extraEquities: Collection<String> = emptyList()
+    ): List<String> {
         val core = ALWAYS_ON.map(::canonical)
         val seen = core.toMutableSet()
+        // The scrip master's F&O stocks come before the watchlist so the rotating tail stays in a
+        // stable order across cycles; a slice that reshuffles when the user edits a watchlist would
+        // re-scan some names and skip others.
+        val derived = extraEquities
+            .map(::canonical)
+            .filter { it.isNotBlank() && seen.add(it) }
+            .sorted()
         val extra = watchlistSymbols
             .map(::canonical)
             .filter { it.isNotBlank() && seen.add(it) }
-        return core + extra
+        return core + derived + extra
     }
 
     /** True when the symbol is scanned even with an empty watchlist. */
     fun isAlwaysOn(symbol: String): Boolean = canonical(symbol) in ALWAYS_ON.map(::canonical).toSet()
 
     /**
-     * Default segment for a scan symbol. Index underlyings that trade on BSE are tagged BSE; every
-     * other name in the core universe is an NSE equity.
+     * Default segment for a scan symbol.
+     *
+     * The segment decides which session clock the symbol is scanned on and which ATR profile sizes
+     * its stops, so getting it wrong is not cosmetic. MCX is checked explicitly because the equity
+     * tier is now derived from the broker's option underlyings, and those include commodities —
+     * CRUDEOIL on an NSE clock would be scanned for six hours of a session that runs until 23:30,
+     * and sized with an equity ATR floor.
      */
-    fun defaultSegment(symbol: String): MarketSegment = when (canonical(symbol)) {
-        "SENSEX", "BANKEX" -> MarketSegment.BSE
-        else -> MarketSegment.NSE
+    fun defaultSegment(symbol: String): MarketSegment {
+        val name = canonical(symbol)
+        return when {
+            name == "SENSEX" || name == "BANKEX" -> MarketSegment.BSE
+            name in OptionChainEligibility.mcxUnderlyings -> MarketSegment.MCX
+            else -> MarketSegment.NSE
+        }
     }
 
     /**

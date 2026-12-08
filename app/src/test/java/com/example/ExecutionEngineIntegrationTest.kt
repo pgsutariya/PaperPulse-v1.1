@@ -122,7 +122,12 @@ class ExecutionEngineIntegrationTest {
         tradingRepository = TradingRepository(
             db, db.instrumentDao(), db.orderDao(), db.positionDao(),
             db.ocoLinkDao(), db.tradeJournalDao(), db.accountDao(),
-            prefs, ledgerService, executionEngine
+            prefs, ledgerService, executionEngine,
+            // Pinned to 11:00 IST on a Wednesday: outside NSE's 15:15 square-off window, outside
+            // MCX's and the continuous books' late-session rollovers, and outside the last fifteen
+            // minutes of the US cash session. Without this the test fails only between 15:15 and
+            // 15:30 IST, which is how it passed for months and then blocked a PR.
+            { MID_SESSION_IST_MILLIS }
         )
     }
 
@@ -232,4 +237,12 @@ class ExecutionEngineIntegrationTest {
         assertEquals(OrderStatus.PENDING, hdfcSl.status)
         assertEquals(ValidityState.ACTIVE, hdfcSl.validityState)
     }
+
+    private companion object {
+        /** Wednesday 18 Nov 2026, 11:00 IST — comfortably mid-session for every segment. */
+        val MID_SESSION_IST_MILLIS: Long =
+            java.time.ZonedDateTime.of(2026, 11, 18, 11, 0, 0, 0, java.time.ZoneId.of("Asia/Kolkata"))
+                .toInstant().toEpochMilli()
+    }
+
 }

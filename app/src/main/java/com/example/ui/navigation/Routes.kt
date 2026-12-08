@@ -104,3 +104,7 @@ data class QuantDeskRoute(
     val symbol: String = "RELIANCE"
 )
 
+
+/** Setups dashboard: what the scanner has armed, each tier's record, and the option-chain scores. */
+@Serializable
+data object SetupsRoute
