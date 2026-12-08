@@ -29,6 +29,20 @@ object ScanUniverse {
     )
 
     /**
+     * MCX commodity underlyings, scanned every cycle alongside the indices.
+     *
+     * Derived from [OptionChainEligibility.mcxUnderlyings] rather than listed again here: one
+     * hand-maintained copy of this set is already one too many, and a commodity that is eligible
+     * for a chain but absent from the scan universe is exactly the kind of gap that goes unnoticed.
+     *
+     * These were previously left to the F&O tail, which swept about every 125 minutes. CRUDEOIL is
+     * among the most actively traded intraday instruments on any Indian exchange, and it was in the
+     * slowest tier the scanner had — the same defect the watchlist had, missed because the tiering
+     * was designed around equities.
+     */
+    val CORE_COMMODITIES: List<String> = OptionChainEligibility.mcxUnderlyings.sorted()
+
+    /**
      * Offline seed for the equity tier — the large caps worth scanning with no network.
      *
      * This holds 53 names, not an index's 50, because it was assembled from the project's own sector
@@ -65,8 +79,13 @@ object ScanUniverse {
     )
     val NIFTY_50: List<String> get() = LARGE_CAP_SEED
 
-    /** Everything scanned regardless of what the user has added. */
-    val ALWAYS_ON: List<String> = (CORE_INDICES + LARGE_CAP_SEED).distinct()
+    /**
+     * Everything scanned regardless of what the user has added.
+     *
+     * "Regardless of the watchlist", not "every cycle" — the large caps have always been in here
+     * and have always rotated. [tiers] is what decides revisit rates.
+     */
+    val ALWAYS_ON: List<String> = (CORE_INDICES + CORE_COMMODITIES + LARGE_CAP_SEED).distinct()
 
     /** Canonical form used for membership tests and de-duplication. */
     fun canonical(symbol: String): String = symbol.trim().uppercase(Locale.US)
@@ -205,6 +224,10 @@ object ScanUniverse {
     ): ScanTiers {
         val seen = mutableSetOf<String>()
         val indices = CORE_INDICES.map(::canonical).filter(seen::add)
+        // Six names, and the scan costs no API call — it reads cached candles — so putting the
+        // commodities on every cycle is paid for in CPU alone. Their option *chains* are a separate
+        // budget and still rotate; see ChainRefreshPlan.
+        val commodities = CORE_COMMODITIES.map(::canonical).filter(seen::add)
         val watchlist = watchlistSymbols.map(::canonical).filter { it.isNotBlank() && seen.add(it) }
         val core = LARGE_CAP_SEED.map(::canonical).filter { seen.add(it) }
         // Sorted so the tail's rotation is stable across cycles; a window that reshuffles when the
@@ -212,7 +235,7 @@ object ScanUniverse {
         val tail = extraEquities.map(::canonical)
             .filter { it.isNotBlank() && seen.add(it) }
             .sorted()
-        return ScanTiers(everyCycle = indices + watchlist, core = core, tail = tail)
+        return ScanTiers(everyCycle = indices + commodities + watchlist, core = core, tail = tail)
     }
 
     /**
