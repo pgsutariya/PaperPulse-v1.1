@@ -25,6 +25,25 @@ class ChainSniperAndFnoPlanTest {
     /** NIFTY-shaped: 25,000 spot, 12% ATM IV, three days out. Expected move ≈ 271.98. */
     private val niftyExpectedMove = 25_000.0 * 0.12 * sqrt(3.0 / 365.0)
 
+    /**
+     * A factor panel with [agreeing] factors pointing the trade's way, [dissenting] against it and
+     * [neutral] sitting out, named so a test reads as the panel shape it is checking.
+     */
+    private fun panel(
+        direction: Int,
+        agreeing: Int,
+        dissenting: Int = 0,
+        neutral: Int = 0
+    ): Map<String, Double> {
+        val votes = mutableMapOf<String, Double>()
+        var i = 0
+        repeat(agreeing) { votes["agree${i++}"] = 0.6 * direction }
+        repeat(dissenting) { votes["against${i++}"] = -0.4 * direction }
+        // Below CompositeScoreEngine.OPINIONATED_VOTE, so these count as having no view.
+        repeat(neutral) { votes["neutral${i++}"] = 0.05 * direction }
+        return votes
+    }
+
     private fun read(
         score: Int = 55,
         strength: Int = 70,
@@ -34,7 +53,13 @@ class ChainSniperAndFnoPlanTest {
         strikeStep: Double = 50.0,
         expectedMove: Double = niftyExpectedMove,
         daysToExpiry: Int = 3,
-        maxPain: Double? = null
+        maxPain: Double? = null,
+        // The default panel is the shape the gate is built around: four of five agreeing.
+        votes: Map<String, Double> = panel(
+            direction = if (score >= 0) 1 else -1,
+            agreeing = 4,
+            dissenting = 1
+        )
     ) = CompositeScore(
         score = score,
         label = CompositeScoreEngine.label(score),
@@ -43,7 +68,7 @@ class ChainSniperAndFnoPlanTest {
         support = support,
         resistance = resistance,
         maxPain = maxPain,
-        votes = emptyMap(),
+        votes = votes,
         missingFactors = emptyList(),
         breakdown = "",
         spot = spot,
@@ -139,10 +164,54 @@ class ChainSniperAndFnoPlanTest {
     fun `the chain has to be the whole thesis before it arms a level on its own`() {
         // Inside the engine's own BULLISH boundary, so not a sniper even though the walls are fine.
         assertNull(propose(read(score = 20)))
-        // Score enough, agreement not: one loud factor dragging a number past the line.
-        assertNull(propose(read(strength = 40)))
-        // And the boundary cases arm, so the thresholds are what is being tested.
-        assertNotNull(propose(read(score = ChainSniper.MIN_SCORE, strength = ChainSniper.MIN_STRENGTH)))
+        // And the boundary case arms, so MIN_SCORE is what is being tested.
+        assertNotNull(propose(read(score = ChainSniper.MIN_SCORE)))
+    }
+
+    @Test
+    fun `a score two factors carry while three sit neutral is too thin to trade a level on`() {
+        // The score is a weighted mean, so a pair of loud factors can clear MIN_SCORE on their own.
+        assertNull(propose(read(votes = panel(direction = 1, agreeing = 2, neutral = 3))))
+        // Three with a view is a majority of the panel, and arms.
+        assertNotNull(propose(read(votes = panel(direction = 1, agreeing = 3, neutral = 2))))
+    }
+
+    @Test
+    fun `one factor may disagree, two may not`() {
+        assertNotNull(propose(read(votes = panel(direction = 1, agreeing = 4, dissenting = 1))))
+        assertNull(propose(read(votes = panel(direction = 1, agreeing = 3, dissenting = 2))))
+    }
+
+    @Test
+    fun `the agreement rule reads the same whatever the panel size`() {
+        // This is the regression the dissent count exists for, and it bit hardest exactly at
+        // MIN_SCORE. The gate used to be `strength >= 50`, and strength is
+        // 0.6·|score| + 0.4·agreement%, so at a score of 30 it demanded 80% agreement. Four of
+        // five clears that; three of four is 75% and does not. While the skew baseline is still
+        // unbuilt only four factors vote, so for the first several scans of every underlying the
+        // tier needed unanimity to arm a setup it would happily have armed a day later.
+        val atTheBoundary = read(score = ChainSniper.MIN_SCORE, votes = panel(1, agreeing = 3, dissenting = 1))
+        assertNotNull(propose(atTheBoundary))
+
+        // The same rule at the smallest panel it accepts: two for, one against.
+        assertNotNull(propose(read(score = ChainSniper.MIN_SCORE, votes = panel(1, agreeing = 2, dissenting = 1))))
+    }
+
+    @Test
+    fun `the new rule is not simply looser than the old one`() {
+        // Worth pinning, because "I replaced a gate and more things pass" would be the wrong
+        // summary. The old strength gate scaled its agreement requirement down as the score rose:
+        // at a score of 55 it asked for only 42.5%, so three of five with two factors actively
+        // against it passed. Counting dissenters rejects that, and should.
+        assertNull(propose(read(score = 55, votes = panel(1, agreeing = 3, dissenting = 2))))
+    }
+
+    @Test
+    fun `a score read back from Room has no panel, so it proposes nothing`() {
+        // StoredScore.chainRead() cannot restore the votes — only the rendered breakdown and the
+        // already-computed strength are persisted. Declining is the same answer the producer gives
+        // for missing geometry: a number without its panel is not something to arm a level on.
+        assertNull(propose(read(votes = emptyMap())))
     }
 
     @Test
@@ -203,6 +272,27 @@ class ChainSniperAndFnoPlanTest {
         // Four times the life, twice the cover.
         assertEquals(5.0, FnoStructurePlan.decayCover(4, 375L, 375L), 1e-9)
         assertEquals(10.825317547305485, FnoStructurePlan.decayCover(3, 60L, 375L), 1e-9)
+    }
+
+    @Test
+    fun `the threshold rejects an option exactly when the hold outlives it`() {
+        // cover = 2.5·√(T/h) and the threshold is the same 2.5, so the crossover sits at T/h = 1.
+        // That is the rule the class documents, and tying the two together is what keeps the prose
+        // and the behaviour from drifting apart — at the original 2.0 the crossover was 0.64, so
+        // the code allowed buying an option to hold half again as long as it had left.
+        assertEquals(FnoStructurePlan.DELTA_OVER_THETA, FnoStructurePlan.MIN_DECAY_COVER, 1e-9)
+
+        // Held for exactly its remaining life: still an option, because the rule is "held *longer*
+        // than it has left to live".
+        assertEquals(
+            FnoStructure.LONG_OPTION,
+            FnoStructurePlan.plan(read(daysToExpiry = 1), 375L, nseSessionMinutes).structure
+        )
+        // One minute past it, futures.
+        assertEquals(
+            FnoStructure.FUTURES,
+            FnoStructurePlan.plan(read(daysToExpiry = 1), 376L, nseSessionMinutes).structure
+        )
     }
 
     @Test
