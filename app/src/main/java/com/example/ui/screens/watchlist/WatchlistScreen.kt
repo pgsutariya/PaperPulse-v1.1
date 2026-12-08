@@ -54,6 +54,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -98,6 +100,10 @@ import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceMedium
 import com.example.ui.theme.MonoPriceSmall
 import com.example.domain.model.OrderSide
+import com.example.domain.watchlist.WatchlistImportMode
+import com.example.domain.watchlist.WatchlistTransferCodec
+import com.example.domain.watchlist.WatchlistTransferFormat
+import com.example.domain.workspace.WorkspaceLimits
 import com.example.ui.screens.chart.IndicesSpotChartStrip
 import java.math.BigDecimal
 import java.util.Locale
@@ -127,6 +133,37 @@ fun WatchlistScreen(
     var renameWatchlistTarget by remember { mutableStateOf<com.example.domain.workspace.WatchlistSummary?>(null) }
     var showAddSymbolsDialog by remember { mutableStateOf(false) }
     var showWorkspacesDialog by remember { mutableStateOf(false) }
+    var showImportModeDialog by remember { mutableStateOf(false) }
+    val importReport by viewModel.importReport.collectAsStateWithLifecycle()
+
+    // Held in a State rather than a delegated local: the picker callback runs long after this
+    // composition, and a captured value would be the mode as it was when the launcher was built.
+    val pendingImportMode = remember { mutableStateOf<WatchlistImportMode?>(null) }
+
+    val activeWatchlistName = state.watchlists.firstOrNull { it.id == state.activeWatchlistId }?.name
+        ?: WorkspaceLimits.DEFAULT_WATCHLIST_NAME
+
+    // The system document picker writes wherever the user chooses, so no storage permission and no
+    // hardcoded path is involved.
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(WatchlistTransferFormat.CSV.mimeType)
+    ) { uri ->
+        uri?.let { viewModel.exportActiveWatchlist(it, WatchlistTransferFormat.CSV) }
+    }
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(WatchlistTransferFormat.JSON.mimeType)
+    ) { uri ->
+        uri?.let { viewModel.exportActiveWatchlist(it, WatchlistTransferFormat.JSON) }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val mode = pendingImportMode.value
+        pendingImportMode.value = null
+        if (uri != null && mode != null) {
+            viewModel.importWatchlist(uri, mode)
+        }
+    }
 
     val alertTargetInstrument = remember(alertTargetSymbol, state.instruments) {
         alertTargetSymbol?.let { sym -> state.instruments.firstOrNull { it.symbol == sym } }
@@ -189,6 +226,14 @@ fun WatchlistScreen(
         onOpenAddSymbols = { showAddSymbolsDialog = true },
         onRemoveFromActiveWatchlist = { sym -> viewModel.toggleSymbolInActiveWatchlist(sym, shouldAdd = false) },
         onOpenWorkspaces = { showWorkspacesDialog = true },
+        onImportWatchlist = { showImportModeDialog = true },
+        onExportWatchlist = { format ->
+            val fileName = WatchlistTransferCodec.suggestedFileName(activeWatchlistName, format)
+            when (format) {
+                WatchlistTransferFormat.CSV -> exportCsvLauncher.launch(fileName)
+                WatchlistTransferFormat.JSON -> exportJsonLauncher.launch(fileName)
+            }
+        },
         onOpenMultiChart = { onOpenMultiChart(null) },
         onOpenGoCharting = {
             val defaultSym = state.instruments.firstOrNull()?.symbol ?: "RELIANCE"
@@ -288,6 +333,32 @@ fun WatchlistScreen(
         )
     }
 
+    if (showImportModeDialog) {
+        ImportWatchlistModeDialog(
+            activeWatchlistName = activeWatchlistName,
+            activeSymbolCount = state.activeWatchlistSymbols.size,
+            maxSymbolsPerWatchlist = state.workspacePolicy.maxSymbolsPerWatchlist,
+            canCreateNewList = state.workspacePolicy.canCreateWatchlist(state.watchlists.size),
+            onPickMode = { mode ->
+                showImportModeDialog = false
+                pendingImportMode.value = mode
+                // Several providers hand CSV files out as octet-stream, so the filter cannot be
+                // narrowed to text/csv without hiding real watchlist files from the picker.
+                importLauncher.launch(
+                    arrayOf("text/*", "application/json", "application/octet-stream")
+                )
+            },
+            onDismiss = { showImportModeDialog = false }
+        )
+    }
+
+    importReport?.let { report ->
+        WatchlistImportReportDialog(
+            result = report,
+            onDismiss = viewModel::dismissImportReport
+        )
+    }
+
     if (showAddSymbolsDialog) {
         val activeName = state.watchlists.firstOrNull { it.id == state.activeWatchlistId }?.name ?: "Watchlist"
         AddSymbolsToWatchlistDialog(
@@ -381,6 +452,8 @@ fun WatchlistScreenContent(
     onOpenAddSymbols: () -> Unit = {},
     onRemoveFromActiveWatchlist: (String) -> Unit = {},
     onOpenWorkspaces: () -> Unit = {},
+    onImportWatchlist: () -> Unit = {},
+    onExportWatchlist: (WatchlistTransferFormat) -> Unit = {},
     onOpenMultiChart: () -> Unit = {},
     onOpenGoCharting: () -> Unit = {},
     onOpenLipiStudio: () -> Unit = {},
@@ -411,7 +484,9 @@ fun WatchlistScreenContent(
                 onDeleteWatchlist = onDeleteWatchlist,
                 onOpenAddSymbols = onOpenAddSymbols,
                 onOpenWorkspaces = onOpenWorkspaces,
-                onOpenMultiChart = onOpenMultiChart
+                onOpenMultiChart = onOpenMultiChart,
+                onImportWatchlist = onImportWatchlist,
+                onExportWatchlist = onExportWatchlist
             )
         }
 

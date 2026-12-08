@@ -24,6 +24,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlaylistAdd
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.model.Instrument
+import com.example.domain.watchlist.WatchlistTransferFormat
 import com.example.domain.workspace.SavedWorkspace
 import com.example.domain.workspace.WatchlistSummary
 import com.example.domain.workspace.WorkspacePolicy
@@ -82,6 +85,8 @@ fun WatchlistSwitcherBar(
     onOpenAddSymbols: () -> Unit,
     onOpenWorkspaces: () -> Unit,
     onOpenMultiChart: () -> Unit,
+    onImportWatchlist: () -> Unit = {},
+    onExportWatchlist: (WatchlistTransferFormat) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
@@ -166,6 +171,40 @@ fun WatchlistSwitcherBar(
                                 )
                             }
                         }
+
+                        HorizontalDivider()
+
+                        DropdownMenuItem(
+                            text = { Text("Import Symbols from File\u2026") },
+                            leadingIcon = { Icon(Icons.Rounded.FileUpload, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onImportWatchlist()
+                            },
+                            modifier = Modifier.testTag("watchlist_import_button")
+                        )
+                        DropdownMenuItem(
+                            // CSV is what every other charting platform reads, so it is named for
+                            // the job rather than for the file extension.
+                            text = { Text("Export as CSV (for other platforms)") },
+                            leadingIcon = { Icon(Icons.Rounded.FileDownload, contentDescription = null) },
+                            enabled = activeSymbolCount > 0,
+                            onClick = {
+                                menuExpanded = false
+                                onExportWatchlist(WatchlistTransferFormat.CSV)
+                            },
+                            modifier = Modifier.testTag("watchlist_export_csv_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Export as JSON (flags \u0026 order kept)") },
+                            leadingIcon = { Icon(Icons.Rounded.FileDownload, contentDescription = null) },
+                            enabled = activeSymbolCount > 0,
+                            onClick = {
+                                menuExpanded = false
+                                onExportWatchlist(WatchlistTransferFormat.JSON)
+                            },
+                            modifier = Modifier.testTag("watchlist_export_json_button")
+                        )
                     }
                 }
             }

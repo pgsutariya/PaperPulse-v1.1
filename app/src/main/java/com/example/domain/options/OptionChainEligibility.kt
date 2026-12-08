@@ -3,6 +3,7 @@ package com.example.domain.options
 import com.example.domain.model.Instrument
 import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
+import com.example.domain.model.SymbolNormalizer
 import java.util.Locale
 
 /**
@@ -141,15 +142,9 @@ object OptionChainEligibility {
     val mcxUnderlyings: Set<String> get() = MCX_OPTION_UNDERLYINGS
 
     private fun normalizeSymbol(raw: String): String {
-        val strippedExchange = raw
-            .trim()
-            .uppercase(Locale.US)
-            .removePrefix("NSE:")
-            .removePrefix("BSE:")
-            .removePrefix("NFO:")
-            .removePrefix("BFO:")
-            .removePrefix("MCX:")
-            .trim()
+        // Exchange-prefix stripping lives in SymbolNormalizer so that watchlist import and this
+        // path cannot disagree about what counts as an exchange prefix.
+        val strippedExchange = SymbolNormalizer.stripBrokerExchangePrefix(raw)
         GLOBAL_ALIAS_MAP[strippedExchange]?.let { return it }
         return strippedExchange.replace(DERIVATIVE_SUFFIX_REGEX, "").trim()
     }

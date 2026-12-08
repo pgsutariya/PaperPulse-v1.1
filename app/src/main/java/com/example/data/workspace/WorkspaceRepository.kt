@@ -229,6 +229,64 @@ class WorkspaceRepository @Inject constructor(
         return Result.success(Unit)
     }
 
+    /** Reads one watchlist's symbols once, in list order, for export. */
+    suspend fun getWatchlistItemsOnce(watchlistId: String): List<WatchlistItem> =
+        watchlistDao.getItemsForWatchlistOnce(watchlistId).map { it.toDomain() }
+
+    /** Reads one watchlist's row once, for naming an export file. */
+    suspend fun getWatchlistOnce(watchlistId: String): WatchlistSummary? {
+        val entity = watchlistDao.getWatchlistById(watchlistId) ?: return null
+        return WatchlistSummary(
+            id = entity.id,
+            name = entity.name,
+            sortOrder = entity.sortOrder,
+            symbolCount = watchlistDao.getSymbolCount(entity.id),
+            isDefault = entity.isDefault,
+            createdAtMillis = entity.createdAtMillis
+        )
+    }
+
+    /** How many more symbols [watchlistId] can hold before hitting the per-list cap. */
+    suspend fun remainingCapacity(watchlistId: String): Int =
+        (policy.maxSymbolsPerWatchlist - watchlistDao.getSymbolCount(watchlistId)).coerceAtLeast(0)
+
+    /**
+     * Appends already-resolved symbols to the end of [watchlistId] in the order given.
+     *
+     * Bulk-appends rather than looping [addSymbolToWatchlist] so that an import keeps the order of
+     * the file it came from: per-symbol adds each re-read the max position, and a caller that
+     * interleaved them would get an order that depends on timing. Capacity is enforced by the
+     * caller (watchlist import plans it per row so each over-cap row can be reported), and anything
+     * past the cap is dropped here as a backstop.
+     */
+    suspend fun appendSymbolsToWatchlist(
+        watchlistId: String,
+        entries: List<Pair<String, WatchlistFlagColor>>
+    ): Result<Int> {
+        if (entries.isEmpty()) return Result.success(0)
+        val room = remainingCapacity(watchlistId)
+        if (room <= 0) {
+            return Result.failure(
+                IllegalStateException("Watchlist symbol limit reached (${policy.maxSymbolsPerWatchlist} symbols max)")
+            )
+        }
+        val now = System.currentTimeMillis()
+        val startPosition = watchlistDao.getMaxItemPosition(watchlistId) + 1
+        val rows = entries.take(room).mapIndexed { idx, (symbol, flag) ->
+            WatchlistItemEntity(
+                watchlistId = watchlistId,
+                symbol = symbol,
+                position = startPosition + idx,
+                flagColor = flag.name,
+                addedAtMillis = now
+            )
+        }
+        // IGNORE on conflict: a symbol already in the list keeps its existing position and flag
+        // rather than being shuffled to the end by a re-import of the same file.
+        watchlistDao.insertItems(rows)
+        return Result.success(rows.size)
+    }
+
     /** Removes [symbol] from [watchlistId]. */
     suspend fun removeSymbolFromWatchlist(watchlistId: String, symbol: String): Result<Unit> {
         watchlistDao.deleteItem(watchlistId, symbol)

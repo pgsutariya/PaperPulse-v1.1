@@ -201,6 +201,15 @@ class WorkspaceAndWatchlistsUnitTest {
         override suspend fun getWatchlistCount(): Int = lists.value.size
         override suspend fun getAllWatchlistsOnce(): List<WatchlistEntity> = lists.value
         override suspend fun getWatchlistById(id: String): WatchlistEntity? = lists.value.firstOrNull { it.id == id }
+
+        // Sorted the same way the Room query is (position, then insertion time). Export writes
+        // rows in the order this returns, so a fake that returned insertion order would let an
+        // ordering regression pass the tests and still scramble every exported watchlist.
+        override suspend fun getItemsForWatchlistOnce(watchlistId: String): List<WatchlistItemEntity> =
+            items.value
+                .filter { it.watchlistId == watchlistId }
+                .sortedWith(compareBy({ it.position }, { it.addedAtMillis }))
+
         override suspend fun getSymbolCount(watchlistId: String): Int = items.value.count { it.watchlistId == watchlistId }
         override suspend fun getMaxItemPosition(watchlistId: String): Int =
             items.value.filter { it.watchlistId == watchlistId }.maxOfOrNull { it.position } ?: -1
