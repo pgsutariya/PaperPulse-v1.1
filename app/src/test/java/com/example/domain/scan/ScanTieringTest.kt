@@ -70,11 +70,11 @@ class ScanTieringTest {
 
     @Test
     fun `a cycle's work stays bounded`() {
-        // The point of tiering is to re-divide a budget, not to abandon it. Six indices, six
-        // commodities, two watchlist names, eighteen large caps and eight tail names: 40 symbols.
+        // The point of tiering is to re-divide a budget, not to abandon it. Eight indices, six
+        // commodities, two watchlist names, eighteen large caps and eight tail names: 42 symbols.
         val expected = ScanUniverse.CORE_INDICES.size + ScanUniverse.CORE_COMMODITIES.size + 2 +
             ScanUniverse.CORE_PER_CYCLE + ScanUniverse.TAIL_PER_CYCLE
-        assertEquals(40, expected)
+        assertEquals(42, expected)
 
         val tiers = ScanUniverse.tiers(listOf("TATAPOWER", "IDEA"), foStocks)
         repeat(30) { cycle ->

@@ -1,5 +1,8 @@
 package com.example.domain.options
 
+import com.example.data.feed.live.AngelOnePriceFeed
+import com.example.data.feed.live.AngelScripMasterStore
+import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.scan.ScanUniverse
 import com.example.domain.score.SetupProposals
@@ -177,10 +180,124 @@ class Phase3ChainScoringTest {
 
     @Test
     fun `index and MCX underlyings are exposed for the always-on tier`() {
-        assertTrue("NIFTY" in OptionChainEligibility.indexUnderlyings)
-        assertTrue("BANKEX" in OptionChainEligibility.indexUnderlyings)
-        assertEquals(6, OptionChainEligibility.indexUnderlyings.size)
+        // Named rather than counted. A bare size assertion says nothing about which names are
+        // there, and it failed for the right reason the day two real indices were added — so it
+        // was a tripwire with no diagnostic value.
+        assertEquals(
+            setOf("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "SENSEX", "BANKEX", "SENSEX50"),
+            OptionChainEligibility.indexUnderlyings
+        )
         assertTrue("CRUDEOIL" in OptionChainEligibility.mcxUnderlyings)
+    }
+
+    @Test
+    fun `every index underlying has a spot token, or its chain silently never loads`() {
+        // The whole composite score is measured relative to spot: the walls are strikes either side
+        // of it, the max-pain vote is a percentage gap from it, the expected move is a multiple of
+        // it. An index with no spot token resolves as eligible and then produces nothing at all,
+        // which is the failure mode that kept NIFTYNXT50 and SENSEX50 out until their real tokens
+        // could be read from the broker's own file.
+        for (underlying in OptionChainEligibility.indexUnderlyings) {
+            val spot = AngelScripMasterStore.KNOWN_INDEX_SPOTS[underlying]
+            assertTrue("$underlying has no offline spot token", spot != null)
+            assertTrue("$underlying has a blank token", spot!!.token.isNotBlank())
+        }
+    }
+
+    @Test
+    fun `the BSE index set and the index list cannot drift apart`() {
+        assertTrue(OptionChainEligibility.indexUnderlyings.containsAll(OptionChainEligibility.bseIndexUnderlyings))
+        assertEquals(setOf("SENSEX", "BANKEX", "SENSEX50"), OptionChainEligibility.bseIndexUnderlyings)
+        for (name in OptionChainEligibility.bseIndexUnderlyings) {
+            assertEquals(
+                "$name must take the BSE clock",
+                MarketSegment.BSE,
+                ScanUniverse.defaultSegment(name)
+            )
+        }
+    }
+
+    @Test
+    fun `a prefix-matched lot size cannot be stolen by the shorter index name`() {
+        // NIFTYNXT50 starts with NIFTY and SENSEX50 with SENSEX, and inferDefaultLotSize matches on
+        // prefixes in order. Adding the two indices without reordering it would have handed them 75
+        // and 20 instead of 25 and 75 — wrong by 3x, straight into position sizing.
+        val lot = { sym: String -> AngelOnePriceFeed.inferDefaultLotSize(sym, InstrumentType.OPTIONS) }
+        assertEquals(25, lot("NIFTYNXT5026DEC79600CE"))
+        assertEquals(75, lot("SENSEX5026DEC24300PE"))
+        // The names they shadow keep their own values.
+        assertEquals(75, lot("NIFTY26DEC24000CE"))
+        assertEquals(20, lot("SENSEX26DEC80000CE"))
+        assertEquals(30, lot("BANKNIFTY26DEC52000CE"))
+        // A stock is always one lot, whatever its symbol looks like.
+        assertEquals(1, AngelOnePriceFeed.inferDefaultLotSize("NIFTYBEES-EQ", InstrumentType.STOCK))
+    }
+
+    @Test
+    fun `the simulated chain for a new index is not a 1500-rupee stub`() {
+        // Both used to fall through to the generic else branch, which models a 1,500 level on
+        // 20-point strikes — for an index in the tens of thousands that is a wrong simulation, not
+        // a thin one.
+        for (underlying in listOf("NIFTYNXT50", "SENSEX50")) {
+            val chain = SeededOptionChainGenerator.generateChain(underlying, strikeCount = 32)
+            val spot = chain.spotPrice.toDouble()
+            assertTrue("$underlying seeded at an implausible $spot", spot > 10_000.0)
+            assertTrue("$underlying has no strikes", chain.rows.isNotEmpty())
+        }
+    }
+
+    // ------------------------------------------------------------------ the chain budget
+
+    @Test
+    fun `a chain whose market is shut is not worth an API call`() {
+        // Fifteen chains a cycle against a broker rate limit, and NSE shuts at 15:30 while MCX
+        // trades to 23:30. Without this the evening budget went on index and stock chains whose
+        // prices cannot move, while the commodities got whatever the rotation reached.
+        val selected = ChainRefreshPlan.plan(
+            alwaysOn = listOf("NIFTY", "SENSEX", "CRUDEOIL"),
+            rotating = listOf("RELIANCE", "TCS", "GOLD"),
+            cycle = 0L,
+            isTradeable = { it == "CRUDEOIL" || it == "GOLD" }
+        )
+        assertEquals(listOf("CRUDEOIL", "GOLD"), selected)
+    }
+
+    @Test
+    fun `closing the equity books hands the whole budget to the commodities`() {
+        // Six MCX names against a fifteen-chain budget: in the evening every one of them is
+        // refreshed on every cycle, where before they shared a rotation with ~200 shut stocks.
+        val mcx = OptionChainEligibility.mcxUnderlyings.toList()
+        val selected = ChainRefreshPlan.plan(
+            alwaysOn = OptionChainEligibility.indexUnderlyings.toList(),
+            rotating = mcx + (1..200).map { "STOCK$it" },
+            cycle = 3L,
+            isTradeable = { it in OptionChainEligibility.mcxUnderlyings }
+        )
+        assertEquals(mcx.toSet(), selected.toSet())
+        assertTrue("the budget must not be exceeded", selected.size <= ChainRefreshPlan.chainsAffordable())
+    }
+
+    @Test
+    fun `an out-of-hours refresh still returns something rather than looking like a dead feed`() {
+        // A Sunday, or a manual pull at midnight: nothing is open. Returning an empty cycle would
+        // be indistinguishable from a broken feed, so the filter stands down instead.
+        val selected = ChainRefreshPlan.plan(
+            alwaysOn = listOf("NIFTY", "SENSEX"),
+            rotating = listOf("RELIANCE"),
+            cycle = 0L,
+            isTradeable = { false }
+        )
+        assertEquals(listOf("NIFTY", "SENSEX", "RELIANCE"), selected)
+    }
+
+    @Test
+    fun `with everything open the plan is exactly what it was before the filter existed`() {
+        val alwaysOn = listOf("NIFTY", "BANKNIFTY")
+        val rotating = (1..40).map { "STOCK$it" }
+        assertEquals(
+            ChainRefreshPlan.plan(alwaysOn, rotating, cycle = 5L),
+            ChainRefreshPlan.plan(alwaysOn, rotating, cycle = 5L, isTradeable = { true })
+        )
     }
 
     // ------------------------------------------------------------------ the scan universe
