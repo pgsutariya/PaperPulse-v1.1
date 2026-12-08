@@ -207,7 +207,8 @@ enum class TradingHotkey {
 data class ShellBadgeState(
     val openPositionsCount: Int = 0,
     val pendingOrdersCount: Int = 0,
-    val activeSignalsCount: Int = 0
+    val activeSignalsCount: Int = 0,
+    val openSetupsCount: Int = 0
 )
 
 @HiltViewModel
@@ -216,6 +217,7 @@ class MainShellViewModel @Inject constructor(
     marketDataRepository: MarketDataRepository,
     private val marketIntelligenceRepository: MarketIntelligenceRepository,
     signalRepository: SignalRepository,
+    setupTrackerRepository: com.example.data.scan.SetupTrackerRepository,
     executionEngine: ExecutionEngine,
     priceAlertRepository: com.example.data.alerts.PriceAlertRepository
 ) : ViewModel() {
@@ -259,12 +261,14 @@ class MainShellViewModel @Inject constructor(
     val badges: StateFlow<ShellBadgeState> = combine(
         tradingRepository.positions,
         tradingRepository.orders,
-        signalRepository.activeSignals
-    ) { positions, orders, signals ->
+        signalRepository.activeSignals,
+        setupTrackerRepository.openSetups
+    ) { positions, orders, signals, openSetups ->
         ShellBadgeState(
             openPositionsCount = positions.size,
             pendingOrdersCount = orders.count { it.status == OrderStatus.PENDING },
-            activeSignalsCount = signals.size
+            activeSignalsCount = signals.size,
+            openSetupsCount = openSetups.size
         )
     }.stateIn(
         scope = viewModelScope,
@@ -898,6 +902,7 @@ fun PaperPulseApp(
                                 SignalsRoute -> badges.activeSignalsCount
                                 PositionsRoute -> badges.openPositionsCount
                                 OrdersRoute -> badges.pendingOrdersCount
+                                SetupsRoute -> badges.openSetupsCount
                                 else -> 0
                             }
                             NavigationBarItem(
@@ -946,6 +951,7 @@ fun PaperPulseApp(
                                 SignalsRoute -> badges.activeSignalsCount
                                 PositionsRoute -> badges.openPositionsCount
                                 OrdersRoute -> badges.pendingOrdersCount
+                                SetupsRoute -> badges.openSetupsCount
                                 else -> 0
                             }
                             NavigationRailItem(
@@ -1321,6 +1327,14 @@ fun PaperPulseApp(
                             onOpenInstrument = { symbol ->
                                 shellViewModel.setActiveSymbol(symbol)
                                 navController.navigate(InstrumentDetailRoute(symbol))
+                            },
+                            onOpenChart = { symbol, timeframe ->
+                                shellViewModel.setActiveSymbol(symbol)
+                                navController.navigate(ChartRoute(symbol, timeframe))
+                            },
+                            onCreateOrderFromSetup = { route ->
+                                shellViewModel.setActiveSymbol(route.symbol)
+                                navController.navigate(route)
                             }
                         )
                     }

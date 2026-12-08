@@ -380,10 +380,11 @@ class TradingRepository private constructor(
         isTrailingTargetEnabled: Boolean,
         trailingTargetMode: TrailMode,
         trailingTargetValue: BigDecimal
-    ): Result<Unit> = executionEngine.withEngineLock {
+    ): Result<Unit> {
         val nowMillis = System.currentTimeMillis()
-        var failure: Throwable? = null
-        database.withTransaction {
+        val result = executionEngine.withEngineLock {
+            var failure: Throwable? = null
+            database.withTransaction {
             val pos = positionDao.getById(positionId)
                 ?: run {
                     failure = IllegalStateException("Position already closed")
@@ -615,7 +616,12 @@ class TradingRepository private constructor(
                 )
             )
         }
-        failure?.let { Result.failure(it) } ?: Result.success(Unit)
+            failure?.let { Result.failure(it) } ?: Result.success(Unit)
+        }
+        if (result.isSuccess) {
+            executionEngine.reconcileOpenPosition(positionId, nowMillis)
+        }
+        return result
     }
 
     suspend fun convertProductToCarryForward(positionId: String): Result<String> = executionEngine.withEngineLock {
@@ -732,13 +738,15 @@ class TradingRepository private constructor(
         newAttachedSlValue: BigDecimal? = null,
         newAttachedTargetValue: BigDecimal? = null,
         updateAttachedRisk: Boolean = false
-    ): Result<String> = executionEngine.withEngineLock {
+    ): Result<String> {
         val nowMillis = System.currentTimeMillis()
-        var result: Result<String> = Result.failure(IllegalStateException("Pending order not found"))
-        database.withTransaction {
+        var reconciledPositionId: String? = null
+        val result = executionEngine.withEngineLock {
+            var txResult: Result<String> = Result.failure(IllegalStateException("Pending order not found"))
+            database.withTransaction {
             val existing = orderDao.getById(orderId) ?: return@withTransaction
             if (existing.status != OrderStatus.PENDING) {
-                result = Result.failure(IllegalStateException("Only PENDING orders can be modified"))
+                txResult = Result.failure(IllegalStateException("Only PENDING orders can be modified"))
                 return@withTransaction
             }
             val instrument = instrumentDao.getBySymbol(existing.symbol)
@@ -746,11 +754,11 @@ class TradingRepository private constructor(
             val lotSize = instrument?.lotSize ?: existing.lotSize.coerceAtLeast(1)
 
             if (newQuantity <= 0) {
-                result = Result.failure(IllegalArgumentException("Quantity must be greater than zero"))
+                txResult = Result.failure(IllegalArgumentException("Quantity must be greater than zero"))
                 return@withTransaction
             }
             if (existing.instrumentType != InstrumentType.STOCK && lotSize > 1 && newQuantity % lotSize != 0) {
-                result = Result.failure(IllegalArgumentException("Quantity must be a multiple of lot size $lotSize"))
+                txResult = Result.failure(IllegalArgumentException("Quantity must be a multiple of lot size $lotSize"))
                 return@withTransaction
             }
 
@@ -768,13 +776,13 @@ class TradingRepository private constructor(
                 if (existing.legRole == "SL" && linkedPosition.activeTargetPrice != null) {
                     val tgt = linkedPosition.activeTargetPrice
                     if (isBuyPos && roundedTrigger >= tgt) {
-                        result = Result.failure(
+                        txResult = Result.failure(
                             IllegalArgumentException("For BUY ${existing.symbol}, Stop Loss must stay below Target (${RiskMath.formatPrice(tgt, existing.segment)})")
                         )
                         return@withTransaction
                     }
                     if (!isBuyPos && roundedTrigger <= tgt) {
-                        result = Result.failure(
+                        txResult = Result.failure(
                             IllegalArgumentException("For SELL ${existing.symbol}, Stop Loss must stay above Target (${RiskMath.formatPrice(tgt, existing.segment)})")
                         )
                         return@withTransaction
@@ -782,13 +790,13 @@ class TradingRepository private constructor(
                 } else if (existing.legRole == "TARGET" && linkedPosition.activeSlPrice != null) {
                     val sl = linkedPosition.activeSlPrice
                     if (isBuyPos && roundedTrigger <= sl) {
-                        result = Result.failure(
+                        txResult = Result.failure(
                             IllegalArgumentException("For BUY ${existing.symbol}, Target must stay above Stop Loss (${RiskMath.formatPrice(sl, existing.segment)})")
                         )
                         return@withTransaction
                     }
                     if (!isBuyPos && roundedTrigger >= sl) {
-                        result = Result.failure(
+                        txResult = Result.failure(
                             IllegalArgumentException("For SELL ${existing.symbol}, Target must stay below Stop Loss (${RiskMath.formatPrice(sl, existing.segment)})")
                         )
                         return@withTransaction
@@ -842,6 +850,7 @@ class TradingRepository private constructor(
             // Keep ONLY the exact linked open position in sync by strict order ID match
             if (linkedPosition != null && roundedTrigger != null) {
                 if (linkedPosition.slOrderId == existing.id) {
+                    reconciledPositionId = linkedPosition.id
                     positionDao.upsert(
                         linkedPosition.copy(
                             activeSlPrice = roundedTrigger,
@@ -849,6 +858,7 @@ class TradingRepository private constructor(
                         )
                     )
                 } else if (linkedPosition.targetOrderId == existing.id) {
+                    reconciledPositionId = linkedPosition.id
                     val targetChanged = roundedTrigger != linkedPosition.activeTargetPrice
                     positionDao.upsert(
                         linkedPosition.copy(
@@ -865,12 +875,17 @@ class TradingRepository private constructor(
             val priceLabel = roundedLimit ?: roundedTrigger
             val msg = "Updated ${existing.symbol} pending order • Qty ${RiskMath.formatQtyWithLots(newQuantity, lotSize)}" +
                 (priceLabel?.let { " @ ${RiskMath.formatPrice(it, existing.segment)}" } ?: "")
-            result = Result.success(msg)
+            txResult = Result.success(msg)
+        }
+            txResult
         }
         result.getOrNull()?.let { msg ->
             notificationManager?.notifyTradeActivity("Pending Order Updated", msg)
+            reconciledPositionId?.let { posId ->
+                executionEngine.reconcileOpenPosition(posId, nowMillis)
+            }
         }
-        result
+        return result
     }
 
     /**

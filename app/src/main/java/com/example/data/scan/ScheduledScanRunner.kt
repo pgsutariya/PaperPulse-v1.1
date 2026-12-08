@@ -24,8 +24,14 @@ import com.example.domain.score.SetupTracker
 import com.example.domain.score.TierPolicies
 import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.Instant
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -53,6 +59,8 @@ class ScheduledScanRunner @Inject constructor(
 
     private val cycle = AtomicLong(0L)
     private val notified = LinkedHashSet<String>()
+    private val trackerMutex = Mutex()
+    private val liveBridgeStarted = AtomicBoolean(false)
 
     /** What one scan did, for logging and for the service's status line. */
     data class ScanOutcome(
@@ -68,6 +76,70 @@ class ScheduledScanRunner @Inject constructor(
     )
 
     /**
+     * Subscribes to live closed-candle pattern batches so signals emitted in real time (or from a
+     * manual Signals scan) immediately feed [SetupTrackerRepository] instead of waiting for the
+     * next 5-minute cycle or being dropped by engine deduplication.
+     */
+    fun startLiveBridge(scope: CoroutineScope) {
+        if (!liveBridgeStarted.compareAndSet(false, true)) return
+        scope.launch {
+            patternSignalService.emittedBatches.collect { batch ->
+                if (batch.isEmpty()) return@collect
+                ingestLiveSignals(batch)
+            }
+        }
+    }
+
+    /**
+     * Forwards a live signal batch into the setup tracker for segments whose regular session is
+     * open, keeping NSE/BSE strictly quiet outside market hours.
+     */
+    suspend fun ingestLiveSignals(
+        signals: List<PatternSignal>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        val openSegments = ScanSchedule.openSegments(nowMillis).toSet()
+        if (openSegments.isEmpty()) return 0
+
+        val eligible = signals.filter { it.segment in openSegments }
+        if (eligible.isEmpty()) return 0
+
+        val storedScores = runCatching {
+            optionScoreService.scores.first().associate { it.underlying to it.chainRead() }
+        }.getOrDefault(emptyMap())
+        val calendar = runCatching { economicCalendar.events.first() }.getOrDefault(emptyList())
+        val allStoredBySymbol = runCatching {
+            patternSignalService.signals.first().groupBy { it.symbol.uppercase(Locale.US) }
+        }.getOrDefault(emptyMap())
+
+        var totalTracked = 0
+        for ((symbolKey, batchForSymbol) in eligible.groupBy { it.symbol.uppercase(Locale.US) }) {
+            val sample = batchForSymbol.first()
+            val merged = mergeActiveSignals(
+                freshlyEmitted = batchForSymbol,
+                stored = allStoredBySymbol[symbolKey].orEmpty(),
+                segment = sample.segment,
+                nowMillis = nowMillis
+            )
+            totalTracked += trackerMutex.withLock {
+                trackSymbol(
+                    symbol = sample.symbol,
+                    segment = sample.segment,
+                    signals = merged,
+                    nowMillis = nowMillis,
+                    score = scoreFor(sample.symbol, storedScores),
+                    calendar = calendar
+                )
+            }
+        }
+        return totalTracked
+    }
+
+    /** On-demand scan triggered from the Setups screen; respects the same market-hours guard. */
+    suspend fun runManualScan(nowMillis: Long = System.currentTimeMillis()): ScanOutcome =
+        runOnce(nowMillis)
+
+    /**
      * Runs a scan if any scheduled market is open.
      *
      * Returns a skipped outcome outside market hours rather than scanning anyway: evaluating stale
@@ -75,13 +147,16 @@ class ScheduledScanRunner @Inject constructor(
      */
     suspend fun runOnce(nowMillis: Long = System.currentTimeMillis()): ScanOutcome {
         val n = cycle.incrementAndGet()
-        if (!ScanSchedule.shouldScan(nowMillis)) {
+        val openSegments = ScanSchedule.openSegments(nowMillis).toSet()
+        if (openSegments.isEmpty()) {
             return ScanOutcome(n, symbolsScanned = 0, setupsFound = 0, alertsFired = 0, skipped = true)
         }
 
-        val watchlist = runCatching {
-            marketDataRepository.instruments.first().map { it.symbol }
+        val instruments = runCatching {
+            marketDataRepository.instruments.first()
         }.getOrDefault(emptyList())
+        val watchlist = instruments.map { it.symbol }
+        val instrumentSegments = instruments.associate { it.symbol.uppercase(Locale.US) to it.segment }
 
         // The equity tier comes from the broker's scrip master — every stock with option contracts
         // — rather than a hand-maintained large-cap list. F&O membership is the liquidity filter a
@@ -96,11 +171,23 @@ class ScheduledScanRunner @Inject constructor(
         val tiers = ScanUniverse.tiers(watchlist, foStocks)
         val slice = ScanUniverse.slice(tiers, n)
 
-        // Score the option chains this cycle can afford before scanning, so each symbol's setups
-        // are judged against a chain read from the same cycle rather than the previous one.
-        val chainScores = runCatching {
-            optionScoreService.refreshCycle(cycle = n, watchlistSymbols = watchlist).scored
+        // Score Indian option chains only while NSE or BSE is open; during evening MCX/US/FX hours
+        // NSE/BSE chains are closed and must not generate fresh signals or burn API quota.
+        val indiaEquitiesOpen = MarketSegment.NSE in openSegments || MarketSegment.BSE in openSegments
+        val chainScores = if (indiaEquitiesOpen) {
+            runCatching {
+                optionScoreService.refreshCycle(cycle = n, watchlistSymbols = watchlist).scored
+            }.getOrDefault(emptyMap())
+        } else {
+            emptyMap()
+        }
+
+        // Fall back to previously stored chain scores when a rotating symbol was not refreshed
+        // during this cycle, so setups keep their latest option-chain context.
+        val storedScores = runCatching {
+            optionScoreService.scores.first().associate { it.underlying to it.chainRead() }
         }.getOrDefault(emptyMap())
+        val effectiveScores = storedScores + chainScores
 
         // The calendar is refreshed here rather than on its own timer: this is the only place that
         // already runs on a market-hours clock. The repository enforces its own six-hour minimum
@@ -109,21 +196,51 @@ class ScheduledScanRunner @Inject constructor(
         runCatching { economicCalendar.refresh(nowMillis = nowMillis) }
         val calendar = runCatching { economicCalendar.events.first() }.getOrDefault(emptyList())
 
+        // Snapshot persisted pattern signals once per cycle so signals previously emitted by the
+        // live closed-candle listener (and deduplicated by PatternSignalEngine on later runs)
+        // continue feeding SetupTracker's multi-run confirmation streaks for INTRADAY and TRADE.
+        val storedSignalsBySymbol = runCatching {
+            patternSignalService.signals.first().groupBy { it.symbol.uppercase(Locale.US) }
+        }.getOrDefault(emptyMap())
+
         val found = mutableListOf<PatternSignal>()
         var tracked = 0
+        var scannedCount = 0
         for (symbol in slice) {
-            val segment = ScanUniverse.defaultSegment(symbol)
+            val segment = instrumentSegments[symbol.uppercase(Locale.US)]
+                ?: ScanUniverse.defaultSegment(symbol)
+            if (segment !in openSegments) continue
+            scannedCount++
             val perSymbol = mutableListOf<PatternSignal>()
             for (timeframe in SCAN_TIMEFRAMES) {
                 val outcome = runCatching {
-                    patternSignalService.evaluateClosedHistory(symbol, segment, timeframe)
+                    patternSignalService.evaluateClosedHistory(
+                        symbol = symbol,
+                        segment = segment,
+                        timeframe = timeframe,
+                        nowMillis = nowMillis,
+                        notifyLiveBridge = false
+                    )
                 }.getOrNull() ?: continue
                 perSymbol += outcome.emittedSignals
             }
             found += perSymbol
-            tracked += trackSymbol(
-                symbol, segment, perSymbol, nowMillis, scoreFor(symbol, chainScores), calendar
+            val activeSignals = mergeActiveSignals(
+                freshlyEmitted = perSymbol,
+                stored = storedSignalsBySymbol[symbol.uppercase(Locale.US)].orEmpty(),
+                segment = segment,
+                nowMillis = nowMillis
             )
+            tracked += trackerMutex.withLock {
+                trackSymbol(
+                    symbol = symbol,
+                    segment = segment,
+                    signals = activeSignals,
+                    nowMillis = nowMillis,
+                    score = scoreFor(symbol, effectiveScores),
+                    calendar = calendar
+                )
+            }
         }
 
         val alerts = runCatching { alertScannerService.scanAllNow() }.getOrDefault(0)
@@ -135,7 +252,7 @@ class ScheduledScanRunner @Inject constructor(
 
         return ScanOutcome(
             cycle = n,
-            symbolsScanned = slice.size,
+            symbolsScanned = scannedCount,
             setupsFound = found.size,
             alertsFired = alerts,
             setupsTracked = tracked,
@@ -350,5 +467,39 @@ class ScheduledScanRunner @Inject constructor(
         )
 
         private const val MAX_NOTIFIED_IDS = 500
+        private const val MIN_ACTIVE_WINDOW_MILLIS = 30L * 60_000L
+        private const val SWING_ACTIVE_WINDOW_MILLIS = 36L * 60L * 60_000L
+
+        /**
+         * Merges signals emitted on this pass with still-fresh stored signals from the same
+         * session so signals already saved by the real-time listener (or deduplicated by
+         * PatternSignalEngine on consecutive runs) continue feeding SetupTracker's streak rules.
+         */
+        internal fun mergeActiveSignals(
+            freshlyEmitted: List<PatternSignal>,
+            stored: List<PatternSignal>,
+            segment: MarketSegment,
+            nowMillis: Long
+        ): List<PatternSignal> {
+            val zone = SessionCalendar.zoneFor(segment)
+            val today = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+            val freshStored = stored.filter { sig ->
+                val age = nowMillis - sig.signalTimestampMillis
+                if (age < 0L || age > activeWindowMillis(sig.timeframe)) return@filter false
+                if (!sig.timeframe.isIntraday) return@filter true
+                val sigDate = Instant.ofEpochMilli(sig.signalTimestampMillis).atZone(zone).toLocalDate()
+                sigDate == today
+            }
+            return (freshlyEmitted + freshStored)
+                .sortedByDescending { it.signalTimestampMillis }
+                .distinctBy { Triple(it.timeframe, it.patternType, it.side) }
+        }
+
+        internal fun activeWindowMillis(timeframe: Timeframe): Long =
+            if (timeframe.isIntraday) {
+                maxOf(timeframe.durationMillis * 3L, MIN_ACTIVE_WINDOW_MILLIS)
+            } else {
+                SWING_ACTIVE_WINDOW_MILLIS
+            }
     }
 }

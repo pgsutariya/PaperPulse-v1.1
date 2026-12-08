@@ -28,6 +28,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.analysis.ChartAnalysis
 import com.example.domain.analysis.EmaCrossSetup
+import com.example.domain.chart.CamarillaLevels
+import com.example.domain.chart.EngineeredLiquidityOverlay
+import com.example.domain.chart.FibonacciLevels
+import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.ui.theme.LocalTradingColors
 
 @Composable
@@ -47,7 +51,11 @@ fun TradingViewChartPanel(
     onToggleMagnetCrosshair: () -> Unit,
     onFallbackToCanvas: () -> Unit,
     modifier: Modifier = Modifier,
-    tradeOverlayLines: List<ChartTradeOverlayLine> = emptyList()
+    tradeOverlayLines: List<ChartTradeOverlayLine> = emptyList(),
+    camarillaLevels: CamarillaLevels? = null,
+    fibonacciLevels: FibonacciLevels? = null,
+    engineeredLiquidity: EngineeredLiquidityOverlay? = null,
+    trendikaterrTtc: TrendikaterrTtcResult? = null
 ) {
     val isDarkTheme = LocalTradingColors.current.isDark
     var fitNonce by remember { mutableIntStateOf(0) }
@@ -148,6 +156,10 @@ fun TradingViewChartPanel(
                 showSma20 = overlays.sma20,
                 showVolume = overlays.volume,
                 tradeLines = mappedTradeLines,
+                camarillaLevels = if (overlays.camarillaLevels) camarillaLevels else null,
+                fibonacciLevels = if (overlays.fibonacciLevels) fibonacciLevels else null,
+                engineeredLiquidity = if (overlays.engineeredLiquidity) engineeredLiquidity else null,
+                trendikaterrTtc = if (overlays.trendikaterrTtc) trendikaterrTtc else null,
                 fitContentSignal = fitNonce,
                 modifier = Modifier.fillMaxSize()
             )

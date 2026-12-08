@@ -11,16 +11,27 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -38,17 +50,23 @@ import com.example.domain.analysis.SessionCalendar
 import com.example.domain.options.FnoPlan
 import com.example.domain.options.FnoStructure
 import com.example.domain.options.FnoStructurePlan
+import com.example.domain.scan.ScanSchedule
 import com.example.domain.scan.ScanUniverse
 import com.example.domain.score.SetupBoard
 import com.example.domain.score.SetupStatus
 import com.example.domain.score.SetupTier
 import com.example.domain.score.TierPolicies
 import com.example.domain.score.TrackedSetup
+import com.example.ui.navigation.InstrumentDetailRoute
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.TradingExtendedColors
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private enum class SetupsTab(val label: String) {
+    SIGNALS("Signals"),
     OPEN("Open"),
     TIERS("Tiers"),
     CHAINS("Chains"),
@@ -56,40 +74,74 @@ private enum class SetupsTab(val label: String) {
 }
 
 /**
- * The setups dashboard: what the scanner has armed, what each tier has earned, and what the option
- * chains read.
- *
- * This is what replaces the source dashboard's Google Sheet and Telegram feed. The tracker has been
- * writing all of this to Room since Phase 2 and the chain scores since Phase 3; until now nothing
- * displayed any of it.
+ * The setups dashboard: scanner signals feeding the tracker, what the scanner has armed, what each
+ * tier has earned, what the option chains read, and the automated tracker journal.
  */
 @Composable
 fun SetupsScreen(
     onOpenInstrument: (String) -> Unit = {},
+    onOpenChart: (symbol: String, timeframe: String) -> Unit = { _, _ -> },
+    onCreateOrderFromSetup: (InstrumentDetailRoute) -> Unit = { onOpenInstrument(it.symbol) },
     viewModel: SetupsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var tab by remember { mutableStateOf(SetupsTab.OPEN) }
+    var tab by remember { mutableStateOf(SetupsTab.SIGNALS) }
 
     Column(modifier = Modifier.fillMaxSize().testTag("setups_screen")) {
         SummaryStrip(state.summary)
 
-        TabRow(selectedTabIndex = tab.ordinal) {
+        ScannerStatusBar(
+            sessionStatusLabel = state.sessionStatusLabel,
+            scanStatusLabel = state.scanStatusLabel,
+            lastScanAtMillis = state.lastScanAtMillis,
+            isScanning = state.isScanning,
+            onScanNow = viewModel::scanNow
+        )
+
+        ScrollableTabRow(
+            selectedTabIndex = tab.ordinal,
+            edgePadding = 12.dp
+        ) {
             SetupsTab.entries.forEach { entry ->
+                val count = when (entry) {
+                    SetupsTab.SIGNALS -> state.signals.size
+                    SetupsTab.OPEN -> state.open.size
+                    SetupsTab.TIERS -> null
+                    SetupsTab.CHAINS -> state.scores.size
+                    SetupsTab.JOURNAL -> state.journal.size
+                }
+                val title = if (count != null && count > 0) "${entry.label} ($count)" else entry.label
                 Tab(
                     selected = tab == entry,
                     onClick = { tab = entry },
-                    text = { Text(entry.label) },
+                    text = {
+                        Text(
+                            text = title,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     modifier = Modifier.testTag("setups_tab_${entry.name.lowercase(Locale.US)}")
                 )
             }
         }
 
         when (tab) {
+            SetupsTab.SIGNALS -> SetupSignalsTabContent(
+                allSignals = state.signals,
+                filteredSignals = state.filteredSignals,
+                selectedTier = state.selectedSignalTier,
+                isScanning = state.isScanning,
+                onSelectTier = viewModel::selectSignalTier,
+                onScanNow = viewModel::scanNow,
+                onOpenChart = onOpenChart,
+                onCreateOrder = onCreateOrderFromSetup
+            )
+
             SetupsTab.OPEN -> SetupList(
                 setups = state.open,
                 emptyMessage = if (state.isEmpty) {
-                    "Nothing tracked yet. The scanner runs every five minutes while a market is open."
+                    "Nothing tracked yet. Live pattern signals feed this tracker automatically while a market is open, or tap Scan Now above."
                 } else {
                     "No setups open right now."
                 },
@@ -107,6 +159,123 @@ fun SetupsScreen(
                 testTag = "setups_journal_list",
                 onOpenInstrument = onOpenInstrument
             )
+        }
+    }
+}
+
+@Composable
+private fun ScannerStatusBar(
+    sessionStatusLabel: String,
+    scanStatusLabel: String?,
+    lastScanAtMillis: Long?,
+    isScanning: Boolean,
+    onScanNow: () -> Unit
+) {
+    val colors = LocalTradingColors.current
+    val now = System.currentTimeMillis()
+    val timingLine = buildString {
+        if (lastScanAtMillis != null) {
+            append("Updated ${formatIstTimestamp(lastScanAtMillis)}")
+        } else {
+            append("Now ${formatIstTimeOnly(now)}")
+        }
+        if (ScanSchedule.shouldScan(now)) {
+            val nextTick = now + ScanSchedule.millisUntilNextTick(now)
+            append(" · Next ${formatIstShortTime(nextTick)}")
+        }
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("setups_scanner_bar"),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Radar,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column {
+                        Text(
+                            text = sessionStatusLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = timingLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (!scanStatusLabel.isNullOrBlank()) {
+                            Text(
+                                text = scanStatusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(
+                    onClick = onScanNow,
+                    enabled = !isScanning,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("setups_scan_now_button")
+                ) {
+                    if (isScanning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Scan now",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isScanning) "Scanning" else "Scan Now",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+            HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
         }
     }
 }
@@ -249,6 +418,25 @@ private fun SetupCard(setup: TrackedSetup, onOpenInstrument: (String) -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = setupTimingLine(setup),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -385,14 +573,26 @@ private fun ChainList(scores: List<com.example.data.score.OptionScoreService.Sto
                         ),
                         colors
                     )
-                    // The rotating refresh means a stock's chain can be well over an hour old. A
-                    // score shown without its age invites reading a stale number as a live one.
-                    if (score.isStale(now)) {
-                        Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = if (score.isStale(now)) colors.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp)
+                        )
                         Text(
-                            text = "Last read ${minutesAgo(score.ageMillis(now))} min ago",
+                            text = buildString {
+                                append("Updated ${formatIstTimestamp(score.updatedAtMillis)}")
+                                if (score.isStale(now)) {
+                                    append(" · ${minutesAgo(score.ageMillis(now))}m ago")
+                                }
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = colors.amber
+                            color = if (score.isStale(now)) colors.amber else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (score.missingFactors.isNotEmpty()) {
@@ -477,6 +677,34 @@ private fun chainNote(score: Int, direction: Int): String =
         false -> " — disagrees"
         null -> ""
     }
+
+private val IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
+private val IST_TIME_SEC_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
+private val IST_TIME_SHORT_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+private val IST_DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.US)
+
+internal fun formatIstTimestamp(millis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+    if (millis <= 0L) return "—"
+    val ts = Instant.ofEpochMilli(millis).atZone(IST_ZONE)
+    val today = Instant.ofEpochMilli(nowMillis).atZone(IST_ZONE).toLocalDate()
+    return if (ts.toLocalDate() == today) {
+        "${ts.format(IST_TIME_SEC_FMT)} IST"
+    } else {
+        "${ts.format(IST_DATE_TIME_FMT)} IST"
+    }
+}
+
+private fun formatIstTimeOnly(millis: Long): String =
+    "${Instant.ofEpochMilli(millis).atZone(IST_ZONE).format(IST_TIME_SEC_FMT)} IST"
+
+private fun formatIstShortTime(millis: Long): String =
+    "${Instant.ofEpochMilli(millis).atZone(IST_ZONE).format(IST_TIME_SHORT_FMT)} IST"
+
+private fun setupTimingLine(setup: TrackedSetup): String = buildString {
+    append("Armed ${formatIstTimestamp(setup.armedAtMillis)}")
+    setup.triggeredAtMillis?.let { append(" · Triggered ${formatIstTimestamp(it)}") }
+    setup.closedAtMillis?.let { append(" · Closed ${formatIstTimestamp(it)}") }
+}
 
 private fun statusLabel(status: SetupStatus): String = when (status) {
     SetupStatus.WAITING -> "Waiting"

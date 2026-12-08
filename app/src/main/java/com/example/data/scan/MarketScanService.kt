@@ -48,13 +48,26 @@ class MarketScanService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startInForeground(ScanSchedule.statusLabel() ?: "Waiting for the next session")
+        val promoted = runCatching {
+            startInForeground(ScanSchedule.statusLabel() ?: "Waiting for the next session")
+        }.isSuccess
+        if (!promoted) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (loop?.isActive != true) {
             loop = scope.launch { runLoop() }
         }
         // START_STICKY: if the process is killed mid-session, Android restarts the service and the
         // loop picks up at the next aligned tick.
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15+ enforces a 6-hour limit on dataSync foreground services and throws
+        // RemoteServiceException if the service does not stop promptly when onTimeout fires.
+        loop?.cancel()
+        stopSelf(startId)
     }
 
     private suspend fun runLoop() {

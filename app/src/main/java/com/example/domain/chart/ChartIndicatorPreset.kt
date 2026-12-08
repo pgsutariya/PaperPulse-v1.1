@@ -81,6 +81,26 @@ enum class ChartIndicator(
         displayName = "Stochastic (14, 3)",
         subtitle = "Momentum %K / %D oscillator",
         category = ChartIndicatorCategory.OSCILLATORS
+    ),
+    CAMARILLA_LEVELS(
+        displayName = "Camarilla Levels",
+        subtitle = "Prior-session PP, H1–H4 & L1–L4 breakout and reversal pivots",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    FIBONACCI_LEVELS(
+        displayName = "Fibonacci Levels",
+        subtitle = "Daily Fibonacci pivots (P, R1–R3, S1–S3) & swing retracements",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    ENGINEERED_LIQUIDITY(
+        displayName = "Engineered Liquidity",
+        subtitle = "ICT equal highs/lows, clean trendlines, S&R boxes & sweeps",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    TRENDIKATERR_TTC(
+        displayName = "Trendikaterr + TTC (11 EMA)",
+        subtitle = "3-color 11 EMA (Blue/Green/Red), TTC targets, 11 EMA trail SL & HUD",
+        category = ChartIndicatorCategory.MOVING_AVERAGES
     )
 }
 

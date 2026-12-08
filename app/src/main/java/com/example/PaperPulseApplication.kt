@@ -9,7 +9,9 @@ import com.example.data.engine.ExecutionEngine
 import com.example.data.pattern.PatternSignalService
 import com.example.data.scan.MarketScanScheduler
 import com.example.data.scan.MarketScanService
+import com.example.data.scan.ScheduledScanRunner
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -37,6 +39,12 @@ class PaperPulseApplication : Application(), Configuration.Provider {
     @Inject
     lateinit var marketScanScheduler: MarketScanScheduler
 
+    @Inject
+    lateinit var scheduledScanRunner: ScheduledScanRunner
+
+    @Inject
+    lateinit var appScope: CoroutineScope
+
     /** Supplied to WorkManager so `@HiltWorker` workers can take constructor dependencies. */
     @Inject
     lateinit var workerFactory: HiltWorkerFactory
@@ -51,6 +59,7 @@ class PaperPulseApplication : Application(), Configuration.Provider {
         executionEngine.start()
         priceAlertRepository.startMonitoring()
         patternSignalService.ensureStarted()
+        scheduledScanRunner.startLiveBridge(appScope)
         alertScannerService.ensureStarted()
         // Register the watchdog, then start scanning straight away if a market is already open:
         // WorkManager's first periodic run can be up to its interval away.

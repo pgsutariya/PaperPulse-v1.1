@@ -105,13 +105,30 @@ class ExecutionEngine private constructor(
 
         // Self-heal any legacy open positions with orphaned OCO badges or expired protective legs
         appScope.launch(Dispatchers.IO) {
-            healOrphanedRiskState(System.currentTimeMillis())
+            try {
+                healOrphanedRiskState(System.currentTimeMillis())
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (database.isOpen) {
+                    android.util.Log.w("ExecutionEngine", "healOrphanedRiskState failed", t)
+                }
+            }
         }
 
         // Tick-driven evaluation
         appScope.launch(Dispatchers.IO) {
             marketDataRepository.ticks.collect { tick ->
-                evaluateTick(tick.symbol, tick.ltp, tick.timestampMillis)
+                if (!database.isOpen) return@collect
+                try {
+                    evaluateTick(tick.symbol, tick.ltp, tick.timestampMillis)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    if (database.isOpen) {
+                        android.util.Log.w("ExecutionEngine", "evaluateTick failed for ${tick.symbol}", t)
+                    }
+                }
             }
         }
 
@@ -119,7 +136,15 @@ class ExecutionEngine private constructor(
         appScope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(1000L)
-                evaluateTimeEvents(System.currentTimeMillis())
+                if (!database.isOpen) break
+                try {
+                    evaluateTimeEvents(System.currentTimeMillis())
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    if (!database.isOpen) break
+                    android.util.Log.w("ExecutionEngine", "evaluateTimeEvents failed", t)
+                }
             }
         }
     }
@@ -260,6 +285,7 @@ class ExecutionEngine private constructor(
         evaluationMutex.withLock {
             val config = prefsRepository.getConfig()
             val instrument = instrumentDao.getBySymbol(symbol) ?: return
+            if (instrument.segment in marketDataRepository.suspendedSegments.value) return
 
             // 1. Check validity expiry first so expired orders do not fill
             expireOrdersForTime(nowMillis)
@@ -268,34 +294,7 @@ class ExecutionEngine private constructor(
             val pendingEntries = orderDao.getPendingForSymbol(symbol)
                 .filter { it.legRole == null || it.legRole == "ENTRY" }
             for (order in pendingEntries) {
-                if (shouldFillPendingEntry(order, ltp)) {
-                    val isBuy = order.side == OrderSide.BUY
-                    val execPrice = when (order.orderType) {
-                        OrderType.LIMIT, OrderType.BRACKET, OrderType.SL_L, OrderType.TGT_L -> {
-                            val lim = order.limitPrice
-                            if (lim != null) {
-                                if (isBuy) minOf(ltp, lim) else maxOf(ltp, lim)
-                            } else ltp
-                        }
-                        else -> ltp
-                    }
-                    val effectiveConfig = if (order.orderType in setOf(OrderType.LIMIT, OrderType.BRACKET, OrderType.SL_L, OrderType.TGT_L) && order.limitPrice != null) {
-                        config.copy(slippageBps = 0)
-                    } else {
-                        config
-                    }
-                    val filled = ledgerService.fillEntryOrder(order, execPrice, instrument, effectiveConfig, nowMillis)
-                    val msg = if (filled) {
-                        "${order.side.name} ${order.symbol} (${RiskMath.formatQtyWithLots(order.quantity, instrument.lotSize)}) filled @ ${RiskMath.formatPrice(execPrice, instrument.segment)}"
-                    } else {
-                        "${order.side.name} ${order.symbol} rejected: insufficient margin"
-                    }
-                    _engineEvents.tryEmit(msg)
-                    notificationManager?.notifyTradeActivity(
-                        title = if (filled) "Order Executed" else "Order Rejected",
-                        body = msg
-                    )
-                }
+                tryFillPendingEntry(order, instrument, ltp, config, nowMillis)
             }
 
             // 3. Evaluate open positions for this symbol (TSL, SL, Target, Trailing Target)
@@ -304,6 +303,60 @@ class ExecutionEngine private constructor(
                 evaluatePositionRisk(pos, instrument, ltp, config, nowMillis)
             }
         }
+    }
+
+    /**
+     * Immediately reconciles a single open position's SL / Target / Trailing risk controls against
+     * the latest stored LTP (e.g., right after the user edits SL/Target on a running position).
+     */
+    suspend fun reconcileOpenPosition(
+        positionId: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        evaluationMutex.withLock {
+            val pos = positionDao.getById(positionId) ?: return
+            if (pos.segment in marketDataRepository.suspendedSegments.value) return
+            val instrument = instrumentDao.getBySymbol(pos.symbol) ?: return
+            if (instrument.ltp <= BigDecimal.ZERO) return
+            val config = prefsRepository.getConfig()
+            evaluatePositionRisk(pos, instrument, instrument.ltp, config, nowMillis)
+        }
+    }
+
+    private suspend fun tryFillPendingEntry(
+        order: OrderEntity,
+        instrument: InstrumentEntity,
+        ltp: BigDecimal,
+        config: TradingConfig,
+        nowMillis: Long
+    ) {
+        if (!shouldFillPendingEntry(order, ltp)) return
+        val isBuy = order.side == OrderSide.BUY
+        val execPrice = when (order.orderType) {
+            OrderType.LIMIT, OrderType.BRACKET, OrderType.SL_L, OrderType.TGT_L -> {
+                val lim = order.limitPrice
+                if (lim != null) {
+                    if (isBuy) minOf(ltp, lim) else maxOf(ltp, lim)
+                } else ltp
+            }
+            else -> ltp
+        }
+        val effectiveConfig = if (order.orderType in setOf(OrderType.LIMIT, OrderType.BRACKET, OrderType.SL_L, OrderType.TGT_L) && order.limitPrice != null) {
+            config.copy(slippageBps = 0)
+        } else {
+            config
+        }
+        val filled = ledgerService.fillEntryOrder(order, execPrice, instrument, effectiveConfig, nowMillis)
+        val msg = if (filled) {
+            "${order.side.name} ${order.symbol} (${RiskMath.formatQtyWithLots(order.quantity, instrument.lotSize)}) filled @ ${RiskMath.formatPrice(execPrice, instrument.segment)}"
+        } else {
+            "${order.side.name} ${order.symbol} rejected: insufficient margin"
+        }
+        _engineEvents.tryEmit(msg)
+        notificationManager?.notifyTradeActivity(
+            title = if (filled) "Order Executed" else "Order Rejected",
+            body = msg
+        )
     }
 
     suspend fun evaluateTimeEvents(nowMillis: Long) {
@@ -350,6 +403,26 @@ class ExecutionEngine private constructor(
                         )
                     )
                 }
+            }
+
+            // Heartbeat reconciliation: ensure no open position or pending entry stays stuck if an
+            // LTP update arrived via DB sync/quote refresh or a transient tick was dropped.
+            val suspended = marketDataRepository.suspendedSegments.value
+            val remainingOpen = positionDao.getAllOnce()
+            for (pos in remainingOpen) {
+                if (pos.segment in suspended) continue
+                val instrument = instrumentDao.getBySymbol(pos.symbol) ?: continue
+                if (instrument.ltp <= BigDecimal.ZERO) continue
+                evaluatePositionRisk(pos, instrument, instrument.ltp, config, nowMillis)
+            }
+
+            val remainingPendingEntries = orderDao.getByStatus(OrderStatus.PENDING)
+                .filter { it.legRole == null || it.legRole == "ENTRY" }
+            for (order in remainingPendingEntries) {
+                if (order.segment in suspended) continue
+                val instrument = instrumentDao.getBySymbol(order.symbol) ?: continue
+                if (instrument.ltp <= BigDecimal.ZERO) continue
+                tryFillPendingEntry(order, instrument, instrument.ltp, config, nowMillis)
             }
         }
     }

@@ -146,10 +146,14 @@ class SecureBrokerCredentialsStore @Inject constructor(
     }
 
     fun saveCustomAngelToken(symbol: String, exchangeType: Int, token: String) {
-        val current = getCustomAngelTokens().associateBy { it.first }.toMutableMap()
+        val current = LinkedHashMap<String, Triple<String, Int, String>>()
+        getCustomAngelTokens().forEach { entry -> current[entry.first] = entry }
+        // Remove before re-inserting so the most recently registered symbol moves to the tail
+        current.remove(symbol)
         current[symbol] = Triple(symbol, exchangeType, token)
         val encoded = current.values
-            .take(120)
+            .toList()
+            .takeLast(MAX_CUSTOM_ANGEL_TOKENS)
             .joinToString(";") { (sym, exch, tok) -> "$sym|$exch|$tok" }
         prefs.edit().putString(KEY_CUSTOM_ANGEL_TOKENS, encoded).apply()
     }
@@ -169,5 +173,6 @@ class SecureBrokerCredentialsStore @Inject constructor(
         const val KEY_KITE_TOKEN = "kite_token"
         const val KEY_SIM_INTERVAL = "sim_interval_ms"
         const val KEY_CUSTOM_ANGEL_TOKENS = "custom_angel_tokens"
+        internal const val MAX_CUSTOM_ANGEL_TOKENS = 250
     }
 }

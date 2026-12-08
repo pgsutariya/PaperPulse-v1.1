@@ -12,6 +12,7 @@ import com.example.data.local.toEntity
 import com.example.data.local.toSavedEntity
 import com.example.data.notifications.TradeNotificationManager
 import com.example.data.repository.MarketDataRepository
+import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.Instrument
 import com.example.domain.signal.SignalAccuracyStats
@@ -113,8 +114,17 @@ class SignalRepository @Inject constructor(
     ) { entities, savedIds, records, _ ->
         val savedSet = savedIds.toSet()
         val now = Instant.now()
+        val nowMillis = now.toEpochMilli()
         val livePairs = entities.mapNotNull { entity ->
             if (entity.userStatus == "DISMISSED") return@mapNotNull null
+            if (!MarketClock.isExchangeOpenForSignals(entity.segment, entity.generatedAtMillis)) {
+                return@mapNotNull null
+            }
+            if (!MarketClock.isExchangeOpenForSignals(entity.segment, nowMillis) &&
+                entity.timeframe.durationMillis <= Timeframe.H1.durationMillis
+            ) {
+                return@mapNotNull null
+            }
             val domain = entity.toDomain()
             if (domain.expiresAt != null && !domain.expiresAt.isAfter(now)) {
                 return@mapNotNull null
@@ -210,8 +220,17 @@ class SignalRepository @Inject constructor(
     ) { entities, savedIds, _ ->
         val savedSet = savedIds.toSet()
         val now = Instant.now()
+        val nowMillis = now.toEpochMilli()
         entities.mapNotNull { entity ->
             if (entity.userStatus == "DISMISSED") return@mapNotNull null
+            if (!MarketClock.isExchangeOpenForSignals(entity.segment, entity.generatedAtMillis)) {
+                return@mapNotNull null
+            }
+            if (!MarketClock.isExchangeOpenForSignals(entity.segment, nowMillis) &&
+                entity.timeframe.durationMillis <= Timeframe.H1.durationMillis
+            ) {
+                return@mapNotNull null
+            }
             val domain = entity.toDomain()
             if (domain.expiresAt != null && !domain.expiresAt.isAfter(now)) return@mapNotNull null
             SignalUiItem(domain, entity.userStatus, domain.id in savedSet)
@@ -245,6 +264,10 @@ class SignalRepository @Inject constructor(
                     }
                 }
                 val tickNowMillis = tick.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+                val segment = inst?.segment ?: candleAggregator.segmentOf(tick.symbol)
+                if (segment == null || !MarketClock.isExchangeOpenForSignals(segment, tickNowMillis)) {
+                    return@collect
+                }
                 // Track active signal performance (T1 / T2 / SL) and remove resolved signals from active noise
                 evaluateActiveSignalOutcomes(tick.symbol, tick.ltp, tickNowMillis)
 
@@ -344,6 +367,26 @@ class SignalRepository @Inject constructor(
             }
         }
         signalDao.deleteExpired(nowMillis)
+
+        // Purge any signal stamped while its exchange was closed (e.g. post-15:30 IST NSE/BSE)
+        // and retire stale intraday signals once their exchange closes, while keeping multi-day
+        // 4H/1D/1W setups generated during regular market hours.
+        val remaining = signalDao.getAllOnce()
+        for (entity in remaining) {
+            if (!MarketClock.isExchangeOpenForSignals(entity.segment, entity.generatedAtMillis)) {
+                signalDao.deleteById(entity.id)
+                continue
+            }
+            if (!MarketClock.isExchangeOpenForSignals(entity.segment, nowMillis) &&
+                entity.timeframe.durationMillis <= Timeframe.H1.durationMillis
+            ) {
+                if (entity.userStatus != "DISMISSED") {
+                    val ltp = instrumentCache[entity.symbol]?.ltp ?: entity.entryPrice
+                    archiveSignal(entity, SignalOutcome.EXPIRED, ltp, nowMillis)
+                }
+                signalDao.deleteById(entity.id)
+            }
+        }
     }
 
     private suspend fun archiveSignal(
@@ -463,7 +506,9 @@ class SignalRepository @Inject constructor(
     }
 
     private suspend fun evaluateSymbol(instrument: Instrument, now: Instant) {
-        archiveAndPruneExpired(now.toEpochMilli())
+        val nowMillis = now.toEpochMilli()
+        archiveAndPruneExpired(nowMillis)
+        if (!MarketClock.isExchangeOpenForSignals(instrument.segment, nowMillis)) return
         val candlesByTf = candleAggregator.getCandles(instrument.symbol, includeInProgress = false)
         val context = SignalContext(
             symbol = instrument.symbol,

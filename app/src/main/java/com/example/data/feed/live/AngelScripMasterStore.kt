@@ -374,6 +374,122 @@ class AngelScripMasterStore @Inject constructor(
             ?.toSearchResult()
     }
 
+    /**
+     * Resolves an active Angel One scrip token for any Indian-market app symbol (including custom
+     * MCX/NFO/BFO contracts whose persisted token was evicted, or seeded option/future aliases
+     * whose synthetic expiry string does not match the live monthly/weekly expiry).
+     */
+    fun findTokenForAppSymbol(
+        symbol: String,
+        segment: MarketSegment,
+        instrumentType: InstrumentType
+    ): AngelScripSearchResult? {
+        val snapshot = entries
+        if (snapshot.isEmpty()) return null
+
+        val allowedExchanges = when (segment) {
+            MarketSegment.NSE -> setOf("NSE", "NFO")
+            MarketSegment.BSE -> setOf("BSE", "BFO")
+            MarketSegment.MCX -> setOf("MCX")
+            else -> return null
+        }
+
+        val clean = symbol.trim().uppercase()
+            .removePrefix("BSE:")
+            .removePrefix("NSE:")
+            .removePrefix("MCX:")
+            .trim()
+        if (clean.isBlank()) return null
+
+        val cutoff = System.currentTimeMillis() - 86_400_000L
+
+        // 1. Exact active tradingSymbol match (covers live MCX/NFO/BFO/NSE/BSE contracts directly)
+        val exactMatch = snapshot.firstOrNull { entry ->
+            if (entry.exchange !in allowedExchanges) return@firstOrNull false
+            val matchesSym = entry.tradingSymbol == clean ||
+                (instrumentType == InstrumentType.STOCK && entry.tradingSymbol == "$clean-EQ")
+            if (!matchesSym) return@firstOrNull false
+            if (entry.expiry.isBlank()) {
+                true
+            } else {
+                val expMs = OptionGreeksCalculator.parseExpiryToMillis(entry.expiry)
+                expMs == null || expMs >= cutoff
+            }
+        }
+        if (exactMatch != null) return exactMatch.toSearchResult()
+
+        // 2. Fallback by instrument type
+        return when (instrumentType) {
+            InstrumentType.STOCK -> {
+                val canonical = canonicalUnderlying(clean)
+                val spot = spotIndexByUnderlying[canonical]
+                if (spot != null && spot.exchange in allowedExchanges) {
+                    return AngelScripSearchResult(
+                        exchange = spot.exchange,
+                        tradingSymbol = spot.label,
+                        symbol = symbol,
+                        symbolToken = spot.token,
+                        displayName = "${spot.label} (${spot.exchange})",
+                        segment = segment,
+                        instrumentType = InstrumentType.STOCK,
+                        lotSize = 1,
+                        tickSize = BigDecimal("0.05"),
+                        expiryLabel = null,
+                        strikePrice = null,
+                        optionType = null,
+                        exchangeTypeCode = spot.exchangeTypeCode
+                    )
+                }
+                snapshot.firstOrNull { entry ->
+                    entry.exchange in allowedExchanges &&
+                        entry.instrumentType.isBlank() &&
+                        (entry.tradingSymbol == "$clean-EQ" || entry.tradingSymbol == clean || entry.name == clean)
+                }?.toSearchResult()
+            }
+
+            InstrumentType.FUTURES -> {
+                val underlying = Regex("^([A-Z&-]+)").find(clean)?.groupValues?.getOrNull(1)
+                    ?.takeIf { it.isNotBlank() } ?: clean
+                val preferredExch = when (segment) {
+                    MarketSegment.MCX -> "MCX"
+                    MarketSegment.BSE -> "BFO"
+                    else -> "NFO"
+                }
+                findNearestActiveFuture(underlying, preferredExch)
+            }
+
+            InstrumentType.OPTIONS -> {
+                // Match both Angel One format (e.g. NIFTY28NOV2424500CE) and seeded alias format
+                // (e.g. HDFCBANK26NOV1720PE, SENSEX26NOV80000CE).
+                val match = OPTION_SYMBOL_REGEX_WITH_YEAR.matchEntire(clean)
+                    ?: OPTION_SYMBOL_REGEX_SHORT.matchEntire(clean)
+                    ?: return null
+                val rawUnderlying = match.groupValues[1]
+                val targetStrike = match.groupValues[2].toBigDecimalOrNull() ?: return null
+                val optSuffix = match.groupValues[3] // "CE" or "PE"
+                val key = canonicalUnderlying(rawUnderlying)
+
+                val candidates = optionsByUnderlying[key].orEmpty()
+                    .asSequence()
+                    .filter { it.exchange in allowedExchanges }
+                    .filter { it.tradingSymbol.endsWith(optSuffix) && it.strike != null }
+                    .mapNotNull { entry ->
+                        val expMs = OptionGreeksCalculator.parseExpiryToMillis(entry.expiry) ?: return@mapNotNull null
+                        if (expMs >= cutoff) Triple(entry, expMs, entry.strike!!.subtract(targetStrike).abs()) else null
+                    }
+                    .toList()
+                if (candidates.isEmpty()) return null
+
+                val nearestExpiry = candidates.minOf { it.second }
+                candidates
+                    .filter { it.second == nearestExpiry }
+                    .minByOrNull { it.third }
+                    ?.first
+                    ?.toSearchResult()
+            }
+        }
+    }
+
     private fun downloadAndStreamParse(url: String): List<ScripEntry> {
         val req = Request.Builder()
             .url(url)
@@ -581,6 +697,8 @@ class AngelScripMasterStore @Inject constructor(
         private const val CACHE_FILE_NAME = "angel_scrip_master_v2.tsv"
         private const val MEMORY_TTL_MS = 6L * 3600L * 1000L
         private const val DISK_TTL_MS = 12L * 3600L * 1000L
+        private val OPTION_SYMBOL_REGEX_WITH_YEAR = Regex("^([A-Z&-]+?)\\d{2}[A-Z]{3}\\d{2}(\\d+(?:\\.\\d+)?)(CE|PE)$")
+        private val OPTION_SYMBOL_REGEX_SHORT = Regex("^([A-Z&-]+?)\\d{2}[A-Z]{3}(\\d+(?:\\.\\d+)?)(CE|PE)$")
 
         internal val SCRIP_MASTER_URLS = listOf(
             "https://margincalculator.angelone.in/OpenAPI_File/files/OpenAPIScripMaster.json",

@@ -42,6 +42,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -144,7 +145,9 @@ class LivePriceFeedTest {
 
     @After
     fun tearDown() {
-        testScope.cancel()
+        runBlocking {
+            testScope.coroutineContext[kotlinx.coroutines.Job]?.cancelAndJoin()
+        }
         db.close()
     }
 
@@ -309,7 +312,8 @@ class LivePriceFeedTest {
             }
         }
         collectJob.cancel()
-        localScope.cancel()
+        localScope.coroutineContext[kotlinx.coroutines.Job]?.cancelAndJoin()
+        Unit
 
         assertTrue(collected.any { it.symbol == "RELIANCE" && it.ltp.compareTo(BigDecimal("1299.50")) == 0 })
         assertTrue(collected.any { it.symbol == "BTCUSDT" && it.ltp.compareTo(BigDecimal("92500.00")) == 0 })
@@ -419,7 +423,8 @@ class LivePriceFeedTest {
             }
         }
         assertTrue(db.positionDao().getAllOnce().any { it.symbol == "RELIANCE" })
-        localScope.cancel()
+        localScope.coroutineContext[kotlinx.coroutines.Job]?.cancelAndJoin()
+        Unit
     }
 
     @Test
@@ -463,7 +468,8 @@ class LivePriceFeedTest {
         assertEquals(SegmentBadgeMode.LIVE, multiRepo.segmentStatuses.value[MarketSegment.BSE]?.badge)
         assertEquals(SegmentBadgeMode.LIVE, multiRepo.segmentStatuses.value[MarketSegment.MCX]?.badge)
 
-        localScope.cancel()
+        localScope.coroutineContext[kotlinx.coroutines.Job]?.cancelAndJoin()
+        Unit
     }
 
     @Test
@@ -502,7 +508,8 @@ class LivePriceFeedTest {
         assertEquals(LiveConnectionStatus.RECONNECTING, statusMap[FeedType.BINANCE_LIVE])
         assertEquals(LiveConnectionStatus.DISCONNECTED, statusMap[FeedType.UPSTOX_LIVE])
 
-        localScope.cancel()
+        localScope.coroutineContext[kotlinx.coroutines.Job]?.cancelAndJoin()
+        Unit
     }
 
     @Test

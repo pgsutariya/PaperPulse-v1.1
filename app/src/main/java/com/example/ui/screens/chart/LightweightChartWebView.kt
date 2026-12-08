@@ -31,7 +31,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.chart.CamarillaLevels
+import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.ExoticChartType
+import com.example.domain.chart.FibonacciLevels
+import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.model.MarketSegment
 import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
@@ -61,6 +65,10 @@ fun LightweightChartWebView(
     renkoBearLine: List<Double?> = emptyList(),
     priceLines: List<ChartPriceLineSpec> = emptyList(),
     zoneBoxes: List<ChartZoneBoxSpec> = emptyList(),
+    camarillaLevels: CamarillaLevels? = null,
+    fibonacciLevels: FibonacciLevels? = null,
+    engineeredLiquidity: EngineeredLiquidityOverlay? = null,
+    trendikaterrTtc: TrendikaterrTtcResult? = null,
     fitContentSignal: Int = 0,
     bridge: PaperPulseBridgeImpl,
     webViewTestTag: String = "lightweight_chart_webview",
@@ -87,6 +95,10 @@ fun LightweightChartWebView(
         renkoBearLine = renkoBearLine,
         priceLines = priceLines,
         zoneBoxes = zoneBoxes,
+        camarillaLevels = camarillaLevels,
+        fibonacciLevels = fibonacciLevels,
+        engineeredLiquidity = engineeredLiquidity,
+        trendikaterrTtc = trendikaterrTtc,
         fitContentSignal = fitContentSignal,
         onCrosshairCandle = { bar, isHovering ->
             bridge.onCrosshairMove(

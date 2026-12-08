@@ -3,6 +3,7 @@ package com.example.data.feed.live
 import android.util.Log
 import com.example.data.feed.PriceFeed
 import com.example.domain.depth.DepthCapability
+import com.example.domain.engine.MarketClock
 import com.example.domain.engine.OptionChainRow
 import com.example.domain.engine.OptionChainSnapshot
 import com.example.domain.engine.OptionGreeks
@@ -188,6 +189,7 @@ class AngelOnePriceFeed : PriceFeed {
     val statusDetail: StateFlow<String> = _statusDetail.asStateFlow()
 
     private val universe = ConcurrentHashMap<String, Instrument>()
+    private val prioritySymbols = ConcurrentHashMap.newKeySet<String>()
     private val registeredTokensBySymbol = ConcurrentHashMap<String, SmartApiTokenMapping>()
     private val registeredTokensByKey = ConcurrentHashMap<String, SmartApiTokenMapping>()
     private val sessionMutex = Mutex()
@@ -242,7 +244,28 @@ class AngelOnePriceFeed : PriceFeed {
             ws.send(buildSubscriptionPayload(listOf(mapping), mode = 1))
         }
         appScope.launch(Dispatchers.IO) {
-            refreshRegisteredQuotesSnapshot()
+            refreshRegisteredQuotesSnapshot(includeClosedExchanges = true)
+        }
+    }
+
+    /**
+     * Marks open-position Indian-market symbols as high priority and ensures every one of them has
+     * an active Angel One token mapping and SmartStream subscription so live ticks (and SL/Target
+     * triggers) never stall on an unmapped or evicted contract token.
+     */
+    fun ensureSymbolsSubscribed(symbols: Collection<String>) {
+        prioritySymbols.clear()
+        prioritySymbols.addAll(symbols)
+        if (symbols.isEmpty()) return
+
+        val missing = symbols.filter { !registeredTokensBySymbol.containsKey(it) }
+        if (missing.isEmpty()) return
+
+        appScope.launch(Dispatchers.IO) {
+            val resolved = resolveUnmappedTokens(targetSymbols = missing.toSet())
+            if (resolved.isNotEmpty() && _liveStatus.value == LiveConnectionStatus.CONNECTED) {
+                refreshRegisteredQuotesSnapshot(includeClosedExchanges = false)
+            }
         }
     }
 
@@ -260,10 +283,19 @@ class AngelOnePriceFeed : PriceFeed {
 
     override fun setUniverse(instruments: List<Instrument>) {
         val hadUniverse = universe.isNotEmpty()
-        instruments.forEach { universe[it.symbol] = it }
-        if (!hadUniverse && universe.isNotEmpty() && _liveStatus.value == LiveConnectionStatus.CONNECTED) {
+        var hasUnmappedIndian = false
+        instruments.forEach { inst ->
+            universe[inst.symbol] = inst
+            if (isIndianSegment(inst.segment) && !registeredTokensBySymbol.containsKey(inst.symbol)) {
+                hasUnmappedIndian = true
+            }
+        }
+        if (_liveStatus.value == LiveConnectionStatus.CONNECTED && (!hadUniverse || hasUnmappedIndian)) {
             appScope.launch(Dispatchers.IO) {
-                refreshRegisteredQuotesSnapshot()
+                if (hasUnmappedIndian) {
+                    resolveSeededDerivativeTokens()
+                }
+                refreshRegisteredQuotesSnapshot(includeClosedExchanges = !hadUniverse)
             }
         }
     }
@@ -335,7 +367,7 @@ class AngelOnePriceFeed : PriceFeed {
                             }
                             appScope.launch(Dispatchers.IO) {
                                 resolveSeededDerivativeTokens()
-                                refreshRegisteredQuotesSnapshot()
+                                refreshRegisteredQuotesSnapshot(includeClosedExchanges = true)
                             }
                             startPeriodicQuotePoller()
                             null
@@ -395,15 +427,17 @@ class AngelOnePriceFeed : PriceFeed {
             while (isActive && activeWebSocket != null) {
                 delay(3_000L)
                 if (activeWebSocket != null && _liveStatus.value == LiveConnectionStatus.CONNECTED) {
-                    runCatching { refreshRegisteredQuotesSnapshot() }
+                    runCatching { refreshRegisteredQuotesSnapshot(includeClosedExchanges = false) }
                 }
             }
         }
     }
 
     /**
-     * Resolves real current-month Angel One tokens from OpenAPIScripMaster for seeded
-     * Futures/MCX watchlist rows so their prices update live instead of staying frozen on stale IDs.
+     * Resolves real active Angel One tokens from OpenAPIScripMaster for:
+     * 1. Seeded Futures/MCX aliases (current-month contracts)
+     * 2. Open-position priority symbols and any other Indian universe instruments lacking a token
+     *    mapping (including custom MCX/NFO contracts and seeded stock/index options).
      */
     private suspend fun resolveSeededDerivativeTokens() {
         val store = scripMasterStore ?: return
@@ -428,11 +462,58 @@ class AngelOnePriceFeed : PriceFeed {
             putTokenMapping(mapping)
             newlyMapped.add(mapping)
         }
+        newlyMapped.addAll(resolveUnmappedTokens(targetSymbols = null))
+
         val ws = activeWebSocket
         if (ws != null && newlyMapped.isNotEmpty()) {
-            ws.send(buildSubscriptionPayload(newlyMapped, mode = 1))
+            newlyMapped.distinctBy { "${it.exchangeType}:${it.token}" }.chunked(45).forEach { batch ->
+                ws.send(buildSubscriptionPayload(batch, mode = 1))
+            }
         }
     }
+
+    private suspend fun resolveUnmappedTokens(targetSymbols: Set<String>?): List<SmartApiTokenMapping> {
+        val store = scripMasterStore ?: return emptyList()
+        if (store.ensureLoaded().isFailure) return emptyList()
+
+        val candidates = if (targetSymbols != null) {
+            targetSymbols.mapNotNull { sym -> universe[sym] }
+        } else {
+            // Resolve open-position priority symbols first, then remaining unmapped Indian universe rows
+            val ordered = LinkedHashSet<Instrument>()
+            prioritySymbols.forEach { sym -> universe[sym]?.let { ordered.add(it) } }
+            universe.values.forEach { inst -> if (isIndianSegment(inst.segment)) ordered.add(inst) }
+            ordered.toList()
+        }
+
+        val newlyMapped = mutableListOf<SmartApiTokenMapping>()
+        for (inst in candidates) {
+            if (!isIndianSegment(inst.segment)) continue
+            if (registeredTokensBySymbol.containsKey(inst.symbol)) continue
+            val found = store.findTokenForAppSymbol(
+                symbol = inst.symbol,
+                segment = inst.segment,
+                instrumentType = inst.type
+            ) ?: continue
+            val mapping = SmartApiTokenMapping(
+                symbol = inst.symbol,
+                exchangeType = found.exchangeTypeCode,
+                token = found.symbolToken
+            )
+            putTokenMapping(mapping)
+            newlyMapped.add(mapping)
+        }
+        val ws = activeWebSocket
+        if (targetSymbols != null && ws != null && newlyMapped.isNotEmpty()) {
+            newlyMapped.chunked(45).forEach { batch ->
+                ws.send(buildSubscriptionPayload(batch, mode = 1))
+            }
+        }
+        return newlyMapped
+    }
+
+    private fun isIndianSegment(segment: MarketSegment): Boolean =
+        segment == MarketSegment.NSE || segment == MarketSegment.BSE || segment == MarketSegment.MCX
 
     override fun stop() {
         streamJob?.cancel()
@@ -803,24 +884,47 @@ class AngelOnePriceFeed : PriceFeed {
         fetchBatchQuotes(creds, session, mapOf(exchange to listOf(symbolToken)))["$exchange:$symbolToken"]
     }
 
-    private suspend fun refreshRegisteredQuotesSnapshot() {
+    private suspend fun refreshRegisteredQuotesSnapshot(includeClosedExchanges: Boolean = false) {
         val creds = credentialsStore.getCurrent()
         if (!creds.hasAngelOneCredentials()) return
+        val now = System.currentTimeMillis()
+        val eligibleMappings = registeredTokensBySymbol.values.filter { mapping ->
+            val exchName = exchangeCodeToName(mapping.exchangeType)
+            exchName.isNotBlank() && (includeClosedExchanges || MarketClock.isAngelExchangeOpen(exchName, now))
+        }
+        if (eligibleMappings.isEmpty()) return
+
         val session = runCatching { obtainOrRefreshSession(creds) }.getOrNull() ?: return
-        val grouped = registeredTokensBySymbol.values
+
+        // Prioritize exchanges with open positions (and place open-position tokens first) so
+        // live MCX/F&O positions never stall behind non-position watchlist chunks.
+        val prioritySnapshot = prioritySymbols.toSet()
+        val grouped = LinkedHashMap<String, List<String>>()
+        eligibleMappings
             .groupBy { exchangeCodeToName(it.exchangeType) }
-            .mapValues { (_, list) -> list.map { it.token }.distinct() }
-            .filterKeys { it.isNotBlank() }
+            .entries
+            .sortedByDescending { (_, list) -> list.any { it.symbol in prioritySnapshot } }
+            .forEach { (exch, list) ->
+                val orderedTokens = list
+                    .sortedByDescending { it.symbol in prioritySnapshot }
+                    .map { it.token }
+                    .distinct()
+                if (orderedTokens.isNotEmpty()) {
+                    grouped[exch] = orderedTokens
+                }
+            }
         if (grouped.isEmpty()) return
 
         val quotes = fetchBatchQuotesChunked(creds, session, grouped)
-        val now = System.currentTimeMillis()
-        registeredTokensBySymbol.values.forEach { mapping ->
+        val tickNow = System.currentTimeMillis()
+        eligibleMappings.forEach { mapping ->
             val exchName = exchangeCodeToName(mapping.exchangeType)
             val snap = quotes["$exchName:${mapping.token}"] ?: return@forEach
             val inst = universe[mapping.symbol] ?: return@forEach
             if (snap.ltp > BigDecimal.ZERO) {
                 val roundedLtp = RiskMath.roundToTick(snap.ltp, inst.tickSize)
+                val priceChanged = roundedLtp.compareTo(inst.ltp) != 0
+                val exchangeOpen = MarketClock.isAngelExchangeOpen(exchName, tickNow)
                 universe[mapping.symbol] = inst.copy(
                     ltp = roundedLtp,
                     previousClose = snap.close?.takeIf { it > BigDecimal.ZERO } ?: inst.previousClose,
@@ -835,20 +939,25 @@ class AngelOnePriceFeed : PriceFeed {
                         ltp = roundedLtp,
                         openInterest = snap.openInterest,
                         volume = snap.tradeVolume,
-                        timestampMillis = now
+                        timestampMillis = tickNow
                     )
                 )
-                _ticks.emit(
-                    PriceTick(
-                        symbol = inst.symbol,
-                        ltp = roundedLtp,
-                        timestampMillis = now,
-                        previousClose = snap.close?.takeIf { it > BigDecimal.ZERO },
-                        dayHigh = snap.high?.takeIf { it > BigDecimal.ZERO },
-                        dayLow = snap.low?.takeIf { it > BigDecimal.ZERO },
-                        volume = snap.tradeVolume?.takeIf { it > 0L }
+                // Always emit live ticks while the exchange is open; on closed exchanges only emit
+                // when the closing snapshot differs from the stored LTP so closed markets never
+                // spam repeated flat ticks after market close.
+                if (exchangeOpen || priceChanged) {
+                    _ticks.emit(
+                        PriceTick(
+                            symbol = inst.symbol,
+                            ltp = roundedLtp,
+                            timestampMillis = tickNow,
+                            previousClose = snap.close?.takeIf { it > BigDecimal.ZERO },
+                            dayHigh = snap.high?.takeIf { it > BigDecimal.ZERO },
+                            dayLow = snap.low?.takeIf { it > BigDecimal.ZERO },
+                            volume = snap.tradeVolume?.takeIf { it > 0L }
+                        )
                     )
-                )
+                }
             }
         }
     }
@@ -895,16 +1004,19 @@ class AngelOnePriceFeed : PriceFeed {
         }
     }
 
-    private fun fetchBatchQuotesChunked(
+    private suspend fun fetchBatchQuotesChunked(
         creds: BrokerFeedSettings,
         session: AngelSessionTokens,
         exchangeTokens: Map<String, List<String>>
     ): Map<String, AngelQuoteSnapshot> {
         val merged = mutableMapOf<String, AngelQuoteSnapshot>()
-        // Query per exchange in batches of 45 so an invalid/closed token on one exchange
-        // can never block live quotes on other exchanges!
+        var requestCount = 0
+        // Query per exchange in batches of 45, paced cleanly so Angel One's 1 req/s quote rate
+        // limit does not throttle MCX/NFO open positions behind earlier exchange batches.
         exchangeTokens.forEach { (exch, tokens) ->
             tokens.distinct().chunked(45).forEach { chunk ->
+                if (requestCount > 0) delay(350L)
+                requestCount++
                 merged.putAll(fetchBatchQuotes(creds, session, mapOf(exch to chunk)))
             }
         }

@@ -141,6 +141,58 @@ object MarketClock {
         }
     }
 
+    /**
+     * True when the underlying exchange's regular trading session is actively open for live
+     * quotes and signal/setup generation.
+     *
+     * Unlike [isMarketSessionOpen] (which closes NSE/BSE equities at 15:15 IST for intraday order
+     * entry and options at 15:40 IST), signals and live REST quote polling run strictly during the
+     * regular exchange trading window:
+     * - NSE / BSE: weekdays 09:15–15:30 IST
+     * - MCX: weekdays 09:00–23:30 IST
+     * - US_STOCK: weekdays 09:30–16:00 America/New_York
+     * - FOREX: Sunday 17:00 ET – Friday 17:00 ET
+     * - CRYPTO: 24/7
+     */
+    fun isExchangeOpenForSignals(
+        segment: MarketSegment,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        return when (segment) {
+            MarketSegment.CRYPTO -> true
+            MarketSegment.US_STOCK, MarketSegment.FOREX ->
+                isMarketSessionOpen(segment, InstrumentType.STOCK, nowMillis)
+            MarketSegment.MCX -> {
+                val ist = nowIst(nowMillis)
+                val time = ist.toLocalTime()
+                isWeekday(ist.dayOfWeek) &&
+                    !time.isBefore(MCX_OPEN_TIME) &&
+                    !time.isAfter(MCX_SESSION_CLOSE_TIME)
+            }
+            MarketSegment.NSE, MarketSegment.BSE -> {
+                val ist = nowIst(nowMillis)
+                val time = ist.toLocalTime()
+                isWeekday(ist.dayOfWeek) &&
+                    !time.isBefore(INDIA_MARKET_OPEN_TIME) &&
+                    !time.isAfter(SESSION_CLOSE_TIME)
+            }
+        }
+    }
+
+    /** Maps Angel One exchange codes (NSE/NFO/BSE/BFO/MCX) to whether that exchange is open. */
+    fun isAngelExchangeOpen(
+        exchange: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        val segment = when (exchange.trim().uppercase()) {
+            "NSE", "NFO" -> MarketSegment.NSE
+            "BSE", "BFO" -> MarketSegment.BSE
+            "MCX" -> MarketSegment.MCX
+            else -> return false
+        }
+        return isExchangeOpenForSignals(segment, nowMillis)
+    }
+
     private fun isWeekday(day: DayOfWeek): Boolean =
         day != DayOfWeek.SATURDAY && day != DayOfWeek.SUNDAY
 

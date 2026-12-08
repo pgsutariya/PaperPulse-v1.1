@@ -203,6 +203,15 @@ class MarketDataRepositoryImpl private constructor(
             positionDao.observeAll().collect { positions ->
                 guarded("recomputing open position segments") {
                     _openPositionSegments.value = positions.map { it.segment }.toSet()
+                    val indianOpenSymbols = positions
+                        .filter {
+                            it.segment == MarketSegment.NSE ||
+                                it.segment == MarketSegment.BSE ||
+                                it.segment == MarketSegment.MCX
+                        }
+                        .map { it.symbol }
+                        .distinct()
+                    feedFactory.getAngelOneFeed()?.ensureSymbolsSubscribed(indianOpenSymbols)
                     refreshFeedHealthState()
                 }
             }
@@ -571,6 +580,20 @@ class MarketDataRepositoryImpl private constructor(
                     )
                 )
             }
+        }
+
+        if (quote?.ltp != null && quote.ltp > BigDecimal.ZERO && result.segment !in _suspendedSegments.value) {
+            _ticks.emit(
+                PriceTick(
+                    symbol = result.symbol,
+                    ltp = resolvedLtp,
+                    timestampMillis = System.currentTimeMillis(),
+                    previousClose = resolvedPrevClose,
+                    dayHigh = resolvedHigh,
+                    dayLow = resolvedLow,
+                    volume = quote.tradeVolume
+                )
+            )
         }
 
         return Result.success(entity.toDomain())

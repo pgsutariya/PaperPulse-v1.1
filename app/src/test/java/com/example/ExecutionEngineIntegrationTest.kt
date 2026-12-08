@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -34,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,7 +55,7 @@ import org.robolectric.annotation.Config
 import java.math.BigDecimal
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], application = Application::class)
 class ExecutionEngineIntegrationTest {
 
     private lateinit var db: PaperPulseDatabase
@@ -133,7 +135,9 @@ class ExecutionEngineIntegrationTest {
 
     @After
     fun tearDown() {
-        testScope.cancel()
+        kotlinx.coroutines.runBlocking {
+            testScope.coroutineContext[kotlinx.coroutines.Job]?.cancelAndJoin()
+        }
         db.close()
     }
 

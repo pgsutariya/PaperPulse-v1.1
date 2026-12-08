@@ -27,6 +27,13 @@ import com.example.domain.analysis.LiquiditySide
 import com.example.domain.analysis.LiquidityStatus
 import com.example.domain.analysis.SetupState
 import com.example.domain.analysis.ZoneKind
+import com.example.domain.chart.CamarillaLevels
+import com.example.domain.chart.EngineeredLiquidityOverlay
+import com.example.domain.chart.EngineeredPoolStatus
+import com.example.domain.chart.FibonacciLevels
+import com.example.domain.chart.TrendEmaState
+import com.example.domain.chart.TrendikaterrTtcResult
+import com.example.domain.chart.TtcMarkerKind
 import com.example.domain.engine.MarketClock
 import com.example.domain.orderflow.AmdPocAnalysis
 import com.example.domain.orderflow.AmdSetupStage
@@ -196,7 +203,11 @@ fun PriceChartCanvas(
     tradeOverlayLines: List<ChartTradeOverlayLine> = emptyList(),
     pricePickActive: Boolean = false,
     onPriceTap: (Double) -> Unit = {},
-    amdPocAnalysis: AmdPocAnalysis? = null
+    amdPocAnalysis: AmdPocAnalysis? = null,
+    camarillaLevels: CamarillaLevels? = null,
+    fibonacciLevels: FibonacciLevels? = null,
+    engineeredLiquidity: EngineeredLiquidityOverlay? = null,
+    trendikaterrTtc: TrendikaterrTtcResult? = null
 ) {
     val tm = rememberTextMeasurer()
     var crosshairIndex by remember(analysis.candles.size, measureMode) { mutableStateOf<Int?>(null) }
@@ -364,6 +375,159 @@ fun PriceChartCanvas(
             }
         }
 
+        // Camarilla Pivot Levels (PP, H1–H4, L1–L4)
+        if (overlays.camarillaLevels && camarillaLevels != null) {
+            camarillaLevels.namedLevels().forEach { (name, level) ->
+                val yy = yOf(level)
+                if (yy in topHudH..plotBottom) {
+                    val col = when (name) {
+                        "H4", "H3" -> palette.bear
+                        "H2", "H1" -> palette.amber
+                        "PP" -> palette.muted
+                        "L1", "L2" -> palette.cyan
+                        else -> palette.bull
+                    }
+                    val isMajor = name == "H4" || name == "H3" || name == "L3" || name == "L4" || name == "PP"
+                    hLine(
+                        yPos = yy,
+                        fromX = 0f,
+                        toX = chartW,
+                        color = col.copy(alpha = if (isMajor) 0.85f else 0.55f),
+                        width = if (isMajor) 1.4f else 0.9f,
+                        dashed = name != "PP"
+                    )
+                    safeText(tm, "Cam $name ${fmtPrice(level)}", 6f, yy - 11f, col, sizeSp = 8, bold = isMajor)
+                    if (name == "H4" || name == "L4" || name == "PP") {
+                        drawAxisPricePill(tm, chartW, axisW, yy, "$name ${fmtPrice(level)}", col.copy(alpha = 0.85f), Color.White)
+                    }
+                }
+            }
+        }
+
+        // Fibonacci Levels (Daily Fib Pivots P, R1–R3, S1–S3 + Swing Retracement Golden Zone)
+        if (overlays.fibonacciLevels && fibonacciLevels != null) {
+            val fib382 = fibonacciLevels.retracements.firstOrNull { it.ratio == 0.382 }?.price
+            val fib618 = fibonacciLevels.retracements.firstOrNull { it.ratio == 0.618 }?.price
+            if (fib382 != null && fib618 != null) {
+                val topY = min(yOf(fib382), yOf(fib618)).coerceIn(topHudH, plotBottom)
+                val botY = max(yOf(fib382), yOf(fib618)).coerceIn(topY, plotBottom)
+                if (botY - topY > 2f) {
+                    drawRect(
+                        color = palette.amber.copy(alpha = 0.08f),
+                        topLeft = Offset(0f, topY),
+                        size = Size(chartW, botY - topY)
+                    )
+                }
+            }
+            fibonacciLevels.retracements.forEach { ret ->
+                val yy = yOf(ret.price)
+                if (yy in topHudH..plotBottom) {
+                    val isGolden = ret.ratio == 0.618 || ret.ratio == 0.500 || ret.ratio == 0.382
+                    val col = if (isGolden) palette.amber else palette.violet
+                    hLine(yy, 0f, chartW, col.copy(alpha = if (isGolden) 0.72f else 0.45f), if (isGolden) 1.2f else 0.9f, dashed = true)
+                    safeText(tm, "${ret.label} ${fmtPrice(ret.price)}", chartW - 86f, yy - 11f, col, sizeSp = 8, bold = isGolden)
+                }
+            }
+            fibonacciLevels.pivotNamedLevels().forEach { (name, level) ->
+                val yy = yOf(level)
+                if (yy in topHudH..plotBottom) {
+                    val col = when {
+                        name.contains("R") -> palette.bear
+                        name.contains("S") -> palette.bull
+                        else -> palette.primary
+                    }
+                    hLine(yy, 0f, chartW, col.copy(alpha = 0.78f), if (name == "Fib P") 1.6f else 1.1f, dashed = name != "Fib P")
+                    safeText(tm, "$name ${fmtPrice(level)}", 6f, yy - 11f, col, sizeSp = 8, bold = name == "Fib P")
+                }
+            }
+        }
+
+        // ICT Engineered Liquidity (EQH/EQL stop pools, clean trendlines, S&R boxes & Sweeps + MSS)
+        if (overlays.engineeredLiquidity && engineeredLiquidity != null) {
+            engineeredLiquidity.boxes
+                .filter { it.endIndex >= window.start && it.startIndex < window.end }
+                .forEach { box ->
+                    val left = xOf(max(box.startIndex, window.start)) - barW * 0.5f
+                    val right = xOf(min(box.endIndex, window.end - 1)) + barW * 0.5f
+                    val topY = yOf(box.high).coerceIn(topHudH, plotBottom)
+                    val botY = yOf(box.low).coerceIn(topY + 2f, plotBottom)
+                    drawRect(palette.cyan.copy(alpha = 0.10f), Offset(left, topY), Size((right - left).coerceAtLeast(4f), botY - topY))
+                    drawRect(palette.cyan.copy(alpha = 0.65f), Offset(left, topY), Size((right - left).coerceAtLeast(4f), botY - topY), style = Stroke(1f))
+                    safeText(tm, "S&R LIQ BOX", left + 3f, (topY - 11f).coerceAtLeast(topHudH), palette.cyan, sizeSp = 8, bold = true)
+                }
+
+            engineeredLiquidity.trendlines
+                .filter { it.endIndex >= window.start && it.startIndex < window.end }
+                .forEach { tl ->
+                    val sIdx = tl.startIndex.coerceIn(window.start, window.end - 1)
+                    val eIdx = tl.endIndex.coerceIn(window.start, window.end - 1)
+                    val col = if (tl.isBuySide) palette.bear else palette.bull
+                    drawLine(
+                        color = col.copy(alpha = 0.88f),
+                        start = Offset(xOf(sIdx), yOf(tl.priceAt(sIdx)).coerceIn(topHudH, plotBottom)),
+                        end = Offset(xOf(eIdx), yOf(tl.priceAt(eIdx)).coerceIn(topHudH, plotBottom)),
+                        strokeWidth = 1.8f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))
+                    )
+                    safeText(
+                        tm,
+                        "$$$ TL (${tl.touchCount}t)",
+                        xOf(eIdx).coerceIn(6f, (chartW - 64f).coerceAtLeast(6f)),
+                        yOf(tl.priceAt(eIdx)).coerceIn(topHudH + 4f, plotBottom - 12f) - 11f,
+                        col,
+                        sizeSp = 8,
+                        bold = true
+                    )
+                }
+
+            engineeredLiquidity.clusters.forEach { cl ->
+                if (cl.startIndex >= window.end) return@forEach
+                val yy = yOf(cl.price)
+                if (yy !in topHudH..plotBottom) return@forEach
+                val fromX = xOf(max(cl.startIndex, window.start))
+                val toX = cl.sweepIndex?.takeIf { it in window.start until window.end }?.let { xOf(it) } ?: chartW
+                val col = when {
+                    cl.status == EngineeredPoolStatus.SWEPT -> palette.amber
+                    cl.isBuySide -> palette.bear
+                    else -> palette.bull
+                }
+                hLine(yy, fromX, toX, col.copy(alpha = 0.9f), width = 1.4f, dashed = true)
+                cl.touchIndices.filter { it in window.start until window.end }.forEach { tIdx ->
+                    drawCircle(col, radius = 3.2f, center = Offset(xOf(tIdx), yy))
+                }
+                safeText(
+                    tm,
+                    "${cl.kind.shortLabel} (${cl.status.label})",
+                    (fromX + 4f).coerceAtMost(chartW - 88f),
+                    if (cl.isBuySide) yy - 12f else yy + 2f,
+                    col,
+                    sizeSp = 8,
+                    bold = true
+                )
+            }
+
+            engineeredLiquidity.sweeps
+                .filter { it.index in window.start until window.end }
+                .forEach { sw ->
+                    val sx = xOf(sw.index)
+                    val sy = yOf(sw.sweepExtreme).coerceIn(topHudH + 8f, plotBottom - 10f)
+                    val col = if (sw.direction == SignalDirection.LONG) palette.bull else palette.bear
+                    drawCircle(col.copy(alpha = 0.28f), radius = 8.5f, center = Offset(sx, sy))
+                    drawCircle(col, radius = 3.8f, center = Offset(sx, sy))
+                    val pillW = (sw.sourceLabel.length * 5.2f + 10f).coerceIn(58f, 118f)
+                    val pillX = (sx - pillW / 2f).coerceIn(4f, (chartW - pillW - 4f).coerceAtLeast(4f))
+                    val pillY = if (sw.direction == SignalDirection.LONG) (sy + 6f).coerceAtMost(plotBottom - 16f)
+                    else (sy - 20f).coerceAtLeast(topHudH + 2f)
+                    drawRoundRect(
+                        color = col.copy(alpha = 0.92f),
+                        topLeft = Offset(pillX, pillY),
+                        size = Size(pillW, 14f),
+                        cornerRadius = CornerRadius(4f, 4f)
+                    )
+                    safeText(tm, sw.sourceLabel, pillX + 4f, pillY + 1f, Color.Black, sizeSp = 8, bold = true)
+                }
+        }
+
         // Volume profile (right-anchored histogram)
         val vp = analysis.volumeProfile
         if (overlays.volumeProfile && vp != null && vp.maxBinVolume > 0) {
@@ -492,6 +656,104 @@ fun PriceChartCanvas(
                 drawPath(seriesPath(analysis.vwap.map { it?.upper(m) }, window, xOf, yOf), palette.primary.copy(alpha = a), style = dash)
                 drawPath(seriesPath(analysis.vwap.map { it?.lower(m) }, window, xOf, yOf), palette.primary.copy(alpha = a), style = dash)
             }
+        }
+
+        // Trader Vipul Trendikaterr (3-Color 11 EMA: Blue/Green/Red) + TTC Breakout, Trail SL & Markers
+        if (overlays.trendikaterrTtc && trendikaterrTtc != null) {
+            val tBlue = Color(0xFF2962FF)
+            val tGreen = Color(0xFF00E676)
+            val tRed = Color(0xFFFF1744)
+            val tTrail = Color(0xFFE040FB)
+
+            // 1. Segment-by-segment 3-Color 11 EMA
+            for (i in max(window.start + 1, 1) until window.end) {
+                val p0 = trendikaterrTtc.ema11.getOrNull(i - 1) ?: continue
+                val p1 = trendikaterrTtc.ema11.getOrNull(i) ?: continue
+                val st = trendikaterrTtc.emaStates.getOrNull(i)
+                val segCol = when (st) {
+                    TrendEmaState.BULLISH_BLUE -> tBlue
+                    TrendEmaState.RECOVERY_GREEN -> tGreen
+                    TrendEmaState.BEARISH_RED -> tRed
+                    null -> palette.muted
+                }
+                drawLine(
+                    color = segCol,
+                    start = Offset(xOf(i - 1), yOf(p0)),
+                    end = Offset(xOf(i), yOf(p1)),
+                    strokeWidth = 2.6f
+                )
+            }
+            trendikaterrTtc.hud.currentEma11?.let { emaNow ->
+                val ey = yOf(emaNow).coerceIn(topHudH + 6f, plotBottom - 6f)
+                val eCol = when (trendikaterrTtc.hud.currentEmaState) {
+                    TrendEmaState.BULLISH_BLUE -> tBlue
+                    TrendEmaState.RECOVERY_GREEN -> tGreen
+                    TrendEmaState.BEARISH_RED -> tRed
+                    null -> palette.primary
+                }
+                drawAxisPricePill(tm, chartW, axisW, ey, "11E ${fmtPrice(emaNow)}", eCol, Color.White)
+            }
+
+            // 2. Breakout Trigger Level (ORB + 10-bar High in Option mode / Daily Fib Pivot in Spot mode)
+            val brkPath = seriesPath(trendikaterrTtc.breakoutLevelSeries, window, xOf, yOf)
+            drawPath(
+                brkPath,
+                palette.amber.copy(alpha = 0.85f),
+                style = Stroke(1.3f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f)))
+            )
+
+            // 3. Active Trailing SL (fuchsia) & Target (green) step-lines
+            drawPath(seriesPath(trendikaterrTtc.activeSlSeries, window, xOf, yOf), tTrail, style = Stroke(1.8f))
+            drawPath(
+                seriesPath(trendikaterrTtc.activeTpSeries, window, xOf, yOf),
+                tGreen,
+                style = Stroke(1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f)))
+            )
+
+            // 4. BUY / SELL / EXIT markers
+            trendikaterrTtc.markers
+                .filter { it.index in window.start until window.end }
+                .takeLast(12)
+                .forEach { mk ->
+                    val mx = xOf(mk.index)
+                    val my = yOf(mk.price).coerceIn(topHudH + 12f, plotBottom - 14f)
+                    val isBuy = mk.kind == TtcMarkerKind.BUY
+                    val isSell = mk.kind == TtcMarkerKind.SELL
+                    val mCol = when (mk.kind) {
+                        TtcMarkerKind.BUY -> tBlue
+                        TtcMarkerKind.SELL -> tRed
+                        TtcMarkerKind.EXIT_TP -> tGreen
+                        TtcMarkerKind.EXIT_TRAIL -> tTrail
+                        TtcMarkerKind.EXIT_SL -> palette.bear
+                        TtcMarkerKind.EXIT_EOD -> palette.amber
+                    }
+                    val pillText = when (mk.kind) {
+                        TtcMarkerKind.BUY -> "▲ TTC BUY"
+                        TtcMarkerKind.SELL -> "▼ TTC SELL"
+                        else -> mk.kind.label
+                    }
+                    val pillW = (pillText.length * 5.2f + 8f).coerceIn(28f, 66f)
+                    val pillX = (mx - pillW / 2f).coerceIn(2f, (chartW - pillW - 2f).coerceAtLeast(2f))
+                    val pillY = if (isBuy) (my + 5f).coerceAtMost(plotBottom - 15f)
+                    else if (isSell) (my - 19f).coerceAtLeast(topHudH + 2f)
+                    else (my - 17f).coerceAtLeast(topHudH + 2f)
+                    drawCircle(mCol, radius = 3.5f, center = Offset(mx, my))
+                    drawRoundRect(
+                        color = mCol.copy(alpha = 0.94f),
+                        topLeft = Offset(pillX, pillY),
+                        size = Size(pillW, 14f),
+                        cornerRadius = CornerRadius(4f, 4f)
+                    )
+                    safeText(
+                        tm,
+                        pillText,
+                        pillX + 3f,
+                        pillY + 1f,
+                        if (mk.kind == TtcMarkerKind.EXIT_TP || mk.kind == TtcMarkerKind.EXIT_EOD) Color.Black else Color.White,
+                        sizeSp = 8,
+                        bold = true
+                    )
+                }
         }
 
         // AI Renko Supertrend (Institutional adaptive ATR trail + dynamic BUY/SELL pill badges)

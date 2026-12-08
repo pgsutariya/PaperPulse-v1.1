@@ -78,6 +78,7 @@ import com.example.domain.analysis.RenkoConviction
 import com.example.domain.analysis.RenkoPriceSource
 import com.example.domain.analysis.SetupState
 import com.example.domain.analysis.StyleSetupReport
+import com.example.domain.chart.ChartIndicator
 import com.example.domain.engine.MarketClock
 import com.example.domain.model.MarketSegment
 import com.example.domain.options.OptionChainEligibility
@@ -448,6 +449,10 @@ fun ChartScreen(
                                     onToggleMagnetCrosshair = viewModel::toggleTvMagnetCrosshair,
                                     onFallbackToCanvas = { viewModel.setChartEngine(ChartEngineMode.CANVAS) },
                                     tradeOverlayLines = tradeOverlayLines,
+                                    camarillaLevels = state.camarillaLevels,
+                                    fibonacciLevels = state.fibonacciLevels,
+                                    engineeredLiquidity = state.engineeredLiquidity,
+                                    trendikaterrTtc = state.trendikaterrTtc,
                                     modifier = Modifier.fillMaxSize().padding(2.dp)
                                 )
                             } else {
@@ -472,6 +477,10 @@ fun ChartScreen(
                                             state.tradeOnChart.directTapTradeMode,
                                         onPriceTap = viewModel::onChartPriceTapped,
                                         amdPocAnalysis = state.amdPocAnalysis,
+                                        camarillaLevels = state.camarillaLevels,
+                                        fibonacciLevels = state.fibonacciLevels,
+                                        engineeredLiquidity = state.engineeredLiquidity,
+                                        trendikaterrTtc = state.trendikaterrTtc,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(if (showLower) 0.76f else 1f)
@@ -725,6 +734,33 @@ fun ChartScreen(
                 }
             }
 
+            ChipRow {
+                FilterChip(
+                    selected = state.overlays.camarillaLevels,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.CAMARILLA_LEVELS) },
+                    label = { Text("Camarilla") },
+                    modifier = Modifier.testTag("chart_quick_toggle_camarilla")
+                )
+                FilterChip(
+                    selected = state.overlays.fibonacciLevels,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.FIBONACCI_LEVELS) },
+                    label = { Text("Fibonacci") },
+                    modifier = Modifier.testTag("chart_quick_toggle_fibonacci")
+                )
+                FilterChip(
+                    selected = state.overlays.engineeredLiquidity,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.ENGINEERED_LIQUIDITY) },
+                    label = { Text("Eng. Liquidity") },
+                    modifier = Modifier.testTag("chart_quick_toggle_engineered_liquidity")
+                )
+                FilterChip(
+                    selected = state.overlays.trendikaterrTtc,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.TRENDIKATERR_TTC) },
+                    label = { Text("Trendikaterr 11 EMA") },
+                    modifier = Modifier.testTag("chart_quick_toggle_trendikaterr")
+                )
+            }
+
             if (state.overlays.renkoSupertrend) {
                 AiRenkoControlsStrip(
                     config = state.renkoConfig,
@@ -842,6 +878,10 @@ fun ChartScreen(
                                     onToggleMagnetCrosshair = viewModel::toggleTvMagnetCrosshair,
                                     onFallbackToCanvas = { viewModel.setChartEngine(ChartEngineMode.CANVAS) },
                                     tradeOverlayLines = tradeOverlayLines,
+                                    camarillaLevels = state.camarillaLevels,
+                                    fibonacciLevels = state.fibonacciLevels,
+                                    engineeredLiquidity = state.engineeredLiquidity,
+                                    trendikaterrTtc = state.trendikaterrTtc,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(520.dp)
@@ -869,6 +909,10 @@ fun ChartScreen(
                                             state.tradeOnChart.directTapTradeMode,
                                         onPriceTap = viewModel::onChartPriceTapped,
                                         amdPocAnalysis = state.amdPocAnalysis,
+                                        camarillaLevels = state.camarillaLevels,
+                                        fibonacciLevels = state.fibonacciLevels,
+                                        engineeredLiquidity = state.engineeredLiquidity,
+                                        trendikaterrTtc = state.trendikaterrTtc,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(if (showLower) 380.dp else 500.dp)
@@ -1039,6 +1083,27 @@ fun ChartScreen(
 
             LegendRow(palette)
 
+            if (state.overlays.trendikaterrTtc) {
+                state.trendikaterrTtc?.let { ttc ->
+                    TrendikaterrTtcHudCard(hud = ttc.hud)
+                }
+            }
+            if (state.overlays.engineeredLiquidity) {
+                state.engineeredLiquidity?.let { el ->
+                    EngineeredLiquiditySummaryCard(overlay = el)
+                }
+            }
+            if (state.overlays.camarillaLevels) {
+                state.camarillaLevels?.let { cam ->
+                    CamarillaLevelsSummaryCard(levels = cam, lastClose = analysis.lastClose)
+                }
+            }
+            if (state.overlays.fibonacciLevels) {
+                state.fibonacciLevels?.let { fib ->
+                    FibonacciLevelsSummaryCard(levels = fib)
+                }
+            }
+
             OrderflowSuitePanel(
                 snapshot = state.orderflow,
                 selectedPreset = state.footprintColorPreset,
@@ -1148,6 +1213,10 @@ private fun isOverlayOn(o: ChartOverlays, key: OverlayKey): Boolean = when (key)
     OverlayKey.SETUP -> o.setupLevels
     OverlayKey.AMD_FRVP_DELTA -> o.amdFrvpDelta
     OverlayKey.DELTA_PROFILE -> o.deltaProfile
+    OverlayKey.CAMARILLA -> o.camarillaLevels
+    OverlayKey.FIBONACCI -> o.fibonacciLevels
+    OverlayKey.ENGINEERED_LIQUIDITY -> o.engineeredLiquidity
+    OverlayKey.TRENDIKATERR_TTC -> o.trendikaterrTtc
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1234,6 +1303,9 @@ private fun LegendRow(palette: ChartPalette) {
     ChipRow {
         LegendDot("AI Patterns", Color(0xFF00E5A3))
         LegendDot("AI Renko ST", Color(0xFF00E676))
+        LegendDot("11 EMA (Blue/Grn/Red)", Color(0xFF2962FF))
+        LegendDot("Camarilla / Fib", palette.amber)
+        LegendDot("Eng. Liquidity", palette.cyan)
         LegendDot("SMA20", Color(0xFFFACC15))
         LegendDot("1st Red / 12:45", palette.bear)
         LegendDot("EMA9", palette.cyan)

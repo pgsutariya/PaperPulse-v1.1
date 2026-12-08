@@ -34,10 +34,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.example.domain.chart.CamarillaLevels
 import com.example.domain.chart.CompiledDrawingSet
+import com.example.domain.chart.EngineeredLiquidityOverlay
+import com.example.domain.chart.EngineeredPoolStatus
+import com.example.domain.chart.FibonacciLevels
+import com.example.domain.chart.TrendEmaState
+import com.example.domain.chart.TrendikaterrTtcResult
+import com.example.domain.chart.TtcMarkerKind
 import com.example.domain.engine.MarketClock
 import com.example.domain.scripting.LipiPlotSeries
 import com.example.domain.signal.Candle
+import com.example.domain.signal.SignalDirection
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -107,6 +115,10 @@ fun NativeFinancialChartCanvas(
     zoneBoxes: List<ChartZoneBoxSpec> = emptyList(),
     compiledDrawings: CompiledDrawingSet = CompiledDrawingSet(),
     tradeLines: List<GoChartTradeLine> = emptyList(),
+    camarillaLevels: CamarillaLevels? = null,
+    fibonacciLevels: FibonacciLevels? = null,
+    engineeredLiquidity: EngineeredLiquidityOverlay? = null,
+    trendikaterrTtc: TrendikaterrTtcResult? = null,
     fitContentSignal: Int = 0,
     onCrosshairCandle: (Candle, Boolean) -> Unit = { _, _ -> },
     onPriceTap: (x: Float, y: Float, price: Double, timeSec: Long) -> Unit = { _, _, _, _ -> },
@@ -506,6 +518,111 @@ fun NativeFinancialChartCanvas(
                 drawOverlaySeries(plot.values, parseHexColorOr(plot.colorHex, Color(0xFF38BDF8)), 1.8f)
             }
 
+            // 6b. Trendikaterr 3-Color 11 EMA (Blue/Green/Red) + TTC Breakout / Trail SL / Target
+            if (trendikaterrTtc != null && slice.size >= 2) {
+                val tBlue = Color(0xFF2962FF)
+                val tGreen = Color(0xFF00E676)
+                val tRed = Color(0xFFFF1744)
+                val tTrail = Color(0xFFE040FB)
+                val emaStrokePx = 2.4.dp.toPx()
+                for (i in 1 until slice.size) {
+                    val gIdx = startIdx + i
+                    val p0 = trendikaterrTtc.ema11.getOrNull(gIdx - 1) ?: continue
+                    val p1 = trendikaterrTtc.ema11.getOrNull(gIdx) ?: continue
+                    if (!p0.isFinite() || !p1.isFinite()) continue
+                    val segCol = when (trendikaterrTtc.emaStates.getOrNull(gIdx)) {
+                        TrendEmaState.BULLISH_BLUE -> tBlue
+                        TrendEmaState.RECOVERY_GREEN -> tGreen
+                        TrendEmaState.BEARISH_RED -> tRed
+                        null -> Color(0xFF94A3B8)
+                    }
+                    drawLine(
+                        color = segCol,
+                        start = Offset(xAt(i - 1), yAt(p0)),
+                        end = Offset(xAt(i), yAt(p1)),
+                        strokeWidth = emaStrokePx,
+                        cap = StrokeCap.Round
+                    )
+                }
+                drawOverlaySeries(trendikaterrTtc.breakoutLevelSeries, Color(0xFFF59E0B).copy(alpha = 0.85f), 1.2f)
+                drawOverlaySeries(trendikaterrTtc.activeSlSeries, tTrail, 1.7f)
+                drawOverlaySeries(trendikaterrTtc.activeTpSeries, tGreen, 1.4f)
+
+                trendikaterrTtc.markers
+                    .filter { it.index in startIdx until (startIdx + slice.size) }
+                    .takeLast(10)
+                    .forEach { mk ->
+                        val localIdx = mk.index - startIdx
+                        val mx = xAt(localIdx)
+                        val my = yAt(mk.price).coerceIn(padTop + 6f, padTop + priceH - 6f)
+                        val mCol = when (mk.kind) {
+                            TtcMarkerKind.BUY -> tBlue
+                            TtcMarkerKind.SELL -> tRed
+                            TtcMarkerKind.EXIT_TP -> tGreen
+                            TtcMarkerKind.EXIT_TRAIL -> tTrail
+                            TtcMarkerKind.EXIT_SL -> bearColor
+                            TtcMarkerKind.EXIT_EOD -> Color(0xFFF59E0B)
+                        }
+                        drawCircle(mCol, radius = 3.8.dp.toPx(), center = Offset(mx, my))
+                    }
+            }
+
+            // 6c. ICT Engineered Liquidity (EQH/EQL stop pools, clean trendlines, S&R boxes & Sweeps)
+            if (engineeredLiquidity != null) {
+                engineeredLiquidity.boxes
+                    .filter { it.endIndex >= startIdx && it.startIndex < startIdx + slice.size }
+                    .forEach { box ->
+                        val sLocal = (box.startIndex - startIdx).coerceIn(0, slice.lastIndex)
+                        val eLocal = (box.endIndex - startIdx).coerceIn(sLocal, slice.lastIndex)
+                        val left = xAt(sLocal) - barW * 0.5f
+                        val right = xAt(eLocal) + barW * 0.5f
+                        val topY = yAt(box.high).coerceIn(padTop, padTop + priceH)
+                        val botY = yAt(box.low).coerceIn(topY + 2f, padTop + priceH)
+                        drawRect(Color(0xFF38BDF8).copy(alpha = 0.12f), Offset(left, topY), Size((right - left).coerceAtLeast(4f), botY - topY))
+                        drawRect(Color(0xFF38BDF8).copy(alpha = 0.7f), Offset(left, topY), Size((right - left).coerceAtLeast(4f), botY - topY), style = Stroke(1.dp.toPx()))
+                    }
+                engineeredLiquidity.trendlines
+                    .filter { it.endIndex >= startIdx && it.startIndex < startIdx + slice.size }
+                    .forEach { tl ->
+                        val sGlobal = tl.startIndex.coerceIn(startIdx, startIdx + slice.lastIndex)
+                        val eGlobal = tl.endIndex.coerceIn(sGlobal, startIdx + slice.lastIndex)
+                        val col = if (tl.isBuySide) bearColor else bullColor
+                        drawLine(
+                            color = col,
+                            start = Offset(xAt(sGlobal - startIdx), yAt(tl.priceAt(sGlobal)).coerceIn(padTop, padTop + priceH)),
+                            end = Offset(xAt(eGlobal - startIdx), yAt(tl.priceAt(eGlobal)).coerceIn(padTop, padTop + priceH)),
+                            strokeWidth = 1.6.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
+                        )
+                    }
+                engineeredLiquidity.clusters.forEach { cl ->
+                    val y = yAt(cl.price)
+                    if (y !in padTop..(padTop + priceH)) return@forEach
+                    val col = when {
+                        cl.status == EngineeredPoolStatus.SWEPT -> Color(0xFFF59E0B)
+                        cl.isBuySide -> bearColor
+                        else -> bullColor
+                    }
+                    val sLocal = (cl.startIndex - startIdx).coerceIn(0, slice.lastIndex)
+                    drawLine(
+                        color = col.copy(alpha = 0.85f),
+                        start = Offset(xAt(sLocal), y),
+                        end = Offset(padLeft + plotW, y),
+                        strokeWidth = 1.3.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                    )
+                }
+                engineeredLiquidity.sweeps
+                    .filter { it.index in startIdx until (startIdx + slice.size) }
+                    .forEach { sw ->
+                        val sx = xAt(sw.index - startIdx)
+                        val sy = yAt(sw.sweepExtreme).coerceIn(padTop + 4f, padTop + priceH - 4f)
+                        val col = if (sw.direction == SignalDirection.LONG) bullColor else bearColor
+                        drawCircle(col.copy(alpha = 0.30f), radius = 7.dp.toPx(), center = Offset(sx, sy))
+                        drawCircle(col, radius = 3.5.dp.toPx(), center = Offset(sx, sy))
+                    }
+            }
+
             // 7. Trendlines & Compiled Drawing Horizontal Levels
             compiledDrawings.horizontalLevels.forEach { lvl ->
                 val y = yAt(lvl.price.toDouble())
@@ -617,6 +734,50 @@ fun NativeFinancialChartCanvas(
                     dashed = tl.dashed,
                     strokeDp = tl.lineWidth.toFloat().coerceIn(1.2f, 2.5f)
                 )
+            }
+            if (camarillaLevels != null) {
+                camarillaLevels.namedLevels().forEach { (name, level) ->
+                    val col = when (name) {
+                        "H4", "H3" -> bearColor
+                        "H2", "H1" -> Color(0xFFF59E0B)
+                        "PP" -> Color(0xFF94A3B8)
+                        "L1", "L2" -> Color(0xFF38BDF8)
+                        else -> bullColor
+                    }
+                    drawLabeledPriceLine(
+                        price = level,
+                        label = "Cam $name",
+                        color = col.copy(alpha = if (name == "H4" || name == "H3" || name == "L3" || name == "L4" || name == "PP") 0.9f else 0.55f),
+                        dashed = name != "PP",
+                        strokeDp = if (name == "PP") 1.4f else 1.0f
+                    )
+                }
+            }
+            if (fibonacciLevels != null) {
+                fibonacciLevels.retracements.forEach { ret ->
+                    val isGolden = ret.ratio == 0.382 || ret.ratio == 0.5 || ret.ratio == 0.618
+                    drawLabeledPriceLine(
+                        price = ret.price,
+                        label = ret.label,
+                        color = (if (isGolden) Color(0xFFF59E0B) else Color(0xFFA855F7)).copy(alpha = if (isGolden) 0.78f else 0.5f),
+                        dashed = true,
+                        strokeDp = 1.0f
+                    )
+                }
+                fibonacciLevels.pivotNamedLevels().forEach { (name, level) ->
+                    val col = when {
+                        name.contains("R") -> bearColor
+                        name.contains("S") -> bullColor
+                        else -> Color(0xFF2962FF)
+                    }
+                    drawLabeledPriceLine(
+                        price = level,
+                        label = name,
+                        color = col.copy(alpha = 0.8f),
+                        dashed = name != "Fib P",
+                        strokeDp = if (name == "Fib P") 1.4f else 1.0f
+                    )
+                }
             }
 
             // 9. Live LTP dashed line + right-axis price pill

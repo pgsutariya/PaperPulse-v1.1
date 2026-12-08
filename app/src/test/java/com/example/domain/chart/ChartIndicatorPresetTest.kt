@@ -51,7 +51,11 @@ class ChartIndicatorPresetTest {
             ChartIndicator.BOLLINGER,
             ChartIndicator.VWAP,
             ChartIndicator.ATR,
-            ChartIndicator.STOCHASTIC
+            ChartIndicator.STOCHASTIC,
+            ChartIndicator.CAMARILLA_LEVELS,
+            ChartIndicator.FIBONACCI_LEVELS,
+            ChartIndicator.ENGINEERED_LIQUIDITY,
+            ChartIndicator.TRENDIKATERR_TTC
         )
 
         expectedOff.forEach { indicator ->
@@ -95,6 +99,10 @@ class ChartIndicatorPresetTest {
         assertFalse(overlays.setupLevels)
         assertFalse(overlays.redBar)
         assertFalse(overlays.firstRedRange)
+        assertFalse(overlays.camarillaLevels)
+        assertFalse(overlays.fibonacciLevels)
+        assertFalse(overlays.engineeredLiquidity)
+        assertFalse(overlays.trendikaterrTtc)
     }
 
     @Test

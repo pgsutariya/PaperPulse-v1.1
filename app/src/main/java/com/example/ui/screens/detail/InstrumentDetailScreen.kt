@@ -91,6 +91,9 @@ import com.example.domain.model.RiskInputMode
 import com.example.domain.model.TrailMode
 import com.example.domain.model.ValidityType
 import com.example.domain.chart.ChartIndicator
+import com.example.domain.chart.EngineeredLiquidityAnalyzer
+import com.example.domain.chart.PivotLevelsCalculator
+import com.example.domain.chart.TrendikaterrTtcEngine
 import com.example.domain.options.OptionChainEligibility
 import com.example.domain.signal.SignalDirection
 import com.example.ui.components.AiSecondOpinionCard
@@ -105,6 +108,7 @@ import com.example.ui.screens.chart.ChartIndicatorSettingsSheet
 import com.example.ui.screens.chart.ChartOhlcHeaderRow
 import com.example.ui.screens.chart.ChartPriceLineSpec
 import com.example.ui.screens.chart.LightweightChartWebView
+import com.example.ui.screens.chart.TrendikaterrTtcHudCard
 import com.example.ui.screens.chart.rememberPaperPulseBridge
 import com.example.ui.screens.signals.PatternZoneChartMapper
 import com.example.ui.theme.LocalTradingColors
@@ -289,6 +293,32 @@ fun InstrumentDetailScreen(
         val showVolume = ChartIndicator.VOLUME in state.activeIndicators
         val showRenko = ChartIndicator.AI_RENKO_ST in state.activeIndicators
         val showPatterns = ChartIndicator.AI_PATTERNS in state.activeIndicators
+        val showCamarilla = ChartIndicator.CAMARILLA_LEVELS in state.activeIndicators
+        val showFibonacci = ChartIndicator.FIBONACCI_LEVELS in state.activeIndicators
+        val showEngineeredLiq = ChartIndicator.ENGINEERED_LIQUIDITY in state.activeIndicators
+        val showTrendikaterr = ChartIndicator.TRENDIKATERR_TTC in state.activeIndicators
+
+        val detailCamarilla = remember(state.chartCandles, inst.segment, showCamarilla) {
+            if (showCamarilla) PivotLevelsCalculator.computeCamarilla(state.chartCandles, inst.segment) else null
+        }
+        val detailFibonacci = remember(state.chartCandles, inst.segment, showFibonacci) {
+            if (showFibonacci) PivotLevelsCalculator.computeFibonacci(state.chartCandles, inst.segment) else null
+        }
+        val detailEngLiquidity = remember(state.chartCandles, showEngineeredLiq) {
+            if (showEngineeredLiq) EngineeredLiquidityAnalyzer.analyze(state.chartCandles) else null
+        }
+        val detailTrendikaterr = remember(state.chartCandles, inst.symbol, inst.segment, inst.type, inst.lotSize, showTrendikaterr) {
+            if (showTrendikaterr) {
+                TrendikaterrTtcEngine.evaluate(
+                    symbol = inst.symbol,
+                    candles = state.chartCandles,
+                    segment = inst.segment,
+                    instrumentType = inst.type,
+                    instrumentLotSize = inst.lotSize,
+                    accountEquityInr = state.accountState?.availableMargin?.toDouble()?.takeIf { it >= 10_000.0 }
+                )
+            } else null
+        }
 
         val chartPriceLines = remember(state.chartAnalysis, showPatterns) {
             if (!showPatterns) emptyList()
@@ -423,6 +453,10 @@ fun InstrumentDetailScreen(
                     renkoBearLine = state.chartAnalysis?.renkoSupertrend?.bearLine ?: emptyList(),
                     priceLines = chartPriceLines,
                     zoneBoxes = chartZoneBoxes,
+                    camarillaLevels = detailCamarilla,
+                    fibonacciLevels = detailFibonacci,
+                    engineeredLiquidity = detailEngLiquidity,
+                    trendikaterrTtc = detailTrendikaterr,
                     fitContentSignal = fitContentSignal,
                     bridge = chartBridge,
                     modifier = Modifier
@@ -455,6 +489,11 @@ fun InstrumentDetailScreen(
                             onCycleSpeed = viewModel::cycleReplaySpeed,
                             onExitReplay = viewModel::exitBarReplay
                         )
+                    }
+                }
+                if (detailTrendikaterr != null) {
+                    item(key = "detail_trendikaterr_hud") {
+                        TrendikaterrTtcHudCard(hud = detailTrendikaterr.hud)
                     }
                 }
                 if (state.riskControlsSuspended) {

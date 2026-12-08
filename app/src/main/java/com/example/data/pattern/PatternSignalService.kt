@@ -3,6 +3,7 @@ package com.example.data.pattern
 import com.example.data.feed.live.SegmentBadgeMode
 import com.example.data.repository.MarketDataRepository
 import com.example.data.signal.CandleAggregator
+import com.example.domain.engine.MarketClock
 import com.example.domain.model.MarketSegment
 import com.example.domain.pattern.ClosedCandleBatch
 import com.example.domain.pattern.PatternBatchOutcome
@@ -15,8 +16,12 @@ import com.example.domain.signal.Timeframe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,6 +43,10 @@ class PatternSignalService @Inject constructor(
         feedHealthProvider = { segment -> resolveFeedHealth(segment) }
     )
 
+    private val _emittedBatches = MutableSharedFlow<List<PatternSignal>>(extraBufferCapacity = 32)
+    /** Freshly detected signal batches forwarded to live subscribers such as the setup tracker. */
+    val emittedBatches: SharedFlow<List<PatternSignal>> = _emittedBatches.asSharedFlow()
+
     private val subscriptionJob: Job
 
     val signals: Flow<List<PatternSignal>> = engine.signals
@@ -46,20 +55,34 @@ class PatternSignalService @Inject constructor(
 
     init {
         val closedStream = candleAggregator.completedCandles.mapNotNull { event ->
+            val segment = candleAggregator.segmentOf(event.symbol) ?: MarketSegment.NSE
+            val barTs = event.candle.timestamp.toEpochMilli()
+            val nowMs = System.currentTimeMillis()
+            if (!MarketClock.isExchangeOpenForSignals(segment, nowMs) ||
+                !MarketClock.isExchangeOpenForSignals(segment, barTs)
+            ) {
+                return@mapNotNull null
+            }
             val closed = candleAggregator
                 .getCandles(event.symbol, includeInProgress = false)[event.timeframe]
                 .orEmpty()
             if (closed.isEmpty()) return@mapNotNull null
-            val segment = candleAggregator.segmentOf(event.symbol) ?: MarketSegment.NSE
             ClosedCandleBatch(
                 symbol = event.symbol,
                 segment = segment,
                 timeframe = event.timeframe,
                 closedCandles = closed,
-                closedBarTimestampMillis = event.candle.timestamp.toEpochMilli()
+                closedBarTimestampMillis = barTs
             )
         }
-        subscriptionJob = engine.start(appScope, closedStream)
+        subscriptionJob = appScope.launch {
+            closedStream.collect { batch ->
+                val outcome = engine.processClosedBatch(batch)
+                if (outcome.emittedSignals.isNotEmpty()) {
+                    _emittedBatches.tryEmit(outcome.emittedSignals)
+                }
+            }
+        }
     }
 
     /**
@@ -79,12 +102,17 @@ class PatternSignalService @Inject constructor(
     suspend fun evaluateClosedHistory(
         symbol: String,
         segment: MarketSegment,
-        timeframe: Timeframe
+        timeframe: Timeframe,
+        nowMillis: Long = System.currentTimeMillis(),
+        notifyLiveBridge: Boolean = true
     ): PatternBatchOutcome {
+        if (!MarketClock.isExchangeOpenForSignals(segment, nowMillis)) {
+            return PatternBatchOutcome(feedHealth = resolveFeedHealth(segment))
+        }
         val closed = candleAggregator
             .getCandles(symbol, includeInProgress = false)[timeframe]
             .orEmpty()
-        return engine.processClosedBatch(
+        val outcome = engine.processClosedBatch(
             ClosedCandleBatch(
                 symbol = symbol,
                 segment = segment,
@@ -92,6 +120,10 @@ class PatternSignalService @Inject constructor(
                 closedCandles = closed
             )
         )
+        if (notifyLiveBridge && outcome.emittedSignals.isNotEmpty()) {
+            _emittedBatches.tryEmit(outcome.emittedSignals)
+        }
+        return outcome
     }
 
     fun resolveFeedHealth(segment: MarketSegment): PatternFeedHealth {
