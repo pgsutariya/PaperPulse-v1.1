@@ -34,7 +34,17 @@ object OptionChainEligibility {
         "ZINC"
     )
 
-    private val NSE_FO_STOCK_UNDERLYINGS: Set<String> = setOf(
+    /**
+     * Offline seed for the NSE F&O stock list.
+     *
+     * This is **not** the F&O list. NSE revises it periodically and it runs to roughly two hundred
+     * names; these are the liquid ones, kept so that eligibility works before the scrip master has
+     * downloaded and on a cold start with no network. Once the scrip master is loaded, the real list
+     * comes from it — every underlying that actually has option contracts — via the `known`
+     * parameter on [resolveUnderlyingForSymbol]. Prefer that path; a hand-maintained list of a
+     * couple of hundred tickers is guaranteed to be wrong within a quarter.
+     */
+    val SEED_NSE_FO_STOCK_UNDERLYINGS: Set<String> = setOf(
         "RELIANCE", "HDFCBANK", "INFY", "TCS", "SBIN", "ICICIBANK", "AXISBANK",
         "KOTAKBANK", "LT", "ITC", "BHARTIARTL", "BAJFINANCE", "MARUTI",
         "TATAMOTORS", "TATASTEEL", "SUNPHARMA", "HCLTECH", "TITAN", "NTPC",
@@ -70,7 +80,7 @@ object OptionChainEligibility {
      * Resolves the canonical Option Chain underlying for a domain [Instrument], or returns
      * `null` if this instrument does not have an Option Chain.
      */
-    fun resolveUnderlying(instrument: Instrument): String? {
+    fun resolveUnderlying(instrument: Instrument, known: Set<String> = emptySet()): String? {
         if (instrument.segment == MarketSegment.CRYPTO ||
             instrument.segment == MarketSegment.FOREX ||
             instrument.segment == MarketSegment.US_STOCK
@@ -84,14 +94,20 @@ object OptionChainEligibility {
             return base.takeIf { it.isNotBlank() && it !in NON_OPTIONABLE_KEYWORDS }
         }
 
-        return resolveUnderlyingForSymbol(instrument.symbol)
+        return resolveUnderlyingForSymbol(instrument.symbol, known)
     }
 
     /**
      * Resolves the canonical Option Chain underlying for a raw [symbol] or global benchmark name
      * (e.g. `"NIFTY 50"`, `"RELIANCE"`, `"GOLD"`, `"BTCUSDT"`), returning `null` when ineligible.
+     *
+     * [known] is the live set of underlyings that actually have option contracts, taken from the
+     * broker's scrip master. Pass it whenever it is available: it is authoritative, where
+     * [SEED_NSE_FO_STOCK_UNDERLYINGS] is only a cold-start fallback. The two are unioned rather than
+     * replaced, so a symbol the seed knows about is never *lost* because a scrip master download was
+     * partial — an empty or half-loaded master must not make the whole app look optionless.
      */
-    fun resolveUnderlyingForSymbol(symbol: String): String? {
+    fun resolveUnderlyingForSymbol(symbol: String, known: Set<String> = emptySet()): String? {
         val trimmed = symbol.trim().uppercase(Locale.US)
         if (trimmed.isBlank()) return null
         if (trimmed in NON_OPTIONABLE_KEYWORDS) return null
@@ -104,17 +120,26 @@ object OptionChainEligibility {
 
         return when {
             normalized in INDEX_UNDERLYINGS -> normalized
-            normalized in NSE_FO_STOCK_UNDERLYINGS -> normalized
+            normalized in SEED_NSE_FO_STOCK_UNDERLYINGS -> normalized
             normalized in MCX_OPTION_UNDERLYINGS -> normalized
+            normalized in known -> normalized
             else -> null
         }
     }
 
     /** Returns true iff [instrument] supports opening an Option Chain. */
-    fun hasOptionChain(instrument: Instrument): Boolean = resolveUnderlying(instrument) != null
+    fun hasOptionChain(instrument: Instrument, known: Set<String> = emptySet()): Boolean =
+        resolveUnderlying(instrument, known) != null
 
     /** Returns true iff [symbol] supports opening an Option Chain. */
-    fun hasOptionChain(symbol: String): Boolean = resolveUnderlyingForSymbol(symbol) != null
+    fun hasOptionChain(symbol: String, known: Set<String> = emptySet()): Boolean =
+        resolveUnderlyingForSymbol(symbol, known) != null
+
+    /** Index underlyings, which always have chains and are refreshed on every cycle. */
+    val indexUnderlyings: Set<String> get() = INDEX_UNDERLYINGS
+
+    /** MCX commodity underlyings with option contracts. */
+    val mcxUnderlyings: Set<String> get() = MCX_OPTION_UNDERLYINGS
 
     private fun normalizeSymbol(raw: String): String {
         // Exchange-prefix stripping lives in SymbolNormalizer so that watchlist import and this

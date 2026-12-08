@@ -29,9 +29,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WorkspaceEntity::class,
         TrackedSetupEntity::class,
         SetupTrackerTierEntity::class,
-        SetupTrackerSymbolEntity::class
+        SetupTrackerSymbolEntity::class,
+        OptionScoreEntity::class,
+        RiskReversalSampleEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -55,6 +57,7 @@ abstract class PaperPulseDatabase : RoomDatabase() {
     abstract fun watchlistDao(): WatchlistDao
     abstract fun workspaceDao(): WorkspaceDao
     abstract fun setupTrackerDao(): SetupTrackerDao
+    abstract fun optionScoreDao(): OptionScoreDao
 
     companion object {
         val MIGRATION_3_4 = object : Migration(3, 4) {
@@ -359,6 +362,61 @@ abstract class PaperPulseDatabase : RoomDatabase() {
                         PRIMARY KEY(`symbol`)
                     )
                     """.trimIndent()
+                )
+            }
+        }
+
+        /**
+         * Adds the option-chain score and the risk-reversal history its skew factor measures against.
+         *
+         * Two new tables, nothing touched. The samples table is the one that needs the index: the
+         * baseline query reads the newest rows for one underlying and expiry on every scan.
+         */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `option_scores` (
+                        `underlying` TEXT NOT NULL,
+                        `expiry` TEXT NOT NULL,
+                        `score` INTEGER NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `strength` INTEGER NOT NULL,
+                        `pcr` REAL NOT NULL,
+                        `support` REAL,
+                        `resistance` REAL,
+                        `maxPain` REAL,
+                        `spot` REAL NOT NULL,
+                        `daysToExpiry` INTEGER NOT NULL,
+                        `breakdown` TEXT NOT NULL,
+                        `missingFactors` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`underlying`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_option_scores_updatedAtMillis` " +
+                        "ON `option_scores` (`updatedAtMillis`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `risk_reversal_samples` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `underlying` TEXT NOT NULL,
+                        `expiry` TEXT NOT NULL,
+                        `riskReversal` REAL NOT NULL,
+                        `observedAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_risk_reversal_samples_underlying_expiry` " +
+                        "ON `risk_reversal_samples` (`underlying`, `expiry`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_risk_reversal_samples_observedAtMillis` " +
+                        "ON `risk_reversal_samples` (`observedAtMillis`)"
                 )
             }
         }
