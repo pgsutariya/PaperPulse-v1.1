@@ -95,6 +95,15 @@ object CompositeScoreEngine {
     const val SKEW_FULL = 2.0
 
     /** Spot within this percentage of max pain is pinned, not pulled. */
+    /**
+     * Vote magnitude at which a factor counts as having an opinion rather than sitting neutral.
+     *
+     * Shared with [ChainSniper], which gates on how many factors have a view and how many of them
+     * disagree. Two definitions of "opinionated" would let the score's own agreement figure and the
+     * sniper's dissent count describe different sets of factors.
+     */
+    const val OPINIONATED_VOTE = 0.2
+
     const val MAX_PAIN_DEADBAND_PCT = 0.15
 
     /** Percentage gap from max pain that earns a full vote. */
@@ -239,7 +248,7 @@ object CompositeScoreEngine {
             score < 0 -> -1.0
             else -> 0.0
         }
-        val opinionated = votes.values.filter { abs(it) >= 0.2 }
+        val opinionated = votes.values.filter { abs(it) >= OPINIONATED_VOTE }
         val agreement = if (direction == 0.0 || opinionated.isEmpty()) {
             0.0
         } else {

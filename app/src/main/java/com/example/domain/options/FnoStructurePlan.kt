@@ -84,17 +84,31 @@ object FnoStructurePlan {
     /**
      * Cover a long option must clear.
      *
-     * Two, not one. One is break-even against decay, which is not a reason to take a position; the
-     * directional gain has to pay for the decay twice over before the convexity is worth buying.
+     * `DELTA_OVER_THETA`, so that the gate lands exactly where its own stated rule says it should.
+     * Since `cover = 2.5·√(T/h)`, a threshold of `2.5` rejects the option precisely when `T/h < 1`
+     * — when the position would be held for longer than the option has left to live, which is the
+     * rule this class describes and the one the behaviour should match.
+     *
+     * It was 2.0 first, reasoned as "the move must pay for decay twice over". That is a defensible
+     * sentence, but it put the crossover at `T/h` of 0.64, so the code permitted buying an option
+     * to hold for half again as long as it had left — which the prose already called wrong. Two
+     * numbers for one rule is one too many; the derivation wins.
      */
-    const val MIN_DECAY_COVER = 2.0
+    const val MIN_DECAY_COVER = DELTA_OVER_THETA
 
     /**
      * Beyond this many days to expiry a wall is not a credit-spread thesis.
      *
      * An open-interest wall describes where *this* expiry's writers are positioned, so it says
-     * progressively less about price the further out the contract is. The gate is the current
-     * weekly cycle, which is the horizon over which a wall has been worth anything.
+     * progressively less about price the further out the contract is. Seven days is the weekly
+     * cycle, and the nearest expiry is the chain the scanner actually reads, so the gate says "the
+     * current cycle" rather than measuring how well a wall predicts price at a distance.
+     *
+     * That distinction is the honest caveat here: unlike [MIN_DECAY_COVER] this number is not
+     * derived from anything, and there is no historical chain data in the app to fit it against —
+     * `option_scores` keeps one current row per underlying, not a series. It is left at the cycle
+     * length rather than tuned to a guess, and the journal's per-tier record is what should move
+     * it.
      */
     const val CREDIT_SPREAD_MAX_DTE = 7
 

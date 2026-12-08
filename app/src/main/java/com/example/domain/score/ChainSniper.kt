@@ -25,16 +25,39 @@ import kotlin.math.sqrt
 object ChainSniper {
 
     /**
-     * Minimum |score| and strength to arm a sniper.
+     * Minimum |score| to arm a sniper.
      *
      * Deliberately stricter than [SetupProposals.MIN_SCORE_FOR_CONFLUENCE], which is the bar for
      * *annotating* a pattern setup with the chain's opinion. This is the bar for the chain being
-     * the entire thesis, with no pattern behind it, so it is set at the engine's own BULLISH /
-     * BEARISH boundary plus a margin, and requires the factors to broadly agree rather than one
-     * loud factor dragging a score past the line.
+     * the entire thesis, with no pattern behind it, so it sits at the engine's own BULLISH /
+     * BEARISH boundary plus a margin.
      */
     const val MIN_SCORE = 30
-    const val MIN_STRENGTH = 50
+
+    /**
+     * Factors that must have a view at all before a level is armed.
+     *
+     * The score is a weighted mean, so two opinionated factors out of five can carry it past
+     * [MIN_SCORE] while the other three sit neutral. That is a thin read to trade a level on with
+     * no pattern behind it; three is a majority of the panel actually having a view.
+     */
+    const val MIN_OPINIONATED_FACTORS = 3
+
+    /**
+     * How many of those factors may point the other way.
+     *
+     * This replaced a gate on [CompositeScore.strength], which was a mistake worth recording.
+     * Strength is `0.6·|score| + 0.4·agreement%`, so requiring `strength >= 50` imposed an
+     * agreement requirement that moved with the score — 4 of 5 factors at a score of 30, but only
+     * 2 of 5 at a score of 60 — and, worse, one that broke on the denominator. With the skew
+     * baseline still unbuilt only four factors vote, 80% of four rounds up to *all four*, and the
+     * tier went nearly dead for the first several scans of every underlying. That is the same
+     * "empty tier" failure this producer exists to fix, arriving by a subtler route.
+     *
+     * Counting dissenters instead means the rule reads the same at any panel size and at any
+     * score: at most one factor against. Four of five, three of four, two of three.
+     */
+    const val MAX_DISSENTING_FACTORS = 1
 
     /**
      * Fraction of a strike step the stop sits beyond the wall.
@@ -107,8 +130,8 @@ object ChainSniper {
      * The sniper proposal for this chain read, or null when the chain does not describe one.
      *
      * Null is the normal answer. A sniper needs a defended level that price is near but has not
-     * reached, a measured objective on the other side, and enough conviction to justify trading a
-     * level with no pattern behind it — most chains, most of the time, have at least one of those
+     * reached, a measured objective on the other side, and a panel that agrees it is worth trading
+     * a level with no pattern behind it — most chains, most of the time, have at least one of those
      * missing. Returning null rather than a weak setup is the point: [SetupTier.SNIPER] holds one
      * setup at a time, so arming a marginal one blocks the good one that comes an hour later.
      *
@@ -120,10 +143,20 @@ object ChainSniper {
         waitMinutes: Long,
         sessionMinutes: Long
     ): SetupTracker.Proposal? {
-        if (abs(score.score) < MIN_SCORE || score.strength < MIN_STRENGTH) return null
+        if (abs(score.score) < MIN_SCORE) return null
         if (score.spot <= 0.0 || score.expectedMove <= 0.0) return null
 
         val direction = if (score.score > 0) 1 else -1
+
+        // Agreement is judged from the votes themselves rather than from the blended strength
+        // figure — see [MAX_DISSENTING_FACTORS]. A score read back from Room carries no votes, so
+        // this declines, which is the same conservative answer it gives for missing geometry: a
+        // stored row is a number without the panel behind it, and the panel is what is being
+        // checked here.
+        val opinionated = score.votes.values.filter { abs(it) >= CompositeScoreEngine.OPINIONATED_VOTE }
+        if (opinionated.size < MIN_OPINIONATED_FACTORS) return null
+        if (opinionated.count { it * direction < 0.0 } > MAX_DISSENTING_FACTORS) return null
+
         // Bullish: the level is the put wall underneath, the objective the call wall above.
         val level = (if (direction > 0) score.support else score.resistance) ?: return null
         // No wall on the far side means no measured objective. Max pain is not substituted for it:
