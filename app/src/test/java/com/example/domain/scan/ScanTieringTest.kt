@@ -1,5 +1,9 @@
 package com.example.domain.scan
 
+import com.example.domain.model.MarketSegment
+import com.example.domain.options.OptionChainEligibility
+import com.example.domain.pattern.InstrumentRiskProfile
+import com.example.domain.pattern.MicroSLCalculator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -66,13 +70,84 @@ class ScanTieringTest {
 
     @Test
     fun `a cycle's work stays bounded`() {
-        // The point of tiering is to re-divide a budget, not to abandon it. Six indices, two
-        // watchlist names, eighteen large caps and eight tail names: 34 symbols.
+        // The point of tiering is to re-divide a budget, not to abandon it. Six indices, six
+        // commodities, two watchlist names, eighteen large caps and eight tail names: 40 symbols.
+        val expected = ScanUniverse.CORE_INDICES.size + ScanUniverse.CORE_COMMODITIES.size + 2 +
+            ScanUniverse.CORE_PER_CYCLE + ScanUniverse.TAIL_PER_CYCLE
+        assertEquals(40, expected)
+
         val tiers = ScanUniverse.tiers(listOf("TATAPOWER", "IDEA"), foStocks)
         repeat(30) { cycle ->
             val slice = ScanUniverse.slice(tiers, cycle.toLong())
-            assertEquals(34, slice.size)
+            assertEquals(expected, slice.size)
             assertEquals("a symbol must never be scanned twice in one cycle", slice.size, slice.distinct().size)
+        }
+    }
+
+    // ------------------------------------------------------------------ commodities
+
+    @Test
+    fun `MCX commodities are scanned on every cycle, not left in the slow tail`() {
+        // CRUDEOIL is among the most actively traded intraday instruments on any Indian exchange
+        // and it used to sit in the ~125-minute tail, because the tiering was designed around
+        // equities and nobody asked where the commodities had gone.
+        val tiers = ScanUniverse.tiers(emptyList(), foStocks + listOf("CRUDEOIL", "GOLD", "SILVER"))
+        repeat(30) { cycle ->
+            val slice = ScanUniverse.slice(tiers, cycle.toLong())
+            assertTrue("cycle $cycle dropped CRUDEOIL", "CRUDEOIL" in slice)
+            assertTrue("cycle $cycle dropped GOLD", "GOLD" in slice)
+        }
+    }
+
+    @Test
+    fun `a commodity the scrip master also names does not fall back into the tail`() {
+        // The scrip master's option underlyings include MCX, so these arrive in extraEquities too.
+        // The commodity tier has to claim them first or the every-cycle guarantee is a fiction.
+        val tiers = ScanUniverse.tiers(emptyList(), listOf("CRUDEOIL", "NATURALGAS") + foStocks)
+        for (name in ScanUniverse.CORE_COMMODITIES) {
+            assertTrue("$name must be every-cycle", name in tiers.everyCycle)
+            assertFalse("$name must not also be in the tail", name in tiers.tail)
+            assertFalse("$name must not also be in the core", name in tiers.core)
+        }
+    }
+
+    @Test
+    fun `the commodity tier is the chain-eligible set, not a second hand-written list`() {
+        // Derived from OptionChainEligibility so a commodity cannot be eligible for a chain while
+        // being invisible to the scanner.
+        assertEquals(
+            OptionChainEligibility.mcxUnderlyings.sorted(),
+            ScanUniverse.CORE_COMMODITIES
+        )
+        assertTrue("CRUDEOIL" in ScanUniverse.CORE_COMMODITIES)
+    }
+
+    @Test
+    fun `a commodity on the watchlist is still scanned exactly once a cycle`() {
+        val tiers = ScanUniverse.tiers(listOf("CRUDEOIL"), foStocks)
+        assertEquals(1, ScanUniverse.slice(tiers, 0L).count { it == "CRUDEOIL" })
+        assertEquals(1, tiers.everyCycle.count { it == "CRUDEOIL" })
+    }
+
+    @Test
+    fun `commodities keep the MCX session clock and an instrument-appropriate risk profile`() {
+        // Scanning them every cycle is worthless if they are then timed and sized as NSE equities:
+        // an MCX session runs to 23:30, and a commodity's ATR band is nothing like a stock's.
+        for (name in ScanUniverse.CORE_COMMODITIES) {
+            val segment = ScanUniverse.defaultSegment(name)
+            assertEquals("$name must resolve to the MCX segment", MarketSegment.MCX, segment)
+
+            val profile = MicroSLCalculator.resolveProfile(name, segment)
+            val expected = if (name == "GOLD" || name == "SILVER") {
+                InstrumentRiskProfile.GOLD
+            } else {
+                InstrumentRiskProfile.MCX_COMMODITY
+            }
+            assertEquals("$name took the wrong risk profile", expected, profile)
+            assertTrue(
+                "$name must not be sized as an equity",
+                profile.minRiskAtrMultiplier > InstrumentRiskProfile.EQUITY.minRiskAtrMultiplier
+            )
         }
     }
 
