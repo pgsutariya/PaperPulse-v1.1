@@ -32,6 +32,13 @@ data class OptionScoreEntity(
     val maxPain: Double?,
     val spot: Double,
     val daysToExpiry: Int,
+    /**
+     * The chain geometry behind the score, stored so a reader can reason about levels without the
+     * snapshot. Both are needed to size a stop against the strike grid or to scale the expected
+     * move down to an intraday horizon, and neither is recoverable from the other columns.
+     */
+    val strikeStep: Double,
+    val expectedMove: Double,
     /** `"pcr +0.97 · walls +0.25 · …"`, as the engine rendered it. */
     val breakdown: String,
     /** Comma-separated factor names that had no reading, so a thin score is visibly thin. */

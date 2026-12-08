@@ -54,10 +54,39 @@ class OptionScoreService @Inject constructor(
         val maxPain: Double?,
         val spot: Double,
         val daysToExpiry: Int,
+        val strikeStep: Double,
+        val expectedMove: Double,
         val breakdown: String,
         val missingFactors: List<String>,
         val updatedAtMillis: Long
     ) {
+        /**
+         * This row read back as a [CompositeScore], so the pure readers can be used on stored data.
+         *
+         * [CompositeScore.votes] comes back empty, which is the one lossy part: the individual
+         * factor votes are not persisted, only the rendered [breakdown] and the already-computed
+         * [strength]. Nothing downstream of here reads votes — [com.example.domain.score.ChainSniper]
+         * and [com.example.domain.options.FnoStructurePlan] both work from the score, the strength
+         * and the geometry — so the loss is real but not felt. Anything that does need them has to
+         * score a live snapshot.
+         */
+        fun chainRead(): CompositeScore = CompositeScore(
+            score = score,
+            label = label,
+            strength = strength,
+            pcr = pcr,
+            support = support,
+            resistance = resistance,
+            maxPain = maxPain,
+            votes = emptyMap(),
+            missingFactors = missingFactors,
+            breakdown = breakdown,
+            spot = spot,
+            strikeStep = strikeStep,
+            expectedMove = expectedMove,
+            daysToExpiry = daysToExpiry
+        )
+
         fun ageMillis(nowMillis: Long): Long = max(0L, nowMillis - updatedAtMillis)
 
         /** True once the reading is older than [maxAgeMillis]; the default is four scan cycles. */
@@ -202,6 +231,8 @@ class OptionScoreService @Inject constructor(
                 maxPain = score.maxPain,
                 spot = snapshot.spotPrice.toDouble(),
                 daysToExpiry = daysToExpiry(snapshot.expiry, nowMillis),
+                strikeStep = score.strikeStep,
+                expectedMove = score.expectedMove,
                 breakdown = score.breakdown,
                 missingFactors = score.missingFactors.joinToString(","),
                 updatedAtMillis = nowMillis
@@ -271,6 +302,8 @@ class OptionScoreService @Inject constructor(
         maxPain = maxPain,
         spot = spot,
         daysToExpiry = daysToExpiry,
+        strikeStep = strikeStep,
+        expectedMove = expectedMove,
         breakdown = breakdown,
         missingFactors = missingFactors.split(",").filter { it.isNotBlank() },
         updatedAtMillis = updatedAtMillis

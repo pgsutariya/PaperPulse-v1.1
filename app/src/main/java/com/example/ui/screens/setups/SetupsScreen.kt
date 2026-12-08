@@ -34,10 +34,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.analysis.SessionCalendar
+import com.example.domain.options.FnoPlan
+import com.example.domain.options.FnoStructure
+import com.example.domain.options.FnoStructurePlan
+import com.example.domain.scan.ScanUniverse
 import com.example.domain.score.SetupBoard
 import com.example.domain.score.SetupStatus
+import com.example.domain.score.SetupTier
+import com.example.domain.score.TierPolicies
 import com.example.domain.score.TrackedSetup
 import com.example.ui.theme.LocalTradingColors
+import com.example.ui.theme.TradingExtendedColors
 import java.util.Locale
 
 private enum class SetupsTab(val label: String) {
@@ -347,6 +355,36 @@ private fun ChainList(scores: List<com.example.data.score.OptionScoreService.Sto
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    // Two horizons rather than one, because the structure genuinely differs
+                    // between them and the difference is the whole point: the same read on a
+                    // chain expiring tomorrow is a long option for an hour and a futures
+                    // position for a week, since an option held past its own expiry is time
+                    // bought and not used.
+                    val sessionMinutes = remember(score.underlying) {
+                        SessionCalendar.regularSessionMinutes(
+                            ScanUniverse.defaultSegment(score.underlying)
+                        )
+                    }
+                    val read = remember(score) { score.chainRead() }
+                    Spacer(Modifier.height(6.dp))
+                    StructureLine(
+                        "Intraday",
+                        FnoStructurePlan.plan(
+                            read,
+                            TierPolicies[SetupTier.SNIPER].holdHorizonMinutes(sessionMinutes),
+                            sessionMinutes
+                        ),
+                        colors
+                    )
+                    StructureLine(
+                        "Positional",
+                        FnoStructurePlan.plan(
+                            read,
+                            TierPolicies[SetupTier.SWING].holdHorizonMinutes(sessionMinutes),
+                            sessionMinutes
+                        ),
+                        colors
+                    )
                     // The rotating refresh means a stock's chain can be well over an hour old. A
                     // score shown without its age invites reading a stale number as a live one.
                     if (score.isStale(now)) {
@@ -369,6 +407,38 @@ private fun ChainList(scores: List<com.example.data.score.OptionScoreService.Sto
             }
         }
     }
+}
+
+/**
+ * One line of F&O structure advice.
+ *
+ * Shows the cover ratio alongside the structure on purpose. "Futures" with no number next to it
+ * reads as an arbitrary preference; "Futures · decay cover 1.1x" says the option was considered and
+ * rejected, and by how much.
+ */
+@Composable
+private fun StructureLine(horizon: String, plan: FnoPlan, colors: TradingExtendedColors) {
+    val detail = when {
+        plan.structure == FnoStructure.NONE -> plan.structure.label
+        plan.shortStrike != null && plan.longStrike != null ->
+            "${plan.structure.label} ${price(plan.shortStrike)}/${price(plan.longStrike)}"
+        plan.direction > 0 -> "${plan.structure.label} · long"
+        else -> "${plan.structure.label} · short"
+    }
+    val cover = if (plan.decayCover.isFinite()) {
+        " · cover ${"%.1f".format(Locale.US, plan.decayCover)}x"
+    } else {
+        ""
+    }
+    Text(
+        text = "$horizon: $detail$cover",
+        style = MaterialTheme.typography.labelSmall,
+        color = when {
+            plan.structure == FnoStructure.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
+            plan.direction > 0 -> colors.bullish
+            else -> colors.bearish
+        }
+    )
 }
 
 @Composable

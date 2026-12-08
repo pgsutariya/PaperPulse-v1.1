@@ -91,6 +91,20 @@ data class TierPolicy(
     /** The time from which a setup counts as armed late, or null when the tier has no such rule. */
     fun lateAfter(close: LocalTime): LocalTime? =
         lateWithinMinutesOfClose?.let { close.minusMinutes(it) }
+
+    /**
+     * Longest a triggered setup in this tier can be held, in minutes.
+     *
+     * [maxHoldMinutes] when the tier states one. Otherwise the tier is bounded by sessions rather
+     * than by a clock, so it is [maxSessions] of them — and one session when even that is unset,
+     * which covers TRADE and INTRADAY: both are out at the close unless T1 is already booked, so a
+     * single session is the horizon to plan against rather than an open-ended one.
+     *
+     * Used by [com.example.domain.options.FnoStructurePlan] to ask whether an option bought for
+     * this tier would be held for longer than it has left to live.
+     */
+    fun holdHorizonMinutes(sessionMinutes: Long): Long =
+        maxHoldMinutes ?: ((maxSessions ?: 1).toLong() * sessionMinutes)
 }
 
 /**

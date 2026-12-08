@@ -5,6 +5,7 @@ import com.example.domain.signal.Timeframe
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalTime
+import java.time.Duration
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.temporal.TemporalAdjusters
@@ -85,6 +86,17 @@ object SessionCalendar {
         MarketSegment.US_STOCK -> LocalTime.of(16, 0)
         else -> LocalTime.of(23, 59, 59)
     }
+
+    /**
+     * Length of the **regular** session in minutes.
+     *
+     * Volatility accrues while a market is trading, not while it is shut, so anything scaling a
+     * to-expiry figure down to an intraday horizon needs this rather than 1440 — see
+     * [com.example.domain.score.ChainSniper.moveOver]. Continuous books (crypto, FX) come out at a
+     * whole day, which is the right answer for them.
+     */
+    fun regularSessionMinutes(segment: MarketSegment?): Long =
+        Duration.between(sessionOpen(segment), sessionClose(segment)).toMinutes()
 
     // ---------------------------------------------------------------------------------------
     // Session phases

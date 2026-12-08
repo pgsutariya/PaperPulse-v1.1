@@ -34,7 +34,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         OptionScoreEntity::class,
         RiskReversalSampleEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -437,6 +437,25 @@ abstract class PaperPulseDatabase : RoomDatabase() {
          * Numbered 12 -> 13 rather than 11 -> 12 because the option-score tables landed on main
          * first and took that step.
          */
+        /**
+         * Two columns of chain geometry onto `option_scores`.
+         *
+         * Defaulted to 0.0 rather than back-filled: the values are only derivable from the chain
+         * snapshot they were read from, which is long gone by the time a migration runs. A carried
+         * over row is therefore geometry-less for one refresh cycle, and the two readers degrade
+         * differently and deliberately —
+         * [com.example.domain.score.ChainSniper] declines to propose a level at all, while
+         * [com.example.domain.options.FnoStructurePlan] still answers a directional read, because
+         * its decay arithmetic needs only the expiry and the holding period. Only its credit-spread
+         * strikes need the strike step, and that path checks for it.
+         */
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE option_scores ADD COLUMN strikeStep REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE option_scores ADD COLUMN expectedMove REAL NOT NULL DEFAULT 0.0")
+            }
+        }
+
         val MIGRATION_12_13 = object : Migration(12, 13) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
