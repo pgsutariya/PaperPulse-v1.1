@@ -197,7 +197,30 @@ class PatternSignalEngine(
             TimeMatchedRangeDetector(),
             QflFlotationDetector(),
             // Section 7 - the author's synthesised execution framework.
-            SrProFrameworkDetector()
+            SrProFrameworkDetector(),
+            // Classic Japanese candlestick reversals (Nison). Independent of the manual setups
+            // above: these read candle anatomy plus the leg they interrupt, with no mapped zone.
+            // Single-candle pin bars.
+            HammerDetector(),
+            InvertedHammerDetector(),
+            ShootingStarDetector(),
+            HangingManDetector(),
+            // Two-candle reversals.
+            BullishEngulfingDetector(),
+            BearishEngulfingDetector(),
+            PiercingLineDetector(),
+            DarkCloudCoverDetector(),
+            TweezerBottomDetector(),
+            TweezerTopDetector(),
+            // Three-candle reversals.
+            MorningStarDetector(),
+            EveningStarDetector(),
+            ThreeWhiteSoldiersDetector(),
+            ThreeBlackCrowsDetector(),
+            // Doji variants. DojiDetector publishes a zone only - a standard doji names no side.
+            DojiDetector(),
+            DragonflyDojiDetector(),
+            GravestoneDojiDetector()
         )
     }
 }

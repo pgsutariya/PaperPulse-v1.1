@@ -4,8 +4,21 @@ import com.example.domain.model.MarketSegment
 import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
 
-enum class PatternType(val displayName: String, val shortLabel: String) {
-    KL_STRATEGY("KL Strategy (30m Bearish)", "KL 30m"),
+enum class PatternType(
+    val displayName: String,
+    val shortLabel: String,
+    /**
+     * Directional bias a pattern alert should suggest when the setup fires without a side of its
+     * own. Declared per entry rather than resolved by a `when` at each call site, so that adding a
+     * setup does not break unrelated code.
+     *
+     * It is a boolean, so a genuinely two-sided or neutral setup falls through to the buy side.
+     * That is the existing contract of `AlertConditionEvaluator`; a neutral setup that needs a
+     * real third state should change this to an enum rather than lie about its bias here.
+     */
+    val suggestsSellBias: Boolean = false
+) {
+    KL_STRATEGY("KL Strategy (30m Bearish)", "KL 30m", suggestsSellBias = true),
     CZC("Consolidation Zone Continuation", "CZC"),
     BLOCK("Order Block BoS (30m)", "BLOCK 30m"),
 
@@ -59,15 +72,67 @@ enum class PatternType(val displayName: String, val shortLabel: String) {
     QFL("QFL Flotation Bands", "QFL"),
 
     /** Manual §7.2 — SR Pro / SRR displacement execution boxes. */
-    SR_PRO("SR Pro / SRR Execution Box", "SR PRO");
+    SR_PRO("SR Pro / SRR Execution Box", "SR PRO"),
+
+    // ------------------------------------------------------------------------------------------
+    // Classic Japanese candlestick reversal patterns (Nison). Unlike the setups above, these are
+    // read off candle anatomy alone plus the leg they interrupt, with no mapped zone behind them.
+    // Thresholds and the reasoning for each live in CandlestickGeometry.
+    // ------------------------------------------------------------------------------------------
+
+    /** Lower pin bar at the low of a decline — bullish reversal. */
+    HAMMER("Hammer", "HAMMER"),
+
+    /** Upper pin bar at the low of a decline — bullish reversal needing follow-through. */
+    INVERTED_HAMMER("Inverted Hammer", "INV HAMMER"),
+
+    /** Upper pin bar at the high of an advance — bearish reversal. */
+    SHOOTING_STAR("Shooting Star", "SHOOT STAR", suggestsSellBias = true),
+
+    /** Lower pin bar at the high of an advance — bearish reversal despite the bullish shadow. */
+    HANGING_MAN("Hanging Man", "HANG MAN", suggestsSellBias = true),
+
+    /** A white body swallowing the prior black body at the low of a decline. */
+    BULLISH_ENGULFING("Bullish Engulfing", "BULL ENGULF"),
+
+    /** A black body swallowing the prior white body at the high of an advance. */
+    BEARISH_ENGULFING("Bearish Engulfing", "BEAR ENGULF", suggestsSellBias = true),
+
+    /** A white body reclaiming more than half of the prior black body, but not all of it. */
+    PIERCING_LINE("Piercing Line", "PIERCING"),
+
+    /** A black body giving back more than half of the prior white body, but not all of it. */
+    DARK_CLOUD_COVER("Dark Cloud Cover", "DARK CLOUD", suggestsSellBias = true),
+
+    /** Long black body, isolated small-bodied star, long white body reclaiming the first. */
+    MORNING_STAR("Morning Star", "MORN STAR"),
+
+    /** Long white body, isolated small-bodied star, long black body giving back the first. */
+    EVENING_STAR("Evening Star", "EVE STAR", suggestsSellBias = true),
+
+    /** Three orderly white bodies, each opening inside the last and closing near its high. */
+    THREE_WHITE_SOLDIERS("Three White Soldiers", "3 SOLDIERS"),
+
+    /** Three orderly black bodies, each opening inside the last and closing near its low. */
+    THREE_BLACK_CROWS("Three Black Crows", "3 CROWS", suggestsSellBias = true),
+
+    /** Two adjacent candles rejecting from a shared high, sellers taking over. */
+    TWEEZER_TOP("Tweezer Top", "TWEEZER T", suggestsSellBias = true),
+
+    /** Two adjacent candles rejecting from a shared low, buyers taking over. */
+    TWEEZER_BOTTOM("Tweezer Bottom", "TWEEZER B"),
 
     /**
-     * Directional bias a pattern alert should suggest when the setup fires without a side of its
-     * own. Expressed as a property rather than a `when` at each call site so that adding a setup
-     * does not break unrelated code.
+     * Cross-shaped indecision bar interrupting a trend. Emits a chart zone only and never a
+     * directional signal, because a standard doji names no side — see `DojiDetector`.
      */
-    val suggestsSellBias: Boolean
-        get() = this == KL_STRATEGY
+    DOJI("Doji (Indecision)", "DOJI"),
+
+    /** T-shaped doji with a long lower shadow at the low of a decline. */
+    DRAGONFLY_DOJI("Dragonfly Doji", "DRAGONFLY"),
+
+    /** Inverted-T doji with a long upper shadow at the high of an advance. */
+    GRAVESTONE_DOJI("Gravestone Doji", "GRAVESTONE", suggestsSellBias = true);
 }
 
 /**
