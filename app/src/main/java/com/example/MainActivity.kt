@@ -469,37 +469,6 @@ class MainActivity : ComponentActivity() {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-
-/**
- * Requests POST_NOTIFICATIONS once per process, on first composition.
- *
- * Deliberately fire-and-forget: the result is not stored and nothing is gated on it. If the user
- * declines, the app carries on exactly as before — [com.example.data.notifications.TradeNotificationManager]
- * already checks the permission before every post, and the Signals screen still offers the toggle
- * that re-asks. Nagging on every launch is how an app gets its notifications turned off in system
- * settings, which is the one state that cannot be recovered from in-app.
- *
- * Below Android 13 there is no runtime permission to request and this does nothing.
- */
-@Composable
-private fun RequestNotificationPermissionOnce() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-    val context = LocalContext.current
-    val launcher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { /* Nothing to do either way; the manager re-checks before it posts. */ }
-
-    LaunchedEffect(Unit) {
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-        // Only asked when not already held. The system itself stops showing the dialog after the
-        // user has declined twice, so this cannot become a loop.
-        if (!granted) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
-    }
-}
-
 @Composable
 fun PaperPulseApp(
     isDarkTheme: Boolean,
@@ -1423,5 +1392,35 @@ fun PaperPulseApp(
                 onDismiss = { showSentimentDialog = false }
             )
         }
+    }
+}
+
+/**
+ * Requests POST_NOTIFICATIONS once per process, on first composition.
+ *
+ * Deliberately fire-and-forget: the result is not stored and nothing is gated on it. If the user
+ * declines, the app carries on exactly as before — [com.example.data.notifications.TradeNotificationManager]
+ * already checks the permission before every post, and the Signals screen still offers the toggle
+ * that re-asks. Nagging on every launch is how an app gets its notifications turned off in system
+ * settings, which is the one state that cannot be recovered from in-app.
+ *
+ * Below Android 13 there is no runtime permission to request and this does nothing.
+ */
+@Composable
+private fun RequestNotificationPermissionOnce() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Nothing to do either way; the manager re-checks before it posts. */ }
+
+    LaunchedEffect(Unit) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        // Only asked when not already held. The system itself stops showing the dialog after the
+        // user has declined twice, so this cannot become a loop.
+        if (!granted) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }
