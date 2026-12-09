@@ -5,7 +5,6 @@ import com.example.domain.signal.SignalContext
 import com.example.domain.signal.SignalDirection
 import com.example.domain.signal.SignalStrategy
 import com.example.domain.signal.StrategyEvaluator
-import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.signal.Timeframe
 import com.example.domain.signal.TradeSignal
 import java.math.BigDecimal
@@ -30,11 +29,10 @@ class MomentumBreakoutEvaluator : StrategyEvaluator {
         val candles = context.candlesByTimeframe[tf] ?: return null
         if (candles.size < 38) return null
 
-        val closes = candles.map { it.close }
-        val sma10 = TechnicalIndicators.sma(closes, 10)
-        val sma30 = TechnicalIndicators.sma(closes, 30)
-        val rsi14 = TechnicalIndicators.rsi(closes, 14)
-        val atr14 = TechnicalIndicators.atr(candles, 14)
+        val sma10 = context.indicators.sma(tf, 10)
+        val sma30 = context.indicators.sma(tf, 30)
+        val rsi14 = context.indicators.rsi(tf, 14)
+        val atr14 = context.indicators.atr(tf, 14)
 
         val idx = candles.lastIndex
         val last = candles[idx]

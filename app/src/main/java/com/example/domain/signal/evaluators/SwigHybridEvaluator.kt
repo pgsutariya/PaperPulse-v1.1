@@ -26,10 +26,9 @@ class SwigHybridEvaluator : StrategyEvaluator {
         if (ltfCandles.size < 24) return null
 
         val (htf, htfCandles) = htfPair
-        val htfCloses = htfCandles.map { it.close }
-        val htfEma50 = TechnicalIndicators.ema(htfCloses, 50)
-        val htfEma21 = TechnicalIndicators.ema(htfCloses, 21)
-        val htfRsi = TechnicalIndicators.rsi(htfCloses, 14)
+        val htfEma50 = context.indicators.ema(htf, 50)
+        val htfEma21 = context.indicators.ema(htf, 21)
+        val htfRsi = context.indicators.rsi(htf, 14)
 
         val htfLast = htfCandles.lastIndex
         val htfClose = htfCandles[htfLast].close
@@ -44,11 +43,10 @@ class SwigHybridEvaluator : StrategyEvaluator {
             else -> return null
         }
 
-        val ltfCloses = ltfCandles.map { it.close }
-        val ltfEma9 = TechnicalIndicators.ema(ltfCloses, 9)
-        val ltfEma21 = TechnicalIndicators.ema(ltfCloses, 21)
-        val ltfRsi = TechnicalIndicators.rsi(ltfCloses, 14)
-        val ltfAtr = TechnicalIndicators.atr(ltfCandles, 14)
+        val ltfEma9 = context.indicators.ema(Timeframe.M15, 9)
+        val ltfEma21 = context.indicators.ema(Timeframe.M15, 21)
+        val ltfRsi = context.indicators.rsi(Timeframe.M15, 14)
+        val ltfAtr = context.indicators.atr(Timeframe.M15, 14)
         // Session-anchored VWAP (resets each trading day) instead of an arbitrary rolling window.
         val ltfVwap = AdvancedIndicators.vwapWithBands(ltfCandles, context.segment).map { it?.vwap }
 

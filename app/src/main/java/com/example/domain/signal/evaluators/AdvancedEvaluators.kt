@@ -17,7 +17,6 @@ import com.example.domain.signal.SignalContext
 import com.example.domain.signal.SignalDirection
 import com.example.domain.signal.SignalStrategy
 import com.example.domain.signal.StrategyEvaluator
-import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.signal.Timeframe
 import com.example.domain.signal.TradeSignal
 import com.example.domain.signal.evaluators.SignalBuilders.fmt
@@ -47,8 +46,7 @@ class EmaCrossRetestEvaluator(private val style: TradingStyle) : StrategyEvaluat
             val t2 = setup.targets.firstOrNull { it.ratio == 2.0 }?.price ?: continue
 
             // Trend filter: 9/21 setups aligned with EMA 200 (when available) get more confidence.
-            val closes = candles.map { it.close }
-            val ema200 = TechnicalIndicators.ema(closes, 200)[candles.lastIndex]
+            val ema200 = context.indicators.ema(tf, 200)[candles.lastIndex]
             val isLong = setup.direction == SignalDirection.LONG
             val trendAligned = ema200 == null || (if (isLong) entry > ema200 else entry < ema200)
             val confidence = when {
@@ -118,7 +116,7 @@ class SmcIctEvaluator : StrategyEvaluator {
             val reacted = if (bullish) last.close > last.open else last.close < last.open
             if (!reacted) continue
 
-            val atr = TechnicalIndicators.atr(candles, 14).lastOrNull() ?: continue
+            val atr = context.indicators.atr(tf, 14).lastOrNull() ?: continue
             val sweepIdx = mdr.sweepIndex ?: continue
             val sweepCandle = candles[sweepIdx]
             val entry = last.close
@@ -166,7 +164,7 @@ class TrapReversalEvaluator : StrategyEvaluator {
             val swings = AdvancedIndicators.swingPoints(candles, 3, 3)
             val trap = SmcAnalyzer.traps(candles, swings).lastOrNull() ?: continue
             if (trap.trapIndex != candles.lastIndex) continue
-            val atr = TechnicalIndicators.atr(candles, 14).lastOrNull() ?: continue
+            val atr = context.indicators.atr(tf, 14).lastOrNull() ?: continue
             val bullTrap = trap.kind == TrapKind.BULL_TRAP
             val extreme = if (bullTrap) {
                 candles.subList(trap.breakIndex, trap.trapIndex + 1).maxOf { it.high }
@@ -215,7 +213,7 @@ class PivotBreakoutEvaluator : StrategyEvaluator {
             val pv = AdvancedIndicators.previousPeriodPivots(candles, context.segment, PivotPeriod.DAILY) ?: continue
             val last = candles.last()
             val prev = candles[candles.lastIndex - 1]
-            val atr = TechnicalIndicators.atr(candles, 14).lastOrNull() ?: continue
+            val atr = context.indicators.atr(tf, 14).lastOrNull() ?: continue
             val volOk = AdvancedIndicators.isVolumeAboveMa(candles, candles.lastIndex)
             val levels = pv.namedLevels().sortedBy { it.second }
             val crossedUp = levels.lastOrNull { (_, lvl) -> prev.close <= lvl && last.close > lvl }
@@ -265,7 +263,7 @@ class QuantMeanReversionEvaluator : StrategyEvaluator {
         for (tf in tfs) {
             val candles = context.candlesByTimeframe[tf].orEmpty()
             if (candles.size < 80) continue
-            val closes = candles.map { it.close }
+            val closes = context.indicators.closes(tf)
             val z = AdvancedIndicators.zScore(closes, 20)
             val zNow = z.last() ?: continue
             val zPrev = z[z.lastIndex - 1] ?: continue
@@ -274,9 +272,9 @@ class QuantMeanReversionEvaluator : StrategyEvaluator {
             val long = zPrev < -2.0 && zNow > -2.0
             val short = zPrev > 2.0 && zNow < 2.0
             if (!long && !short) continue
-            val sma = TechnicalIndicators.sma(closes, 20).last() ?: continue
-            val bb = TechnicalIndicators.bollingerBands(closes, 20, 1.0).last() ?: continue
-            val atr = TechnicalIndicators.atr(candles, 14).lastOrNull() ?: continue
+            val sma = context.indicators.sma(tf, 20).last() ?: continue
+            val bb = context.indicators.bollingerBands(tf, 20, 1.0).last() ?: continue
+            val atr = context.indicators.atr(tf, 14).lastOrNull() ?: continue
             val entry = closes.last()
             val recent = candles.takeLast(5)
             val sl = if (long) recent.minOf { it.low } - 0.25 * atr else recent.maxOf { it.high } + 0.25 * atr
@@ -312,7 +310,7 @@ class QuantBreakoutEvaluator : StrategyEvaluator {
         for (tf in tfs) {
             val candles = context.candlesByTimeframe[tf].orEmpty()
             if (candles.size < 80) continue
-            val closes = candles.map { it.close }
+            val closes = context.indicators.closes(tf)
             val bw = AdvancedIndicators.bollingerBandwidth(closes, 20, 2.0)
             val squeezeRecently = (1..5).any { back ->
                 val idx = bw.size - 1 - back
@@ -327,7 +325,7 @@ class QuantBreakoutEvaluator : StrategyEvaluator {
             if ((!up && !down) || !volOk) continue
             val hurst = AdvancedIndicators.hurstExponent(closes.takeLast(128))
             if (hurst != null && hurst < 0.45) continue
-            val atr = TechnicalIndicators.atr(candles, 14).lastOrNull() ?: continue
+            val atr = context.indicators.atr(tf, 14).lastOrNull() ?: continue
             val entry = last.close
             val sl = if (up) max(dc.middle, entry - 2.0 * atr) else min(dc.middle, entry + 2.0 * atr)
             val risk = abs(entry - sl)

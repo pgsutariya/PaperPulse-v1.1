@@ -8,7 +8,6 @@ import com.example.domain.signal.SignalContext
 import com.example.domain.signal.SignalDirection
 import com.example.domain.signal.SignalStrategy
 import com.example.domain.signal.StrategyEvaluator
-import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.signal.Timeframe
 import com.example.domain.signal.TradeSignal
 import com.example.domain.strategy.GrowthvistaConfluenceEngine
@@ -136,10 +135,10 @@ class QuantDeskAlphaEvaluator : StrategyEvaluator {
         val lastClose = closes[lastIdx]
         if (lastClose <= 0.0) return null
 
-        val ema9 = TechnicalIndicators.ema(closes, 9).getOrNull(lastIdx) ?: return null
-        val ema21 = TechnicalIndicators.ema(closes, 21).getOrNull(lastIdx) ?: return null
-        val rsi14 = TechnicalIndicators.rsi(closes, 14).getOrNull(lastIdx) ?: 50.0
-        val atr14 = TechnicalIndicators.atr(candles, 14).getOrNull(lastIdx)
+        val ema9 = context.indicators.ema(tf, 9).getOrNull(lastIdx) ?: return null
+        val ema21 = context.indicators.ema(tf, 21).getOrNull(lastIdx) ?: return null
+        val rsi14 = context.indicators.rsi(tf, 14).getOrNull(lastIdx) ?: 50.0
+        val atr14 = context.indicators.atr(tf, 14).getOrNull(lastIdx)
             ?.takeIf { it > 0.0 } ?: (lastClose * 0.008)
 
         // 1. Kaufman Efficiency Ratio (ER over 10 bars)

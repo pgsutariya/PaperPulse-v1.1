@@ -21,13 +21,12 @@ class ScalpStrategyEvaluator : StrategyEvaluator {
             val candles = context.candlesByTimeframe[tf].orEmpty()
             if (candles.size < 52) continue
 
-            val closes = candles.map { it.close }
-            val ema9 = TechnicalIndicators.ema(closes, 9)
-            val ema21 = TechnicalIndicators.ema(closes, 21)
-            val ema50 = TechnicalIndicators.ema(closes, 50)
-            val rsi = TechnicalIndicators.rsi(closes, 14)
-            val stoch = TechnicalIndicators.stochastic(candles, 14, 3)
-            val atr = TechnicalIndicators.atr(candles, 14)
+            val ema9 = context.indicators.ema(tf, 9)
+            val ema21 = context.indicators.ema(tf, 21)
+            val ema50 = context.indicators.ema(tf, 50)
+            val rsi = context.indicators.rsi(tf, 14)
+            val stoch = context.indicators.stochastic(tf, 14, 3)
+            val atr = context.indicators.atr(tf, 14)
 
             val last = candles.lastIndex
             val prev = last - 1

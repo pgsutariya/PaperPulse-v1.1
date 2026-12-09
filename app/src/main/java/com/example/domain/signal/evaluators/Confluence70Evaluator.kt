@@ -38,15 +38,18 @@ class Confluence70Evaluator : StrategyEvaluator {
             .firstNotNullOfOrNull { tf -> context.candlesByTimeframe[tf]?.takeIf { it.size >= 25 } }
             ?: candles
 
-        val closes = candles.map { it.close }
-        val sma5 = TechnicalIndicators.sma(closes, 5)
-        val sma8 = TechnicalIndicators.sma(closes, 8)
-        val sma13 = TechnicalIndicators.sma(closes, 13)
-        val sma20 = TechnicalIndicators.sma(closes, 20)
-        val ema50 = TechnicalIndicators.ema(closes, 50)
-        val ema200 = if (closes.size >= 200) TechnicalIndicators.ema(closes, 200) else TechnicalIndicators.ema(closes, minOf(100, closes.size - 1))
-        val rsi14 = TechnicalIndicators.rsi(closes, 14)
-        val atr14 = TechnicalIndicators.atr(candles, 14)
+        val closes = context.indicators.closes(entryTf)
+        val sma5 = context.indicators.sma(entryTf, 5)
+        val sma8 = context.indicators.sma(entryTf, 8)
+        val sma13 = context.indicators.sma(entryTf, 13)
+        val sma20 = context.indicators.sma(entryTf, 20)
+        val ema50 = context.indicators.ema(entryTf, 50)
+        val ema200 = context.indicators.ema(
+            entryTf,
+            if (closes.size >= 200) 200 else minOf(100, closes.size - 1)
+        )
+        val rsi14 = context.indicators.rsi(entryTf, 14)
+        val atr14 = context.indicators.atr(entryTf, 14)
 
         val idx = candles.lastIndex
         val last = candles[idx]

@@ -5,7 +5,6 @@ import com.example.domain.signal.SignalContext
 import com.example.domain.signal.SignalDirection
 import com.example.domain.signal.SignalStrategy
 import com.example.domain.signal.StrategyEvaluator
-import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.signal.Timeframe
 import com.example.domain.signal.TradeSignal
 import java.math.BigDecimal
@@ -36,9 +35,8 @@ class NclTradingEvaluator : StrategyEvaluator {
         val narrow = candles[idx - 1]
         val mother = candles[idx - 2]
 
-        val closes = candles.map { it.close }
-        val ema20 = TechnicalIndicators.ema(closes, 20)[idx] ?: return null
-        val atr = TechnicalIndicators.atr(candles, 14)[idx]?.takeIf { it > 0.0 }
+        val ema20 = context.indicators.ema(tf, 20)[idx] ?: return null
+        val atr = context.indicators.atr(tf, 14)[idx]?.takeIf { it > 0.0 }
             ?: ((breakout.high - breakout.low).coerceAtLeast(breakout.close * 0.004))
 
         val narrowRange = narrow.high - narrow.low
