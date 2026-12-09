@@ -1,6 +1,7 @@
 package com.example.data.engine
 
 import androidx.room.withTransaction
+import com.example.data.feed.live.FeedType
 import com.example.data.local.InstrumentDao
 import com.example.data.local.InstrumentEntity
 import com.example.data.local.OrderDao
@@ -14,6 +15,7 @@ import com.example.domain.audio.AudioCueEvent
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.ExitReason
+import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderSide
 import com.example.domain.model.OrderStatus
 import com.example.domain.model.OrderType
@@ -307,8 +309,33 @@ class ExecutionEngine private constructor(
     }
 
     /**
+     * Whether a stored LTP for [segment] may be treated as a fillable price right now.
+     *
+     * Tick-driven evaluation needs no such test: a tick is a price someone just quoted. The stored
+     * `instruments.ltp` column is different — it persists across restarts, so out of hours it holds
+     * the last close, and anything that fills against it is filling at a price that no longer
+     * exists. A BUY LIMIT placed on Saturday above Friday's close would otherwise fill within one
+     * second of being placed, and a pending MARKET order always would.
+     *
+     * A simulated segment stays eligible: the simulator keeps generating fresh prices after the
+     * close on purpose, so paper trading in the evening is the feature working, not a stale read.
+     */
+    private fun acceptsStoredPrice(segment: MarketSegment, nowMillis: Long): Boolean {
+        if (segment in marketDataRepository.suspendedSegments.value) return false
+        if (MarketClock.isExchangeOpenForSignals(segment, nowMillis)) return true
+        val status = marketDataRepository.segmentStatuses.value[segment] ?: return false
+        return status.isEnabled && status.activeFeedType == FeedType.SIMULATED
+    }
+
+    /**
      * Immediately reconciles a single open position's SL / Target / Trailing risk controls against
      * the latest stored LTP (e.g., right after the user edits SL/Target on a running position).
+     *
+     * Deliberately not gated by [acceptsStoredPrice], unlike the heartbeat. This runs once, in
+     * response to the user setting a level while looking at the price it is measured against, and
+     * triggering a level the current price already breaches is what a broker does too. Gating it
+     * would also put a wall-clock read on a user action, which is the flake the `squareOffClock`
+     * in TradingRepository exists to avoid.
      */
     suspend fun reconcileOpenPosition(
         positionId: String,
@@ -413,10 +440,18 @@ class ExecutionEngine private constructor(
 
             // Heartbeat reconciliation: ensure no open position or pending entry stays stuck if an
             // LTP update arrived via DB sync/quote refresh or a transient tick was dropped.
-            val suspended = marketDataRepository.suspendedSegments.value
+            //
+            // Gated by [acceptsStoredPrice] rather than by the feed-health check alone. This loop
+            // runs every second whether or not a market is open, and it reads the stored LTP, so
+            // without the gate a closed exchange's last close becomes a fillable price all night
+            // and all weekend. The square-off and expiry passes above are deliberately left
+            // ungated: options square off at 15:40, past the exchange window this check uses.
+            val tradeableSegments = MarketSegment.entries
+                .filter { acceptsStoredPrice(it, nowMillis) }
+                .toSet()
             val remainingOpen = positionDao.getAllOnce()
             for (pos in remainingOpen) {
-                if (pos.segment in suspended) continue
+                if (pos.segment !in tradeableSegments) continue
                 val instrument = instrumentDao.getBySymbol(pos.symbol) ?: continue
                 if (instrument.ltp <= BigDecimal.ZERO) continue
                 evaluatePositionRisk(pos, instrument, instrument.ltp, config, nowMillis)
@@ -425,7 +460,7 @@ class ExecutionEngine private constructor(
             val remainingPendingEntries = orderDao.getByStatus(OrderStatus.PENDING)
                 .filter { it.legRole == null || it.legRole == "ENTRY" }
             for (order in remainingPendingEntries) {
-                if (order.segment in suspended) continue
+                if (order.segment !in tradeableSegments) continue
                 val instrument = instrumentDao.getBySymbol(order.symbol) ?: continue
                 if (instrument.ltp <= BigDecimal.ZERO) continue
                 tryFillPendingEntry(order, instrument, instrument.ltp, config, nowMillis)

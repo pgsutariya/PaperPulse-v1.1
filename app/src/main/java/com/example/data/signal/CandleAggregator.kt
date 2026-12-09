@@ -174,6 +174,44 @@ class CandleAggregator @Inject constructor(
         return completedEvents
     }
 
+    /**
+     * Closes any in-progress bar for [symbol] whose bucket has elapsed by [nowMillis], without
+     * opening a new one, and returns what was closed.
+     *
+     * [onTick] only finalizes a bar when a later tick arrives, so the bar a session ends on is
+     * closed by the first tick after the close. Callers that stop feeding ticks out of hours need
+     * this instead: without it the 15:15-15:30 bar is never appended to history, never persisted,
+     * and never emitted, and it surfaces a day late when the next session's first tick finally
+     * rolls the bucket. Aggregating those post-close ticks normally is not the answer, because
+     * `bucketStart` is a plain modulo grid with no notion of a session, so each one would open a
+     * phantom bar at 15:45, 16:00, and on through the evening.
+     */
+    fun sealElapsedBars(symbol: String, nowMillis: Long): List<CompletedCandleEvent> {
+        val lock = symbolLocks.computeIfAbsent(symbol) { Any() }
+        val segment = symbolSegments[symbol]
+        val completedEvents = mutableListOf<CompletedCandleEvent>()
+
+        synchronized(lock) {
+            val tfActive = currentBars[symbol] ?: return emptyList()
+            val tfHistory = closedHistory.getOrPut(symbol) { mutableMapOf() }
+
+            for (tf in Timeframe.entries) {
+                val existing = tfActive[tf] ?: continue
+                if (SessionCalendar.bucketStart(tf, nowMillis, segment) <= existing.bucketStartMillis) continue
+                val finalized = existing.toImmutable()
+                appendClosedLocked(tfHistory.getOrPut(tf) { ArrayDeque() }, finalized)
+                completedEvents.add(CompletedCandleEvent(symbol, tf, finalized))
+                if (!tf.isSubMinute) {
+                    persistCandleAsync(symbol, tf, finalized)
+                }
+                tfActive.remove(tf)
+            }
+        }
+
+        completedEvents.forEach { _completedCandles.tryEmit(it) }
+        return completedEvents
+    }
+
     fun getCandles(symbol: String, includeInProgress: Boolean = false): Map<Timeframe, List<Candle>> {
         val lock = symbolLocks.computeIfAbsent(symbol) { Any() }
         synchronized(lock) {

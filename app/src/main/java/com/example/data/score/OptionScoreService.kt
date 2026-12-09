@@ -65,12 +65,13 @@ class OptionScoreService @Inject constructor(
         /**
          * This row read back as a [CompositeScore], so the pure readers can be used on stored data.
          *
-         * [CompositeScore.votes] comes back empty, which is the one lossy part: the individual
-         * factor votes are not persisted, only the rendered [breakdown] and the already-computed
-         * [strength]. Nothing downstream of here reads votes — [com.example.domain.score.ChainSniper]
-         * and [com.example.domain.options.FnoStructurePlan] both work from the score, the strength
-         * and the geometry — so the loss is real but not felt. Anything that does need them has to
-         * score a live snapshot.
+         * [CompositeScore.votes] is reconstructed from the persisted [breakdown] string rather
+         * than stored directly, so factor-level readers such as
+         * [com.example.domain.score.ChainSniper] see the same panel a live read would. The
+         * reconstruction is lossy in one way only: [breakdown] renders each vote to two decimals
+         * while the live value carries three, so a vote sitting exactly on a gate's boundary can
+         * round across it. A row whose breakdown is blank or unparseable yields no votes, and the
+         * factor-level readers decline rather than guess.
          */
         fun chainRead(): CompositeScore = CompositeScore(
             score = score,

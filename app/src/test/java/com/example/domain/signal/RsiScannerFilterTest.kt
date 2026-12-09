@@ -333,4 +333,28 @@ class RsiScannerFilterTest {
         assertEquals("Explicit RSI rule must bypass global OB/OS filter when enabled", 1, hits.size)
         assertEquals(0, engine.rsiFilteredCount.value)
     }
+
+    @Test
+    fun `the unavailable reading never filters anything out`() {
+        // SignalRepository returns this instead of computing RSI when the filter is switched off,
+        // so it has to be inert: no value to show, and passes = true so nothing is dropped on the
+        // strength of a reading that was never taken.
+        val unavailable = RsiFilterEvaluation.UNAVAILABLE
+
+        assertTrue(unavailable.passes)
+        assertNull(unavailable.rsiValue)
+        assertNull(unavailable.badgeLabel)
+        assertFalse(unavailable.bypassed)
+        assertFalse("UNAVAILABLE is not an extreme, so no bypass rule applies", unavailable.isExtreme)
+        assertEquals(RsiZone.UNAVAILABLE, unavailable.zone)
+    }
+
+    @Test
+    fun `too few candles yields the same inert reading as a disabled filter`() {
+        val config = RsiScannerFilterConfig(enabled = true, period = 14)
+        // 14 closes for a 14-period RSI is one short: `closes.size <= period` bails out.
+        val evaluation = RsiScannerFilter.evaluate(List(14) { 100.0 + it }, config)
+
+        assertEquals(RsiFilterEvaluation.UNAVAILABLE, evaluation)
+    }
 }

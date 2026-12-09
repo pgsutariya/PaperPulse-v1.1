@@ -149,10 +149,11 @@ object ChainSniper {
         val direction = if (score.score > 0) 1 else -1
 
         // Agreement is judged from the votes themselves rather than from the blended strength
-        // figure — see [MAX_DISSENTING_FACTORS]. A score read back from Room carries no votes, so
-        // this declines, which is the same conservative answer it gives for missing geometry: a
-        // stored row is a number without the panel behind it, and the panel is what is being
-        // checked here.
+        // figure — see [MAX_DISSENTING_FACTORS]. A score read back from Room does carry votes:
+        // OptionScoreService.StoredScore.chainRead reconstructs them from the persisted breakdown
+        // string, so a stored row is checked on the same terms as a live one. A row whose
+        // breakdown cannot be parsed yields no votes and declines here, which is the same
+        // conservative answer this gives for missing geometry.
         val opinionated = score.votes.values.filter { abs(it) >= CompositeScoreEngine.OPINIONATED_VOTE }
         if (opinionated.size < MIN_OPINIONATED_FACTORS) return null
         if (opinionated.count { it * direction < 0.0 } > MAX_DISSENTING_FACTORS) return null

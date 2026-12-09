@@ -16,6 +16,7 @@ import com.example.domain.audio.AudioCueEvent
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.Instrument
+import com.example.domain.signal.RsiFilterEvaluation
 import com.example.domain.signal.RsiScannerFilter
 import com.example.domain.signal.RsiScannerFilterConfig
 import com.example.domain.signal.RsiZone
@@ -35,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -155,21 +157,30 @@ class SignalRepository @Inject constructor(
 
         val astroNow = AstroTradingEngine.compute(now)
         val astroCfg = _astroFilterConfig.value
+        // Only snapshot candles and run RSI when the filter is actually on. RsiScannerFilter
+        // computes the whole series before it consults `enabled` (which defaults to false), and
+        // getCandles takes the aggregator's per-symbol lock to copy every timeframe's deque — so
+        // without this guard an off feature cost one lock plus one RSI series per active signal,
+        // on every emission, including the 30-second expiryClock tick.
         val candlesCache = mutableMapOf<String, Map<Timeframe, List<com.example.domain.signal.Candle>>>()
+        fun rsiFor(domain: TradeSignal, isSniper: Boolean): RsiFilterEvaluation {
+            if (!rsiCfg.enabled) return RsiFilterEvaluation.UNAVAILABLE
+            val candlesByTf = candlesCache.getOrPut(domain.symbol) {
+                candleAggregator.getCandles(domain.symbol, includeInProgress = false)
+            }
+            return RsiScannerFilter.evaluateFromMapForSignal(
+                candlesByTimeframe = candlesByTf,
+                signal = domain,
+                config = rsiCfg,
+                isSniper = isSniper
+            )
+        }
 
         livePairs.map { (entity, domain) ->
             val concurring = consensusByKey[domain.symbol to domain.direction] ?: 1
             val astroEval = AstroTradingEngine.evaluateFilterMatch(astroNow, domain.direction, astroCfg)
-            val candlesByTf = candlesCache.getOrPut(domain.symbol) {
-                candleAggregator.getCandles(domain.symbol, includeInProgress = false)
-            }
             val sniperScore = extractSniperConfidenceScore(domain.reasons)
-            val rsiEval = RsiScannerFilter.evaluateFromMapForSignal(
-                candlesByTimeframe = candlesByTf,
-                signal = domain,
-                config = rsiCfg,
-                isSniper = sniperScore != null
-            )
+            val rsiEval = rsiFor(domain, isSniper = sniperScore != null)
             SignalUiItem(
                 signal = domain,
                 userStatus = entity.userStatus,
@@ -194,7 +205,7 @@ class SignalRepository @Inject constructor(
                 .thenByDescending { it.signal.confidence.rank }
                 .thenByDescending { it.signal.generatedAt.epochSecond }
         )
-    }
+    }.flowOn(Dispatchers.Default)
 
     val savedSignals: Flow<List<SignalUiItem>> = combine(
         savedSignalDao.observeAll(),
@@ -298,13 +309,25 @@ class SignalRepository @Inject constructor(
                 }
                 val tickNowMillis = tick.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
                 val segment = inst?.segment ?: candleAggregator.segmentOf(tick.symbol)
-                if (segment == null || !MarketClock.isExchangeOpenForSignals(segment, tickNowMillis)) {
+
+                val marketOpen = segment != null &&
+                    MarketClock.isExchangeOpenForSignals(segment, tickNowMillis)
+
+                // Out of hours the tick still has one job: closing the bar the session ended on.
+                // onTick only finalizes a bar when a later tick arrives, so dropping post-close
+                // ticks outright left 15:15-15:30 unappended, unpersisted and unemitted until the
+                // next session's first tick rolled the bucket a day later. Sealing closes it
+                // without opening the phantom 15:45 bar that aggregating normally would.
+                if (!marketOpen) {
+                    candleAggregator.sealElapsedBars(tick.symbol, tickNowMillis)
                     return@collect
                 }
+
+                val completed = candleAggregator.onTick(tick)
+
                 // Track active signal performance (T1 / T2 / SL) and remove resolved signals from active noise
                 evaluateActiveSignalOutcomes(tick.symbol, tick.ltp, tickNowMillis)
 
-                val completed = candleAggregator.onTick(tick)
                 if (completed.isNotEmpty() && inst != null) {
                     val now = Instant.ofEpochMilli(tickNowMillis)
                     val prevEval = lastEvalMillis[tick.symbol] ?: 0L
