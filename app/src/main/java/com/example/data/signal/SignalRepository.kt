@@ -86,6 +86,9 @@ class SignalRepository @Inject constructor(
     private val lastEvalMillis = ConcurrentHashMap<String, Long>()
     private val dismissedSignatures = ConcurrentHashMap<String, Long>()
 
+    @Volatile
+    private var lastPruneMillis: Long = 0L
+
     private val historyMutex = Mutex()
     private val historyFetchedAt = ConcurrentHashMap<String, Long>()
 
@@ -291,7 +294,7 @@ class SignalRepository @Inject constructor(
             }
             candleAggregator.warmUpFromDatabaseOrSeed(universe)
             pruneCorruptedSignals()
-            archiveAndPruneExpired(System.currentTimeMillis())
+            archiveAndPruneExpired(System.currentTimeMillis(), force = true)
             universe.forEach { evaluateSymbol(it, Instant.now()) }
             backfillHistory(universe)
         }
@@ -418,7 +421,21 @@ class SignalRepository @Inject constructor(
         }
     }
 
-    private suspend fun archiveAndPruneExpired(nowMillis: Long) {
+    /**
+     * Archives expired signals and retires ones whose exchange has since closed.
+     *
+     * [force] exists because of how often this is reached. It reads the whole signals table twice
+     * and runs two market-hours checks per row, and [evaluateSymbol] used to call it
+     * unconditionally — so a startup pass over the instrument universe did that once per
+     * instrument, and the tick path did it again every [MIN_EVAL_INTERVAL_MS] per ticking symbol.
+     * Nothing downstream needs it to be that fresh: [activeSignals] filters expired signals out of
+     * what the user sees on its own, and an outcome that resolves on a tick is archived there and
+     * then. So the periodic callers coalesce to one pass per [PRUNE_INTERVAL_MS], while the two
+     * places a user is waiting on the result — a manual refresh and app start — force it.
+     */
+    private suspend fun archiveAndPruneExpired(nowMillis: Long, force: Boolean = false) {
+        if (!force && nowMillis - lastPruneMillis < PRUNE_INTERVAL_MS) return
+        lastPruneMillis = nowMillis
         val expired = signalDao.getExpired(nowMillis)
         for (entity in expired) {
             if (entity.userStatus != "DISMISSED") {
@@ -495,7 +512,7 @@ class SignalRepository @Inject constructor(
         universe.forEach { instrumentCache[it.symbol] = it }
         candleAggregator.warmUpFromDatabaseOrSeed(universe)
         val now = Instant.now()
-        archiveAndPruneExpired(now.toEpochMilli())
+        archiveAndPruneExpired(now.toEpochMilli(), force = true)
         universe.forEach { evaluateSymbol(it, now) }
     }
 
@@ -610,9 +627,8 @@ class SignalRepository @Inject constructor(
         "${signal.symbol}|${signal.strategy.name}|${signal.direction.name}"
 
     private fun extractSniperConfidenceScore(reasons: List<String>): Int? {
-        val regex = Regex("""Confidence Score:\s*(\d{2,3})/100""")
         for (reason in reasons) {
-            val match = regex.find(reason)
+            val match = SNIPER_SCORE_REGEX.find(reason)
             if (match != null) {
                 return match.groupValues[1].toIntOrNull()
             }
@@ -621,7 +637,19 @@ class SignalRepository @Inject constructor(
     }
 
     companion object {
+        /**
+         * Compiled once, not once per signal.
+         *
+         * [extractSniperConfidenceScore] is called for every signal in every emission of
+         * [activeSignals], and that flow re-emits on each signal write, on each saved-signal
+         * change, and unconditionally every 30 seconds from [expiryClock]. Building the Pattern
+         * inside the function meant recompiling this regex tens of times per emission to read a
+         * number out of a string.
+         */
+        private val SNIPER_SCORE_REGEX = Regex("""Confidence Score:\s*(\d{2,3})/100""")
+
         private const val MIN_EVAL_INTERVAL_MS = 3_000L
+        private const val PRUNE_INTERVAL_MS = 30_000L
         private const val DISMISS_COOLDOWN_MS = 15 * 60_000L
         private const val HISTORY_TTL_MS = 5 * 60_000L
         private const val BACKFILL_THROTTLE_MS = 400L
