@@ -45,8 +45,9 @@ class DoubleConfirmationEvaluator : StrategyEvaluator {
             val ema50 = context.indicators.ema(ltf, 50)
             val rsi = context.indicators.rsi(ltf, 14)
             val macd = context.indicators.macd(ltf)
-            // Rolling 60-bar VWAP, not a series over the whole timeframe, so it stays a direct call.
-            val vwap = TechnicalIndicators.vwap(ltfCandles.takeLast(60))
+            // Session-anchored, not the last 60 bars: on H1, one of this evaluator's execution
+            // timeframes, 60 bars reached back about nine trading days.
+            val sessionVwap = context.indicators.sessionVwap(ltf)
             val atr = context.indicators.atr(ltf, 14)
 
             val lastIdx = ltfCandles.lastIndex
@@ -58,7 +59,7 @@ class DoubleConfirmationEvaluator : StrategyEvaluator {
             val r = rsi[lastIdx] ?: continue
             val m = macd[lastIdx] ?: continue
             val mPrev = macd[lastIdx - 1] ?: continue
-            val vw = vwap.lastOrNull() ?: last.close
+            val vw = sessionVwap.lastOrNull()?.vwap ?: last.close
             val atrVal = (atr[lastIdx] ?: (last.high - last.low)).coerceAtLeast(last.close * 0.002)
 
             val avgVol = ltfCandles.subList(lastIdx - 20, lastIdx).map { it.volume.coerceAtLeast(1.0) }.average().coerceAtLeast(1.0)
@@ -176,8 +177,8 @@ class StockOptionsMomentumEvaluator : StrategyEvaluator {
             val ema9 = context.indicators.ema(tf, 9)
             val ema21 = context.indicators.ema(tf, 21)
             val rsi = context.indicators.rsi(tf, 14)
-            // Rolling 50-bar VWAP, not a series over the whole timeframe, so it stays a direct call.
-            val vwap = TechnicalIndicators.vwap(candles.takeLast(50))
+            // Session-anchored, not the last 50 bars, which on M15 spans about two sessions.
+            val sessionVwap = context.indicators.sessionVwap(tf)
             val atr = context.indicators.atr(tf, 14)
 
             val lastIdx = candles.lastIndex
@@ -186,7 +187,7 @@ class StockOptionsMomentumEvaluator : StrategyEvaluator {
             val e9 = ema9[lastIdx] ?: continue
             val e21 = ema21[lastIdx] ?: continue
             val r = rsi[lastIdx] ?: continue
-            val vw = vwap.lastOrNull() ?: curr.close
+            val vw = sessionVwap.lastOrNull()?.vwap ?: curr.close
             val atrVal = (atr[lastIdx] ?: (curr.high - curr.low)).coerceAtLeast(curr.close * 0.02)
 
             val avgVol = candles.subList((lastIdx - 15).coerceAtLeast(0), lastIdx)
@@ -262,7 +263,7 @@ class DataDrivenQuantEvaluator : StrategyEvaluator {
         val candidateFrames = listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1)
         for (tf in candidateFrames) {
             val candles = context.candlesByTimeframe[tf] ?: continue
-            val snap = DataDrivenTradingEngine.analyze(candles) ?: continue
+            val snap = DataDrivenTradingEngine.analyze(candles, context.segment) ?: continue
             if (snap.regime == DataDrivenRegime.CHOPPY_NOISE || snap.biasDirection == 0) continue
             if (snap.statisticalEdgeScore < 64) continue
 
@@ -333,8 +334,8 @@ class AstroCycleEvaluator : StrategyEvaluator {
             val ema9 = context.indicators.ema(tf, 9)
             val ema21 = context.indicators.ema(tf, 21)
             val rsi = context.indicators.rsi(tf, 14)
-            // Rolling 50-bar VWAP, not a series over the whole timeframe, so it stays a direct call.
-            val vwap = TechnicalIndicators.vwap(candles.takeLast(50))
+            // Session-anchored, not the last 50 bars, which on M15 spans about two sessions.
+            val sessionVwap = context.indicators.sessionVwap(tf)
             val atr = context.indicators.atr(tf, 14)
 
             val lastIdx = candles.lastIndex
@@ -343,7 +344,7 @@ class AstroCycleEvaluator : StrategyEvaluator {
             val e9 = ema9[lastIdx] ?: continue
             val e21 = ema21[lastIdx] ?: continue
             val r = rsi[lastIdx] ?: continue
-            val vw = vwap.lastOrNull() ?: curr.close
+            val vw = sessionVwap.lastOrNull()?.vwap ?: curr.close
             val atrVal = (atr[lastIdx] ?: (curr.high - curr.low)).coerceAtLeast(curr.close * 0.002)
 
             val techBull = curr.close > curr.open && curr.close > e21 && e9 >= e21 * 0.998 && curr.close >= vw * 0.998 && r in 48.0..82.0

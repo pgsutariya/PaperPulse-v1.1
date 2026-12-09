@@ -270,7 +270,7 @@ data class SignalContext(
      * so it stays out of the generated `equals`, `hashCode` and `copy`. A `copy()` therefore gets a
      * fresh cache, which is what you want — the candles it copies may be different ones.
      */
-    val indicators: SignalIndicators by lazy { SignalIndicators(candlesByTimeframe) }
+    val indicators: SignalIndicators by lazy { SignalIndicators(candlesByTimeframe, segment) }
 }
 
 interface StrategyEvaluator {

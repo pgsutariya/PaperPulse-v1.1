@@ -138,6 +138,81 @@ class SignalIndicatorsTest {
         assertTrue(empty.heikinAshi(Timeframe.D1).isEmpty())
     }
 
+    /**
+     * Two NSE sessions of M15 bars: 25 on Monday (09:15-15:30 IST is 03:45-10:00 UTC) and 10 on
+     * Tuesday. Monday trades around 100 and Tuesday around 140, so a VWAP that leaks Monday into
+     * Tuesday is far from one that does not, and the assertions cannot pass by coincidence.
+     */
+    private fun twoSessions(): List<Candle> {
+        val monday = Instant.parse("2026-05-04T03:45:00Z")
+        val tuesday = Instant.parse("2026-05-05T03:45:00Z")
+        fun bar(at: Instant, close: Double, volume: Double) =
+            Candle(at, open = close - 0.5, high = close + 1.0, low = close - 1.0, close = close, volume = volume)
+        val day1 = (0 until 25).map { bar(monday.plusSeconds(it * 900L), 100.0 + (it % 3), 1_000.0) }
+        val day2 = (0 until 10).map { bar(tuesday.plusSeconds(it * 900L), 140.0 + it, 500.0 + it * 50.0) }
+        return day1 + day2
+    }
+
+    @Test
+    fun `session VWAP resets at the open instead of reaching into yesterday`() {
+        val bars = twoSessions()
+        val cache = SignalIndicators(mapOf(Timeframe.M15 to bars), MarketSegment.NSE)
+
+        // Expected: Tuesday's bars only.
+        val tuesday = bars.takeLast(10)
+        val expected = tuesday.sumOf { (it.high + it.low + it.close) / 3.0 * it.volume } /
+            tuesday.sumOf { it.volume }
+        val actual = cache.sessionVwap(Timeframe.M15).last()!!.vwap
+        assertEquals(expected, actual, 1e-9)
+
+        // And the first Tuesday bar is a fresh start: its VWAP is just its own typical price.
+        val firstTuesday = bars[25]
+        assertEquals(
+            (firstTuesday.high + firstTuesday.low + firstTuesday.close) / 3.0,
+            cache.sessionVwap(Timeframe.M15)[25]!!.vwap,
+            1e-9
+        )
+    }
+
+    @Test
+    fun `the rolling window this replaced really did leak the prior session`() {
+        // Pins why the switch was made, not just what it does: the old call over the last 50 bars
+        // pulls Monday in and lands far below anything Tuesday traded at.
+        val bars = twoSessions()
+        val rolling = TechnicalIndicators.vwap(bars.takeLast(50)).last()!!
+        val session = SignalIndicators(mapOf(Timeframe.M15 to bars), MarketSegment.NSE)
+            .sessionVwap(Timeframe.M15).last()!!.vwap
+        val tuesdayLow = bars.takeLast(10).minOf { it.low }
+        assertTrue("rolling VWAP $rolling should sit below Tuesday's range", rolling < tuesdayLow)
+        assertTrue("session VWAP $session should sit inside Tuesday's range", session >= tuesdayLow)
+    }
+
+    @Test
+    fun `session VWAP is cached like everything else and safe on a cold cache`() {
+        val cache = SignalIndicators(mapOf(Timeframe.M15 to twoSessions()), MarketSegment.NSE)
+        val first = cache.sessionVwap(Timeframe.M15)
+        assertSame(first, cache.sessionVwap(Timeframe.M15))
+        assertEquals(35, first.size)
+    }
+
+    @Test
+    fun `the context hands its own segment to the cache`() {
+        val bars = twoSessions()
+        val context = SignalContext(
+            symbol = "NIFTY",
+            segment = MarketSegment.NSE,
+            candlesByTimeframe = mapOf(Timeframe.M15 to bars),
+            currentLtp = BigDecimal("145.00"),
+            now = bars.last().timestamp
+        )
+        val direct = SignalIndicators(mapOf(Timeframe.M15 to bars), MarketSegment.NSE)
+        assertEquals(
+            direct.sessionVwap(Timeframe.M15).last()!!.vwap,
+            context.indicators.sessionVwap(Timeframe.M15).last()!!.vwap,
+            1e-12
+        )
+    }
+
     @Test
     fun `the cache hangs off the context and a copy does not inherit it`() {
         val context = SignalContext(

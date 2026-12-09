@@ -1,5 +1,8 @@
 package com.example.domain.signal
 
+import com.example.domain.analysis.AdvancedIndicators
+import com.example.domain.analysis.VwapPoint
+import com.example.domain.model.MarketSegment
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -23,10 +26,17 @@ import java.util.concurrent.ConcurrentHashMap
  * A cache instance belongs to one [SignalContext] and dies with it, so nothing here needs
  * invalidation: a later evaluation builds a new context around new candles.
  */
-class SignalIndicators(private val candlesByTimeframe: Map<Timeframe, List<Candle>>) {
+class SignalIndicators(
+    private val candlesByTimeframe: Map<Timeframe, List<Candle>>,
+    /**
+     * Decides where a trading day starts for [sessionVwap]. Null falls back to the session
+     * calendar's default, which is only right for a context that has no exchange at all.
+     */
+    private val segment: MarketSegment? = null
+) {
 
     private enum class Kind {
-        CLOSES, SMA, EMA, RSI, ATR, MACD, HEIKIN_ASHI, BOLLINGER, STOCHASTIC, WILLIAMS_R
+        CLOSES, SMA, EMA, RSI, ATR, MACD, HEIKIN_ASHI, BOLLINGER, STOCHASTIC, WILLIAMS_R, SESSION_VWAP
     }
 
     private data class Key(
@@ -129,6 +139,27 @@ class SignalIndicators(private val candlesByTimeframe: Map<Timeframe, List<Candl
         val source = candles(timeframe)
         return memo(Key(Kind.WILLIAMS_R, timeframe, period)) {
             TechnicalIndicators.williamsR(source, period)
+        }
+    }
+
+    /**
+     * VWAP anchored to the start of each trading session, with its σ bands.
+     *
+     * This replaced `vwap(candles.takeLast(50))` and `takeLast(60)` in three evaluators. A fixed
+     * bar count is not a session: on M15, 50 bars is about two sessions, and on H1 — which
+     * DoubleConfirmation reads as its execution timeframe — 60 bars is roughly nine. Those
+     * strategies were comparing price against a "VWAP" anchored days back, while VWAP's whole
+     * meaning as a reference is today's volume-weighted average. Resetting per session (see
+     * [AdvancedIndicators.vwapWithBands]) is what SwigHybrid already did, so the evaluators now
+     * agree on one definition.
+     *
+     * Read the current value as `sessionVwap(tf).lastOrNull()?.vwap`. On the first bar of a new
+     * session it equals that bar's typical price, which is what session VWAP is at the open.
+     */
+    fun sessionVwap(timeframe: Timeframe): List<VwapPoint?> {
+        val source = candles(timeframe)
+        return memo(Key(Kind.SESSION_VWAP, timeframe)) {
+            AdvancedIndicators.vwapWithBands(source, segment, resetEachSession = true)
         }
     }
 

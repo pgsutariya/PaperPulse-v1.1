@@ -1,6 +1,5 @@
 package com.example.domain.signal.evaluators
 
-import com.example.domain.analysis.AdvancedIndicators
 import com.example.domain.signal.SignalConfidence
 import com.example.domain.signal.SignalContext
 import com.example.domain.signal.SignalDirection
@@ -48,7 +47,7 @@ class SwigHybridEvaluator : StrategyEvaluator {
         val ltfRsi = context.indicators.rsi(Timeframe.M15, 14)
         val ltfAtr = context.indicators.atr(Timeframe.M15, 14)
         // Session-anchored VWAP (resets each trading day) instead of an arbitrary rolling window.
-        val ltfVwap = AdvancedIndicators.vwapWithBands(ltfCandles, context.segment).map { it?.vwap }
+        val ltfVwap = context.indicators.sessionVwap(Timeframe.M15)
 
         val ltfLast = ltfCandles.lastIndex
         val ltfClose = ltfCandles[ltfLast].close
@@ -56,7 +55,7 @@ class SwigHybridEvaluator : StrategyEvaluator {
         val ltf21Curr = ltfEma21[ltfLast] ?: return null
         val ltfRsiCurr = ltfRsi[ltfLast] ?: return null
         val ltfAtrCurr = ltfAtr[ltfLast] ?: return null
-        val ltfVwapCurr = ltfVwap.lastOrNull() ?: return null
+        val ltfVwapCurr = ltfVwap.lastOrNull()?.vwap ?: return null
         if (ltfClose <= 0.0 || ltfAtrCurr <= 0.0) return null
 
         val ltfTrigger = when {
