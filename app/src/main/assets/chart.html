@@ -4,14 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <!--
-    This page is granted a native JS bridge (`PaperPulseBridge`), so it must not be allowed to run
-    arbitrary third-party script. The bundled copy of Lightweight Charts next to this file is the
-    normal path; the CDN fallback below is restricted to the two official hosts, and nothing here
-    may open sockets, frames, plugins or navigate away.
+    This page is granted a native JS bridge (`PaperPulseBridge`), so it must never run third-party
+    script. Lightweight Charts is bundled next to this file and there is deliberately no CDN
+    fallback: a remote script would execute with the bridge in scope. If the bundle cannot load,
+    the page reports `onChartFailed` and the app draws its native chart instead.
   -->
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'none';
-                 script-src 'self' file: 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net;
+                 script-src 'self' file: 'unsafe-inline';
                  style-src 'unsafe-inline';
                  img-src data:;
                  connect-src 'none';
@@ -26,8 +26,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background-color: #0B0E11;
-      color: #D1D4DC;
+      background-color: #0B1220;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       -webkit-user-select: none;
       user-select: none;
@@ -38,7 +37,6 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background-color: #0B0E11;
     }
     #chart-container {
       position: absolute;
@@ -46,8 +44,8 @@
       width: 100%;
       height: 100%;
     }
-    /* Synced non-interactive overlay canvas solely for pattern/order-block zone boxes.
-       pointer-events: none guarantees zero gesture interception. */
+    /* Non-interactive overlay canvas for pattern / order-block zone boxes.
+       pointer-events: none guarantees it never intercepts a gesture. */
     #zone-canvas {
       position: absolute;
       inset: 0;
@@ -56,8 +54,7 @@
       pointer-events: none;
       z-index: 5;
     }
-    /* Interactive tap + vertical-drag hit target aligned dynamically to the right-axis
-       last-price label rendered inside Lightweight Charts' own canvas. */
+    /* Tap + vertical-drag hit target aligned to the right-axis last-price label. */
     #last-price-hit {
       position: absolute;
       right: 0;
@@ -71,8 +68,10 @@
       display: none;
     }
   </style>
-  <!-- Bundled TradingView Lightweight Charts v4.2.3 (Apache-2.0), shipped in app/src/main/assets
-       so the chart renders offline. Keep this file and the CDN fallback versions in sync. -->
+  <!-- TradingView Lightweight Charts™ v5.3.0, Apache-2.0. Copyright (c) TradingView, Inc.
+       https://www.tradingview.com/ — see LIGHTWEIGHT_CHARTS_NOTICE.txt next to this file.
+       Taken from the npm tarball for lightweight-charts@5.3.0 after checking its sha512
+       against the registry. -->
   <script src="lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -93,26 +92,66 @@
       const zoneCtx = zoneCanvas.getContext("2d");
       const lastPriceHitEl = document.getElementById("last-price-hit");
 
+      // Numeric values of the library's enums. They are part of its public API and stable, and
+      // using them avoids depending on which enum objects the standalone build happens to export.
+      const LINE_STYLE_SOLID = 0;
+      const LINE_STYLE_DASHED = 2;
+      const CROSSHAIR_NORMAL = 0;
+      const CROSSHAIR_MAGNET = 1;
+      const PRICE_SCALE_NORMAL = 0;
+      const PRICE_SCALE_LOG = 1;
+
+      const THEMES = {
+        dark: {
+          background: "#0B1220",
+          text: "#CBD5E1",
+          grid: "#1E293B",
+          border: "#1E293B",
+          up: "#26A69A",
+          down: "#EF5350",
+          area: "#38BDF8",
+          crosshair: "rgba(148,163,184,0.6)",
+          watermark: "rgba(148,163,184,0.10)"
+        },
+        light: {
+          background: "#F8FAFC",
+          text: "#334155",
+          grid: "#E2E8F0",
+          border: "#E2E8F0",
+          up: "#0F9D82",
+          down: "#E02F3F",
+          area: "#0284C7",
+          crosshair: "rgba(71,85,105,0.6)",
+          watermark: "rgba(71,85,105,0.10)"
+        }
+      };
+
       let chart = null;
       let candleSeries = null;
+      let areaSeries = null;
       let volumeSeries = null;
       let sma20Series = null;
       let renkoBullSeries = null;
       let renkoBearSeries = null;
+      let seriesMarkers = null;
+      let watermark = null;
+      let watermarkText = "";
 
       let candleList = [];
       let candleByTime = new Map();
       let lastCandle = null;
 
+      let themeName = "dark";
+      let chartStyle = "candles";
+      let timeZone = "Asia/Kolkata";
+      let failed = false;
+
       const priceLinesById = new Map();
       const zoneBoxesById = new Map();
+      const lineOverlaysById = new Map();
       const pendingCalls = [];
 
-      // Right price scale vertical drag rescaling state.
-      // Implementation note: Lightweight Charts supports dynamically adjusting price-axis
-      // scaleMargins via chart.priceScale('right').applyOptions({ autoScale: false, scaleMargins }).
-      // Dragging #last-price-hit up/down adjusts top/bottom margins (compressing or expanding the
-      // visible price range smoothly) and forwards raw dy to PaperPulseBridge.onLastPriceLabelDragged(dy).
+      // Right price scale vertical-drag rescaling state.
       let currentScaleTop = 0.08;
       let currentScaleBottom = 0.24;
 
@@ -122,8 +161,14 @@
             bridge[method](...args);
           }
         } catch (_) {
-          // Ignore JS bridge errors in standalone browser previews
+          // Ignore bridge errors in standalone browser previews.
         }
+      }
+
+      function reportFailure(reason) {
+        if (failed) return;
+        failed = true;
+        safeBridge("onChartFailed", String(reason || "unknown"));
       }
 
       function parseJsonArg(arg, fallback) {
@@ -136,33 +181,177 @@
         }
       }
 
-      function createSeries(kind, options) {
-        const LWC = window.LightweightCharts;
-        if (!chart || !LWC) return null;
-        // Support both Lightweight Charts v5 (addSeries(SeriesType, opts)) and v4 (addXxxSeries(opts))
-        if (typeof chart.addSeries === "function") {
-          if (kind === "candlestick" && LWC.CandlestickSeries) {
-            return chart.addSeries(LWC.CandlestickSeries, options);
-          }
-          if (kind === "histogram" && LWC.HistogramSeries) {
-            return chart.addSeries(LWC.HistogramSeries, options);
-          }
-          if (kind === "line" && LWC.LineSeries) {
-            return chart.addSeries(LWC.LineSeries, options);
-          }
-        }
-        if (kind === "candlestick" && typeof chart.addCandlestickSeries === "function") {
-          return chart.addCandlestickSeries(options);
-        }
-        if (kind === "histogram" && typeof chart.addHistogramSeries === "function") {
-          return chart.addHistogramSeries(options);
-        }
-        if (kind === "line" && typeof chart.addLineSeries === "function") {
-          return chart.addLineSeries(options);
-        }
-        return null;
+      function isPoint(p) {
+        return p && Number.isFinite(p.time) && Number.isFinite(p.value);
       }
 
+      // Line data for the library, with gaps that stay gaps.
+      //
+      // A point without a finite value marks a gap. The library keeps such a point as whitespace,
+      // but a line series still draws straight across it from the last value to the next one —
+      // checked against this bundle, not assumed. What it does honour is a per-point colour, which
+      // applies to the segment *starting* at that point. So the last point before each gap is
+      // given a transparent colour: that hides exactly the bridging segment and nothing else.
+      // (Making the first point after the gap transparent instead hides the wrong segment.)
+      // Data must also be strictly ascending, so duplicate times are dropped.
+      const TRANSPARENT = "rgba(0,0,0,0)";
+
+      function toLineData(points) {
+        const out = [];
+        points.forEach(function (p) {
+          if (!p || !Number.isFinite(p.time)) return;
+          if (Number.isFinite(p.value)) {
+            out.push(p.color ? { time: p.time, value: p.value, color: p.color } : { time: p.time, value: p.value });
+          } else {
+            out.push({ time: p.time });
+          }
+        });
+        out.sort(function (a, b) { return a.time - b.time; });
+        const unique = out.filter(function (p, i) { return i === 0 || p.time !== out[i - 1].time; });
+        for (let i = 0; i < unique.length - 1; i++) {
+          if ("value" in unique[i] && !("value" in unique[i + 1])) {
+            unique[i].color = TRANSPARENT;
+          }
+        }
+        return unique;
+      }
+
+      function hexToRgba(colour, alpha) {
+        if (!colour || typeof colour !== "string") return "rgba(41, 98, 255, " + alpha + ")";
+        if (colour.startsWith("rgba(") || colour.startsWith("rgb(")) return colour;
+        let hex = colour.replace("#", "").trim();
+        if (hex.length === 3) {
+          hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+        }
+        if (hex.length !== 6) return "rgba(41, 98, 255, " + alpha + ")";
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        return "rgba(" + r + "," + g + "," + b + "," + alpha + ")";
+      }
+
+      // ---------------------------------------------------------------------------------------
+      // Time axis. The library labels UTCTimestamp values in UTC, so without these formatters an
+      // NSE bar at 09:15 IST is labelled 03:45. Every label is formatted in the exchange's own
+      // zone instead, which Intl also gets right across US daylight-saving changes.
+      // ---------------------------------------------------------------------------------------
+      const formatterCache = new Map();
+
+      function formatter(options) {
+        const key = timeZone + "|" + JSON.stringify(options);
+        let f = formatterCache.get(key);
+        if (!f) {
+          try {
+            f = new Intl.DateTimeFormat("en-GB", Object.assign({ timeZone: timeZone }, options));
+          } catch (_) {
+            f = new Intl.DateTimeFormat("en-GB", options);
+          }
+          formatterCache.set(key, f);
+        }
+        return f;
+      }
+
+      function toDate(time) {
+        if (typeof time === "number") return new Date(time * 1000);
+        if (time && typeof time === "object" && "year" in time) {
+          return new Date(Date.UTC(time.year, time.month - 1, time.day));
+        }
+        return new Date(String(time));
+      }
+
+      function crosshairTimeLabel(time) {
+        const d = toDate(time);
+        return formatter({ day: "2-digit", month: "short", year: "2-digit" }).format(d) + "  " +
+          formatter({ hour: "2-digit", minute: "2-digit", hour12: false }).format(d);
+      }
+
+      function tickMarkLabel(time, tickMarkType) {
+        const d = toDate(time);
+        switch (tickMarkType) {
+          case 0: return formatter({ year: "numeric" }).format(d);
+          case 1: return formatter({ month: "short" }).format(d);
+          case 2: return formatter({ day: "2-digit", month: "short" }).format(d);
+          case 4: return formatter({ hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(d);
+          default: return formatter({ hour: "2-digit", minute: "2-digit", hour12: false }).format(d);
+        }
+      }
+
+      function themeOptions() {
+        const t = THEMES[themeName];
+        return {
+          layout: {
+            background: { color: t.background },
+            textColor: t.text,
+            // The Apache-2.0 licence asks for a link to tradingview.com; this logo provides it.
+            attributionLogo: true
+          },
+          grid: {
+            vertLines: { visible: false },
+            horzLines: { color: t.grid, visible: true }
+          },
+          crosshair: {
+            vertLine: { color: t.crosshair },
+            horzLine: { color: t.crosshair }
+          },
+          rightPriceScale: { borderColor: t.border },
+          timeScale: { borderColor: t.border }
+        };
+      }
+
+      function candleColours() {
+        const t = THEMES[themeName];
+        const hollow = chartStyle === "hollow";
+        return {
+          upColor: hollow ? "rgba(0,0,0,0)" : t.up,
+          downColor: t.down,
+          borderUpColor: t.up,
+          borderDownColor: t.down,
+          wickUpColor: t.up,
+          wickDownColor: t.down
+        };
+      }
+
+      function applyTheme() {
+        if (!chart) return;
+        document.documentElement.style.backgroundColor = THEMES[themeName].background;
+        document.body.style.backgroundColor = THEMES[themeName].background;
+        chart.applyOptions(themeOptions());
+        if (candleSeries) candleSeries.applyOptions(candleColours());
+        if (areaSeries) {
+          const c = THEMES[themeName].area;
+          areaSeries.applyOptions({ lineColor: c, topColor: hexToRgba(c, 0.28), bottomColor: hexToRgba(c, 0.02) });
+        }
+        applyWatermark();
+      }
+
+      function applyChartStyle() {
+        if (!candleSeries || !areaSeries) return;
+        const isArea = chartStyle === "area";
+        candleSeries.applyOptions(Object.assign({ visible: !isArea }, candleColours()));
+        areaSeries.applyOptions({ visible: isArea });
+      }
+
+      function applyWatermark() {
+        const LWC = window.LightweightCharts;
+        if (!chart || !LWC || typeof LWC.createTextWatermark !== "function") return;
+        try {
+          if (watermark) {
+            watermark.detach();
+            watermark = null;
+          }
+          if (!watermarkText) return;
+          watermark = LWC.createTextWatermark(chart.panes()[0], {
+            horzAlign: "center",
+            vertAlign: "center",
+            lines: [{ text: watermarkText, color: THEMES[themeName].watermark, fontSize: 22 }]
+          });
+        } catch (_) {}
+      }
+
+      // ---------------------------------------------------------------------------------------
+      // Zone boxes and the last-price hit target are drawn over the chart by hand, so they have
+      // to be repositioned whenever the chart scrolls, scales or resizes.
+      // ---------------------------------------------------------------------------------------
       function updateLastPriceHitPosition() {
         if (!candleSeries || !lastCandle || !Number.isFinite(lastCandle.close)) {
           lastPriceHitEl.style.display = "none";
@@ -204,7 +393,8 @@
         zoneCtx.clearRect(0, 0, w, h);
         if (zoneBoxesById.size === 0) return;
 
-        const rightAxisWidth = 68;
+        let rightAxisWidth = 68;
+        try { rightAxisWidth = chart.priceScale("right").width() || rightAxisWidth; } catch (_) {}
         const plotW = Math.max(1, w - rightAxisWidth);
         const timeScale = chart.timeScale();
 
@@ -247,18 +437,9 @@
         });
       }
 
-      function hexToRgba(colour, alpha) {
-        if (!colour || typeof colour !== "string") return "rgba(41, 98, 255, " + alpha + ")";
-        if (colour.startsWith("rgba(") || colour.startsWith("rgb(")) return colour;
-        let hex = colour.replace("#", "").trim();
-        if (hex.length === 3) {
-          hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
-        }
-        if (hex.length !== 6) return "rgba(41, 98, 255, " + alpha + ")";
-        const r = parseInt(hex.slice(0, 2), 16);
-        const g = parseInt(hex.slice(2, 4), 16);
-        const b = parseInt(hex.slice(4, 6), 16);
-        return "rgba(" + r + "," + g + "," + b + "," + alpha + ")";
+      function redrawOverlays() {
+        updateLastPriceHitPosition();
+        drawZoneBoxes();
       }
 
       function bindLastPriceHitGestures() {
@@ -273,9 +454,7 @@
           startY = e.clientY;
           lastY = e.clientY;
           dragged = false;
-          try {
-            lastPriceHitEl.setPointerCapture(e.pointerId);
-          } catch (_) {}
+          try { lastPriceHitEl.setPointerCapture(e.pointerId); } catch (_) {}
           e.stopPropagation();
           e.preventDefault();
         });
@@ -286,11 +465,8 @@
           const stepDy = e.clientY - lastY;
           lastY = e.clientY;
 
-          if (!dragged && Math.abs(totalDy) >= 6) {
-            dragged = true;
-          }
+          if (!dragged && Math.abs(totalDy) >= 6) dragged = true;
           if (dragged && chart) {
-            // Rescale right price axis margins smoothly with drag delta
             const h = Math.max(120, containerEl.clientHeight || 360);
             const deltaMargin = (stepDy / h) * 0.45;
             currentScaleTop = Math.max(0.02, Math.min(0.42, currentScaleTop + deltaMargin));
@@ -298,15 +474,11 @@
             try {
               chart.priceScale("right").applyOptions({
                 autoScale: false,
-                scaleMargins: {
-                  top: currentScaleTop,
-                  bottom: currentScaleBottom
-                }
+                scaleMargins: { top: currentScaleTop, bottom: currentScaleBottom }
               });
             } catch (_) {}
             safeBridge("onLastPriceLabelDragged", stepDy);
-            updateLastPriceHitPosition();
-            drawZoneBoxes();
+            redrawOverlays();
           }
           e.stopPropagation();
           e.preventDefault();
@@ -315,14 +487,12 @@
         function finishPointer(e) {
           if (!pointerActive) return;
           pointerActive = false;
-          try {
-            lastPriceHitEl.releasePointerCapture(e.pointerId);
-          } catch (_) {}
+          try { lastPriceHitEl.releasePointerCapture(e.pointerId); } catch (_) {}
 
           if (!dragged && lastCandle && Number.isFinite(lastCandle.close)) {
             const now = Date.now();
             if (now - lastTapMs < 320 && chart) {
-              // Double-tap resets autoScale on the right price axis
+              // Double-tap restores auto-scaling on the right price axis.
               currentScaleTop = 0.08;
               currentScaleBottom = 0.24;
               try {
@@ -343,129 +513,115 @@
         lastPriceHitEl.addEventListener("pointercancel", finishPointer);
       }
 
-      function initChart() {
-        const LWC = window.LightweightCharts;
-        if (!LWC || typeof LWC.createChart !== "function") return false;
-        if (chart) return true;
+      function emitCrosshairBar(bar, isHovering) {
+        if (!bar) return;
+        safeBridge("onCrosshairMove", bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume || 0, isHovering);
+      }
 
-        chart = LWC.createChart(containerEl, {
-          width: containerEl.clientWidth || window.innerWidth || 360,
-          height: containerEl.clientHeight || window.innerHeight || 360
-        });
-
-        chart.applyOptions({
-          layout: {
-            background: { color: "#0B0E11" },
-            textColor: "#D1D4DC"
-          },
-          crosshair: { mode: 0 },
-          grid: {
-            vertLines: { visible: false },
-            horzLines: { visible: false }
-          },
-          rightPriceScale: {
-            borderColor: "#2A2E39",
-            scaleMargins: { top: currentScaleTop, bottom: currentScaleBottom }
-          },
-          timeScale: {
-            borderColor: "#2A2E39",
-            timeVisible: true,
-            secondsVisible: false,
-            rightOffset: 6
-          },
-          handleScale: {
-            axisPressedMouseMove: { time: true, price: true },
-            mouseWheel: true,
-            pinch: true
-          },
-          handleScroll: {
-            mouseWheel: true,
-            pressedMouseMove: true,
-            horzTouchDrag: true,
-            vertTouchDrag: true
-          }
-        });
-
-        candleSeries = createSeries("candlestick", {
-          upColor: "#26A69A",
-          downColor: "#EF5350",
-          borderUpColor: "#26A69A",
-          borderDownColor: "#EF5350",
-          wickUpColor: "#26A69A",
-          wickDownColor: "#EF5350",
-          lastValueVisible: true,
-          priceLineVisible: true
-        });
-
-        volumeSeries = createSeries("histogram", {
-          priceFormat: { type: "volume" },
-          priceScaleId: "volume",
+      // ---------------------------------------------------------------------------------------
+      // Chart construction
+      // ---------------------------------------------------------------------------------------
+      function overlayLineOptions(extra) {
+        return Object.assign({
+          lineWidth: 2,
           lastValueVisible: false,
-          priceLineVisible: false
-        });
+          priceLineVisible: false,
+          crosshairMarkerVisible: false
+        }, extra || {});
+      }
+
+      function initChart() {
+        if (chart) return true;
+        const LWC = window.LightweightCharts;
+        if (!LWC || typeof LWC.createChart !== "function" || typeof LWC.CandlestickSeries === "undefined") {
+          reportFailure("Lightweight Charts did not load");
+          return false;
+        }
+
         try {
+          // autoSize sizes the chart from the container through a ResizeObserver. Creating the
+          // chart with a fixed size measured before the WebView was laid out is a classic way to
+          // end up with a 0x0 chart that never grows — a blank chart.
+          //
+          // Theme colours are applied afterwards by applyTheme(), through applyOptions, which
+          // deep-merges. They must not be Object.assign-ed in here: that merge is shallow, so the
+          // theme's `timeScale` and `rightPriceScale` objects would replace these whole and take
+          // timeVisible, the tick formatter and the scale margins with them.
+          chart = LWC.createChart(containerEl, {
+            autoSize: true,
+            localization: { timeFormatter: crosshairTimeLabel },
+            crosshair: { mode: CROSSHAIR_NORMAL },
+            rightPriceScale: {
+              scaleMargins: { top: currentScaleTop, bottom: currentScaleBottom }
+            },
+            timeScale: {
+              timeVisible: true,
+              secondsVisible: false,
+              rightOffset: 6,
+              tickMarkFormatter: tickMarkLabel
+            },
+            handleScale: {
+              axisPressedMouseMove: { time: true, price: true },
+              mouseWheel: true,
+              pinch: true
+            },
+            handleScroll: {
+              mouseWheel: true,
+              pressedMouseMove: true,
+              horzTouchDrag: true,
+              vertTouchDrag: true
+            }
+          });
+          chart.applyOptions(themeOptions());
+
+          candleSeries = chart.addSeries(LWC.CandlestickSeries, Object.assign({
+            lastValueVisible: true,
+            priceLineVisible: true
+          }, candleColours()));
+
+          const areaColour = THEMES[themeName].area;
+          areaSeries = chart.addSeries(LWC.AreaSeries, {
+            lineColor: areaColour,
+            topColor: hexToRgba(areaColour, 0.28),
+            bottomColor: hexToRgba(areaColour, 0.02),
+            lineWidth: 2,
+            visible: false,
+            lastValueVisible: true,
+            priceLineVisible: false
+          });
+
+          volumeSeries = chart.addSeries(LWC.HistogramSeries, {
+            priceFormat: { type: "volume" },
+            priceScaleId: "volume",
+            lastValueVisible: false,
+            priceLineVisible: false
+          });
           chart.priceScale("volume").applyOptions({
             scaleMargins: { top: 0.78, bottom: 0.0 },
             visible: false
           });
-        } catch (_) {}
 
-        sma20Series = createSeries("line", {
-          color: "#FACC15",
-          lineWidth: 2,
-          lastValueVisible: false,
-          priceLineVisible: false,
-          crosshairMarkerVisible: false
-        });
+          sma20Series = chart.addSeries(LWC.LineSeries, overlayLineOptions({ color: "#FACC15" }));
+          renkoBullSeries = chart.addSeries(LWC.LineSeries, overlayLineOptions({ color: "#00E676" }));
+          renkoBearSeries = chart.addSeries(LWC.LineSeries, overlayLineOptions({ color: "#FF5252" }));
 
-        renkoBullSeries = createSeries("line", {
-          color: "#00E676",
-          lineWidth: 2,
-          lastValueVisible: false,
-          priceLineVisible: false,
-          crosshairMarkerVisible: false
-        });
-
-        renkoBearSeries = createSeries("line", {
-          color: "#FF5252",
-          lineWidth: 2,
-          lastValueVisible: false,
-          priceLineVisible: false,
-          crosshairMarkerVisible: false
-        });
+          if (typeof LWC.createSeriesMarkers === "function") {
+            seriesMarkers = LWC.createSeriesMarkers(candleSeries, []);
+          }
+        } catch (e) {
+          chart = null;
+          reportFailure(e && e.message ? e.message : e);
+          return false;
+        }
 
         chart.subscribeCrosshairMove(function (param) {
-          updateLastPriceHitPosition();
-          drawZoneBoxes();
+          redrawOverlays();
           if (!param || !param.time || !param.point) {
-            if (lastCandle) {
-              safeBridge(
-                "onCrosshairMove",
-                lastCandle.time,
-                lastCandle.open,
-                lastCandle.high,
-                lastCandle.low,
-                lastCandle.close,
-                lastCandle.volume || 0,
-                false
-              );
-            }
+            emitCrosshairBar(lastCandle, false);
             return;
           }
           const t = typeof param.time === "number" ? param.time : Number(param.time);
-          const bar = candleByTime.get(t);
-          if (bar) {
-            safeBridge(
-              "onCrosshairMove",
-              bar.time,
-              bar.open,
-              bar.high,
-              bar.low,
-              bar.close,
-              bar.volume || 0,
-              true
-            );
-          }
+          emitCrosshairBar(candleByTime.get(t), true);
         });
 
         chart.subscribeClick(function (param) {
@@ -485,33 +641,37 @@
           if (logicalRange && Number.isFinite(logicalRange.from) && Number.isFinite(logicalRange.to)) {
             safeBridge("onVisibleRangeChanged", logicalRange.from, logicalRange.to);
           }
-          updateLastPriceHitPosition();
-          drawZoneBoxes();
+          redrawOverlays();
         });
 
-        const handleResize = function () {
-          if (!chart) return;
-          const w = containerEl.clientWidth || window.innerWidth || 360;
-          const h = containerEl.clientHeight || window.innerHeight || 360;
-          chart.applyOptions({ width: w, height: h });
-          updateLastPriceHitPosition();
-          drawZoneBoxes();
-        };
-
+        // The chart resizes itself (autoSize); the hand-drawn overlays still need to follow.
         if (typeof ResizeObserver !== "undefined") {
-          new ResizeObserver(handleResize).observe(rootEl);
+          new ResizeObserver(function () {
+            requestAnimationFrame(redrawOverlays);
+          }).observe(rootEl);
         }
-        window.addEventListener("resize", handleResize);
 
         bindLastPriceHitGestures();
+        applyTheme();
         flushPending();
         safeBridge("onChartReady");
         return true;
       }
 
+      // A failing command must not take the chart down with it, but it must not vanish either:
+      // the WebView forwards console output to logcat, and a swallowed exception is the kind of
+      // thing that leaves an overlay silently missing.
+      function runCommand(fn) {
+        try {
+          fn();
+        } catch (e) {
+          console.warn("PaperPulse chart command failed:", e && e.message ? e.message : e);
+        }
+      }
+
       function enqueueOrRun(fn) {
         if (chart) {
-          fn();
+          runCommand(fn);
         } else {
           pendingCalls.push(fn);
         }
@@ -519,12 +679,14 @@
 
       function flushPending() {
         while (pendingCalls.length > 0 && chart) {
-          const fn = pendingCalls.shift();
-          try { fn(); } catch (_) {}
+          runCommand(pendingCalls.shift());
         }
       }
 
-      // Public JS interface invoked from Android WebView.evaluateJavascript
+      // ---------------------------------------------------------------------------------------
+      // Public interface, called from Android through WebView.evaluateJavascript. Every method
+      // is safe to call before the chart exists: calls queue until it does.
+      // ---------------------------------------------------------------------------------------
       window.PaperPulse = {
         setCandles: function (candlesJSON) {
           enqueueOrRun(function () {
@@ -540,40 +702,27 @@
             }
             lastCandle = candleList.length > 0 ? candleList[candleList.length - 1] : null;
             candleSeries.setData(candleList);
-            if (lastCandle) {
-              safeBridge(
-                "onCrosshairMove",
-                lastCandle.time,
-                lastCandle.open,
-                lastCandle.high,
-                lastCandle.low,
-                lastCandle.close,
-                lastCandle.volume || 0,
-                false
-              );
+            if (areaSeries) {
+              areaSeries.setData(candleList.map((c) => ({ time: c.time, value: c.close })));
             }
-            requestAnimationFrame(function () {
-              updateLastPriceHitPosition();
-              drawZoneBoxes();
-            });
+            emitCrosshairBar(lastCandle, false);
+            requestAnimationFrame(redrawOverlays);
           });
         },
 
         setSMA20: function (valuesJSON) {
           enqueueOrRun(function () {
-            if (!sma20Series) return;
             const pts = parseJsonArg(valuesJSON, []);
-            if (!Array.isArray(pts)) return;
-            sma20Series.setData(pts.filter((p) => p && Number.isFinite(p.time) && Number.isFinite(p.value)));
+            if (!sma20Series || !Array.isArray(pts)) return;
+            sma20Series.setData(toLineData(pts));
           });
         },
 
         setVolume: function (valuesJSON) {
           enqueueOrRun(function () {
-            if (!volumeSeries) return;
             const pts = parseJsonArg(valuesJSON, []);
-            if (!Array.isArray(pts)) return;
-            volumeSeries.setData(pts.filter((p) => p && Number.isFinite(p.time) && Number.isFinite(p.value)));
+            if (!volumeSeries || !Array.isArray(pts)) return;
+            volumeSeries.setData(pts.filter(isPoint));
           });
         },
 
@@ -581,24 +730,16 @@
           enqueueOrRun(function () {
             const bull = parseJsonArg(bullJSON, []);
             const bear = parseJsonArg(bearJSON, []);
-            if (renkoBullSeries && Array.isArray(bull)) {
-              renkoBullSeries.setData(bull.filter((p) => p && Number.isFinite(p.time) && Number.isFinite(p.value)));
-            }
-            if (renkoBearSeries && Array.isArray(bear)) {
-              renkoBearSeries.setData(bear.filter((p) => p && Number.isFinite(p.time) && Number.isFinite(p.value)));
-            }
+            if (renkoBullSeries && Array.isArray(bull)) renkoBullSeries.setData(toLineData(bull));
+            if (renkoBearSeries && Array.isArray(bear)) renkoBearSeries.setData(toLineData(bear));
           });
         },
 
         setSeriesVisibility: function (optionsJSON) {
           enqueueOrRun(function () {
             const opts = parseJsonArg(optionsJSON, {});
-            if (sma20Series && typeof opts.sma20 === "boolean") {
-              sma20Series.applyOptions({ visible: opts.sma20 });
-            }
-            if (volumeSeries && typeof opts.volume === "boolean") {
-              volumeSeries.applyOptions({ visible: opts.volume });
-            }
+            if (sma20Series && typeof opts.sma20 === "boolean") sma20Series.applyOptions({ visible: opts.sma20 });
+            if (volumeSeries && typeof opts.volume === "boolean") volumeSeries.applyOptions({ visible: opts.volume });
             if (typeof opts.renko === "boolean") {
               if (renkoBullSeries) renkoBullSeries.applyOptions({ visible: opts.renko });
               if (renkoBearSeries) renkoBearSeries.applyOptions({ visible: opts.renko });
@@ -606,7 +747,8 @@
           });
         },
 
-        addPriceLine: function (id, price, colour, title) {
+        /** [lineStyle] and [lineWidth] are optional; older callers pass only the first four. */
+        addPriceLine: function (id, price, colour, title, lineStyle, lineWidth) {
           enqueueOrRun(function () {
             if (!candleSeries || !Number.isFinite(price)) return;
             if (priceLinesById.has(id)) {
@@ -616,8 +758,8 @@
             const line = candleSeries.createPriceLine({
               price: price,
               color: colour || "#F59E0B",
-              lineWidth: 1,
-              lineStyle: 2,
+              lineWidth: Number.isFinite(lineWidth) && lineWidth > 0 ? lineWidth : 1,
+              lineStyle: Number.isFinite(lineStyle) ? lineStyle : LINE_STYLE_DASHED,
               axisLabelVisible: true,
               title: title || String(id || "")
             });
@@ -643,6 +785,57 @@
           });
         },
 
+        /**
+         * Replaces every overlay line in one call: [{id, color, width, style, points:[{time,
+         * value, color?}]}]. A point-level colour lets one series change colour along its length
+         * (the Trendikaterr EMA). Lines absent from the list are removed.
+         */
+        setLineOverlays: function (linesJSON) {
+          enqueueOrRun(function () {
+            const LWC = window.LightweightCharts;
+            const lines = parseJsonArg(linesJSON, []);
+            if (!chart || !LWC || !Array.isArray(lines)) return;
+            const keep = new Set();
+            lines.forEach(function (line) {
+              if (!line || line.id == null || !Array.isArray(line.points)) return;
+              const id = String(line.id);
+              keep.add(id);
+              let series = lineOverlaysById.get(id);
+              const options = overlayLineOptions({
+                color: line.color || "#38BDF8",
+                lineWidth: Number.isFinite(line.width) && line.width > 0 ? line.width : 2,
+                lineStyle: Number.isFinite(line.style) ? line.style : LINE_STYLE_SOLID
+              });
+              if (!series) {
+                series = chart.addSeries(LWC.LineSeries, options);
+                lineOverlaysById.set(id, series);
+              } else {
+                series.applyOptions(options);
+              }
+              series.setData(toLineData(line.points));
+            });
+            lineOverlaysById.forEach(function (series, id) {
+              if (!keep.has(id)) {
+                try { chart.removeSeries(series); } catch (_) {}
+                lineOverlaysById.delete(id);
+              }
+            });
+          });
+        },
+
+        /** [{time, position, color, shape, text?, price?}], drawn on the main price series. */
+        setMarkers: function (markersJSON) {
+          enqueueOrRun(function () {
+            if (!seriesMarkers) return;
+            const markers = parseJsonArg(markersJSON, []);
+            if (!Array.isArray(markers)) return;
+            const clean = markers
+              .filter(function (m) { return m && Number.isFinite(m.time); })
+              .sort(function (a, b) { return a.time - b.time; });
+            seriesMarkers.setMarkers(clean);
+          });
+        },
+
         clearOverlays: function () {
           enqueueOrRun(function () {
             if (candleSeries) {
@@ -656,59 +849,77 @@
           });
         },
 
+        /** "dark" or "light". */
+        setTheme: function (name) {
+          themeName = name === "light" ? "light" : "dark";
+          enqueueOrRun(applyTheme);
+        },
+
+        /** "candles", "hollow" or "area". Heikin-Ashi arrives as already-transformed candles. */
+        setChartStyle: function (style) {
+          chartStyle = style === "area" || style === "hollow" ? style : "candles";
+          enqueueOrRun(applyChartStyle);
+        },
+
+        setLogScale: function (enabled) {
+          enqueueOrRun(function () {
+            chart.priceScale("right").applyOptions({ mode: enabled ? PRICE_SCALE_LOG : PRICE_SCALE_NORMAL });
+            requestAnimationFrame(redrawOverlays);
+          });
+        },
+
+        setMagnet: function (enabled) {
+          enqueueOrRun(function () {
+            chart.applyOptions({ crosshair: { mode: enabled ? CROSSHAIR_MAGNET : CROSSHAIR_NORMAL } });
+          });
+        },
+
+        /** IANA zone the time axis is labelled in, e.g. "Asia/Kolkata" or "America/New_York". */
+        setTimeZone: function (zoneId) {
+          if (typeof zoneId === "string" && zoneId) {
+            timeZone = zoneId;
+            formatterCache.clear();
+          }
+          enqueueOrRun(function () {
+            chart.applyOptions({
+              localization: { timeFormatter: crosshairTimeLabel },
+              timeScale: { tickMarkFormatter: tickMarkLabel }
+            });
+          });
+        },
+
+        setWatermark: function (text) {
+          watermarkText = typeof text === "string" ? text : "";
+          enqueueOrRun(applyWatermark);
+        },
+
         fitContent: function () {
           enqueueOrRun(function () {
-            if (!chart) return;
             chart.timeScale().fitContent();
-            requestAnimationFrame(function () {
-              updateLastPriceHitPosition();
-              drawZoneBoxes();
-            });
+            requestAnimationFrame(redrawOverlays);
           });
         },
 
         setVisibleRange: function (from, to) {
           enqueueOrRun(function () {
-            if (!chart || !Number.isFinite(from) || !Number.isFinite(to) || to <= from) return;
+            if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return;
             try {
               chart.timeScale().setVisibleRange({ from: from, to: to });
             } catch (_) {
-              try {
-                chart.timeScale().setVisibleLogicalRange({ from: from, to: to });
-              } catch (__) {}
+              try { chart.timeScale().setVisibleLogicalRange({ from: from, to: to }); } catch (__) {}
             }
-            requestAnimationFrame(function () {
-              updateLastPriceHitPosition();
-              drawZoneBoxes();
-            });
+            requestAnimationFrame(redrawOverlays);
           });
         }
       };
 
-      // Boot: use locally bundled lightweight-charts.standalone.production.js first;
-      // fall back to official Apache-2.0 CDN bundles only if the local asset isn't present yet.
-      function loadFallbackCdn(urls, index) {
-        if (index >= urls.length) return;
-        const script = document.createElement("script");
-        script.src = urls[index];
-        script.async = true;
-        script.onload = function () {
-          if (!initChart()) {
-            loadFallbackCdn(urls, index + 1);
-          }
-        };
-        script.onerror = function () {
-          loadFallbackCdn(urls, index + 1);
-        };
-        document.head.appendChild(script);
-      }
+      // An uncaught error before the chart exists means it never will; say so, so the app can
+      // fall back instead of showing an empty WebView.
+      window.addEventListener("error", function (e) {
+        if (!chart) reportFailure(e && e.message ? e.message : "script error");
+      });
 
-      if (!initChart()) {
-        loadFallbackCdn([
-          "https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js",
-          "https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"
-        ], 0);
-      }
+      initChart();
     })();
   </script>
 </body>

@@ -39,8 +39,50 @@ data class ChartPriceLineSpec(
     val id: String,
     val price: Double,
     val colorHex: String,
-    val title: String = ""
+    val title: String = "",
+    /** Lightweight Charts LineStyle: 0 solid, 1 dotted, 2 dashed. Dashed was the old fixed style. */
+    val lineStyle: Int = LINE_STYLE_DASHED,
+    val lineWidth: Int = 1
 )
+
+const val LINE_STYLE_SOLID = 0
+const val LINE_STYLE_DASHED = 2
+
+/**
+ * One point of a [ChartLineOverlaySpec]. A null [value] is a deliberate gap: the chart draws
+ * nothing there instead of joining the points on either side, which is what keeps a stop-loss line
+ * for one trade from being connected to the next trade's by a diagonal across the gap.
+ */
+data class ChartLinePoint(
+    val timeSec: Long,
+    val value: Double?,
+    val colorHex: String? = null
+)
+
+/** A free-form line drawn over the price series: an indicator, a trendline, a trailing stop. */
+data class ChartLineOverlaySpec(
+    val id: String,
+    val colorHex: String,
+    val points: List<ChartLinePoint>,
+    val width: Int = 2,
+    val lineStyle: Int = LINE_STYLE_SOLID
+)
+
+/**
+ * A marker on the main price series. [position] is one of the library's `aboveBar`, `belowBar`,
+ * `inBar`, `atPriceTop`, `atPriceMiddle`, `atPriceBottom`; the `atPrice*` positions use [price].
+ */
+data class ChartMarkerSpec(
+    val timeSec: Long,
+    val colorHex: String,
+    val shape: String = "circle",
+    val position: String = "atPriceMiddle",
+    val price: Double? = null,
+    val text: String = ""
+)
+
+/** Where the WebView chart is in its lifecycle; [FAILED] means "draw the native chart instead". */
+enum class ChartRenderStatus { LOADING, READY, FAILED }
 
 data class ChartZoneBoxSpec(
     val id: String,
@@ -69,6 +111,29 @@ class PaperPulseBridgeImpl(
 ) {
     private val _crosshairState = MutableStateFlow(CrosshairState())
     val crosshairState: StateFlow<CrosshairState> = _crosshairState.asStateFlow()
+
+    private val _status = MutableStateFlow(ChartRenderStatus.LOADING)
+
+    /**
+     * Whether the page has built its chart. The WebView host watches this to decide between the
+     * Lightweight Charts surface and the native canvas: the native canvas was adopted in the first
+     * place because a WebView chart could come up black, so a page that fails, or never reports in,
+     * falls back to it rather than leaving an empty rectangle.
+     */
+    val status: StateFlow<ChartRenderStatus> = _status.asStateFlow()
+
+    /** Called by the host when the page never reported in, or the WebView could not be created. */
+    fun markFailed() {
+        _status.value = ChartRenderStatus.FAILED
+    }
+
+    /**
+     * A bridge is remembered by its caller and can outlive the WebView it was attached to. A new
+     * page starts over, so a READY left behind by the last one cannot vouch for this one.
+     */
+    fun resetForNewPage() {
+        _status.value = ChartRenderStatus.LOADING
+    }
 
     @JavascriptInterface
     fun onCrosshairMove(
@@ -125,7 +190,15 @@ class PaperPulseBridgeImpl(
 
     @JavascriptInterface
     fun onChartReady() {
+        if (_status.value != ChartRenderStatus.FAILED) _status.value = ChartRenderStatus.READY
         onChartReadyCallback()
+    }
+
+    /** The page could not build a chart, e.g. the bundled library failed to load. */
+    @JavascriptInterface
+    fun onChartFailed(reason: String?) {
+        android.util.Log.w("PaperPulseChart", "Chart page could not build a chart: $reason")
+        _status.value = ChartRenderStatus.FAILED
     }
 }
 
@@ -142,7 +215,28 @@ private data class JsCandlePoint(
 @Serializable
 private data class JsLinePoint(
     val time: Long,
-    val value: Double
+    /** Null encodes a whitespace point — a gap in the line rather than a join across it. */
+    val value: Double?,
+    val color: String? = null
+)
+
+@Serializable
+private data class JsLineOverlay(
+    val id: String,
+    val color: String,
+    val width: Int,
+    val style: Int,
+    val points: List<JsLinePoint>
+)
+
+@Serializable
+private data class JsMarker(
+    val time: Long,
+    val position: String,
+    val color: String,
+    val shape: String,
+    val text: String,
+    val price: Double? = null
 )
 
 @Serializable
@@ -192,14 +286,60 @@ object LightweightChartJsCommands {
         return json.encodeToString(points)
     }
 
+    /**
+     * A line aligned to [candles]. Leading nulls are dropped, but a null after the line has started
+     * is kept as a gap. Dropping those too made the chart join the last point before a gap to the
+     * first one after it — which for the alternating Renko bull/bear trails meant a straight line
+     * drawn right through the phase where that trail does not exist.
+     */
     fun lineSeriesJson(candles: List<Candle>, values: List<Double?>): String {
-        val points = dedupeOrderedIndices(candles).mapNotNull { (sec, idx) ->
-            val v = values.getOrNull(idx) ?: return@mapNotNull null
-            if (!v.isFinite()) return@mapNotNull null
-            JsLinePoint(time = sec, value = v)
+        val points = ArrayList<JsLinePoint>()
+        dedupeOrderedIndices(candles).forEach { (sec, idx) ->
+            val v = values.getOrNull(idx)?.takeIf { it.isFinite() }
+            if (v == null && points.isEmpty()) return@forEach
+            points.add(JsLinePoint(time = sec, value = v))
         }
+        while (points.isNotEmpty() && points.last().value == null) points.removeAt(points.lastIndex)
         return json.encodeToString(points)
     }
+
+    fun lineOverlaysJson(overlays: List<ChartLineOverlaySpec>): String =
+        json.encodeToString(
+            overlays.map { o ->
+                JsLineOverlay(
+                    id = o.id,
+                    color = o.colorHex,
+                    width = o.width.coerceIn(1, 4),
+                    style = o.lineStyle,
+                    points = o.points
+                        .filter { it.timeSec > 0L }
+                        .map { p ->
+                            JsLinePoint(
+                                time = p.timeSec,
+                                value = p.value?.takeIf { it.isFinite() },
+                                color = p.colorHex
+                            )
+                        }
+                )
+            }
+        )
+
+    fun markersJson(markers: List<ChartMarkerSpec>): String =
+        json.encodeToString(
+            markers
+                .filter { it.timeSec > 0L }
+                .sortedBy { it.timeSec }
+                .map { m ->
+                    JsMarker(
+                        time = m.timeSec,
+                        position = m.position,
+                        color = m.colorHex,
+                        shape = m.shape,
+                        text = m.text,
+                        price = m.price?.takeIf { it.isFinite() }
+                    )
+                }
+        )
 
     fun volumeJson(candles: List<Candle>): String {
         val points = dedupeOrderedIndices(candles).map { (sec, idx) ->
@@ -235,7 +375,31 @@ object LightweightChartJsCommands {
         "window.PaperPulse && window.PaperPulse.setSeriesVisibility(${quoteJsString(visibilityJson)});"
 
     fun addPriceLineJs(spec: ChartPriceLineSpec): String =
-        "window.PaperPulse && window.PaperPulse.addPriceLine(${quoteJsString(spec.id)}, ${spec.price}, ${quoteJsString(spec.colorHex)}, ${quoteJsString(spec.title)});"
+        "window.PaperPulse && window.PaperPulse.addPriceLine(${quoteJsString(spec.id)}, ${spec.price}, ${quoteJsString(spec.colorHex)}, ${quoteJsString(spec.title)}, ${spec.lineStyle}, ${spec.lineWidth.coerceIn(1, 4)});"
+
+    fun setLineOverlaysJs(overlaysJson: String): String =
+        "window.PaperPulse && window.PaperPulse.setLineOverlays(${quoteJsString(overlaysJson)});"
+
+    fun setMarkersJs(markersJson: String): String =
+        "window.PaperPulse && window.PaperPulse.setMarkers(${quoteJsString(markersJson)});"
+
+    fun setThemeJs(isDark: Boolean): String =
+        "window.PaperPulse && window.PaperPulse.setTheme(${quoteJsString(if (isDark) "dark" else "light")});"
+
+    fun setChartStyleJs(style: LightweightChartStyle): String =
+        "window.PaperPulse && window.PaperPulse.setChartStyle(${quoteJsString(style.jsName)});"
+
+    fun setLogScaleJs(enabled: Boolean): String =
+        "window.PaperPulse && window.PaperPulse.setLogScale($enabled);"
+
+    fun setMagnetJs(enabled: Boolean): String =
+        "window.PaperPulse && window.PaperPulse.setMagnet($enabled);"
+
+    fun setTimeZoneJs(zoneId: String): String =
+        "window.PaperPulse && window.PaperPulse.setTimeZone(${quoteJsString(zoneId)});"
+
+    fun setWatermarkJs(text: String): String =
+        "window.PaperPulse && window.PaperPulse.setWatermark(${quoteJsString(text)});"
 
     fun addZoneBoxJs(spec: ChartZoneBoxSpec): String =
         "window.PaperPulse && window.PaperPulse.addZoneBox(${quoteJsString(spec.id)}, ${spec.high}, ${spec.low}, ${spec.startTimeSec}, ${spec.endTimeSec}, ${quoteJsString(spec.colorHex)}, ${quoteJsString(spec.label)});"
@@ -248,4 +412,14 @@ object LightweightChartJsCommands {
 
     fun setVisibleRangeJs(from: Double, to: Double): String =
         "window.PaperPulse && window.PaperPulse.setVisibleRange($from, $to);"
+}
+
+/**
+ * How the main price series is drawn. Heikin-Ashi is not listed: it is ordinary candles over
+ * transformed bars, so the host transforms the candles and sends [CANDLES].
+ */
+enum class LightweightChartStyle(val jsName: String) {
+    CANDLES("candles"),
+    HOLLOW("hollow"),
+    AREA("area")
 }
