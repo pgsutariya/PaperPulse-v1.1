@@ -311,24 +311,49 @@
         };
       }
 
+      // "line" is the area series with its fill turned off, so the two share one series and its data.
+      function areaColours() {
+        const c = THEMES[themeName].area;
+        const filled = chartStyle !== "line";
+        return {
+          lineColor: c,
+          topColor: filled ? hexToRgba(c, 0.28) : "rgba(0,0,0,0)",
+          bottomColor: filled ? hexToRgba(c, 0.02) : "rgba(0,0,0,0)"
+        };
+      }
+
       function applyTheme() {
         if (!chart) return;
         document.documentElement.style.backgroundColor = THEMES[themeName].background;
         document.body.style.backgroundColor = THEMES[themeName].background;
         chart.applyOptions(themeOptions());
-        if (candleSeries) candleSeries.applyOptions(candleColours());
-        if (areaSeries) {
-          const c = THEMES[themeName].area;
-          areaSeries.applyOptions({ lineColor: c, topColor: hexToRgba(c, 0.28), bottomColor: hexToRgba(c, 0.02) });
-        }
+        applyChartStyle();
         applyWatermark();
+      }
+
+      // In Line and Area style the candles must not be hidden, only made invisible. Every price
+      // line, marker and the zone-box coordinates hang off the candle series, and the library hides
+      // a series' price lines and markers along with it — so `visible: false` here made every
+      // level, trade line and drawing disappear the moment the user picked Line.
+      function invisibleCandles() {
+        return {
+          upColor: TRANSPARENT,
+          downColor: TRANSPARENT,
+          borderUpColor: TRANSPARENT,
+          borderDownColor: TRANSPARENT,
+          wickUpColor: TRANSPARENT,
+          wickDownColor: TRANSPARENT
+        };
       }
 
       function applyChartStyle() {
         if (!candleSeries || !areaSeries) return;
-        const isArea = chartStyle === "area";
-        candleSeries.applyOptions(Object.assign({ visible: !isArea }, candleColours()));
-        areaSeries.applyOptions({ visible: isArea });
+        const priceAsLine = chartStyle === "area" || chartStyle === "line";
+        candleSeries.applyOptions(Object.assign(
+          { visible: true, lastValueVisible: !priceAsLine, priceLineVisible: !priceAsLine },
+          priceAsLine ? invisibleCandles() : candleColours()
+        ));
+        areaSeries.applyOptions(Object.assign({ visible: priceAsLine }, areaColours()));
       }
 
       function applyWatermark() {
@@ -579,16 +604,12 @@
             priceLineVisible: true
           }, candleColours()));
 
-          const areaColour = THEMES[themeName].area;
-          areaSeries = chart.addSeries(LWC.AreaSeries, {
-            lineColor: areaColour,
-            topColor: hexToRgba(areaColour, 0.28),
-            bottomColor: hexToRgba(areaColour, 0.02),
+          areaSeries = chart.addSeries(LWC.AreaSeries, Object.assign({
             lineWidth: 2,
             visible: false,
             lastValueVisible: true,
             priceLineVisible: false
-          });
+          }, areaColours()));
 
           volumeSeries = chart.addSeries(LWC.HistogramSeries, {
             priceFormat: { type: "volume" },
@@ -855,9 +876,9 @@
           enqueueOrRun(applyTheme);
         },
 
-        /** "candles", "hollow" or "area". Heikin-Ashi arrives as already-transformed candles. */
+        /** "candles", "hollow", "area" or "line". Heikin-Ashi arrives as already-transformed candles. */
         setChartStyle: function (style) {
-          chartStyle = style === "area" || style === "hollow" ? style : "candles";
+          chartStyle = style === "area" || style === "hollow" || style === "line" ? style : "candles";
           enqueueOrRun(applyChartStyle);
         },
 
