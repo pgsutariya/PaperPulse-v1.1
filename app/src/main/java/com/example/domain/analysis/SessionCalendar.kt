@@ -1,6 +1,7 @@
 package com.example.domain.analysis
 
 import com.example.domain.model.MarketSegment
+import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
 import java.time.DayOfWeek
 import java.time.Instant
@@ -299,6 +300,27 @@ object SessionCalendar {
     /** Trading-day key (epoch day in the segment's zone) used to reset session VWAP / ORB. */
     fun sessionDayKey(timestampMillis: Long, segment: MarketSegment?): Long {
         return Instant.ofEpochMilli(timestampMillis).atZone(zoneFor(segment)).toLocalDate().toEpochDay()
+    }
+
+    /**
+     * The trailing run of [candles] that share the last bar's trading day — the current session.
+     *
+     * This is the window a session VWAP has to be computed over. Code that wants "today" and
+     * reaches for `takeLast(60)` instead gets a bar count, which on M15 is about two sessions and
+     * on H1 about nine. Scans back from the end, so it costs one session, not the whole history.
+     *
+     * A null [segment] keys days in UTC. That still groups every regular session correctly — NSE,
+     * BSE and MCX run inside one UTC day, and so does the US cash session — which is why the
+     * segment-less callers (the backtester, tests) are left on it.
+     */
+    fun currentSessionBars(candles: List<Candle>, segment: MarketSegment?): List<Candle> {
+        if (candles.isEmpty()) return candles
+        val day = sessionDayKey(candles.last().timestamp.toEpochMilli(), segment)
+        var start = candles.lastIndex
+        while (start > 0 && sessionDayKey(candles[start - 1].timestamp.toEpochMilli(), segment) == day) {
+            start--
+        }
+        return candles.subList(start, candles.size)
     }
 
     fun isWeekend(timestampMillis: Long, segment: MarketSegment?): Boolean {

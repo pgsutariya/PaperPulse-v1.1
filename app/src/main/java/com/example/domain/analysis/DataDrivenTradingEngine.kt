@@ -1,5 +1,6 @@
 package com.example.domain.analysis
 
+import com.example.domain.model.MarketSegment
 import com.example.domain.signal.Candle
 import com.example.domain.signal.TechnicalIndicators
 import kotlin.math.abs
@@ -34,7 +35,12 @@ data class DataDrivenSnapshot(
  */
 object DataDrivenTradingEngine {
 
-    fun analyze(candles: List<Candle>): DataDrivenSnapshot? {
+    /**
+     * [segment] decides where today's session starts for the VWAP deviation read. It used to be a
+     * 60-bar rolling VWAP, which on the H1 bars the DataDrivenQuant evaluator also feeds in here
+     * anchored about nine trading days back.
+     */
+    fun analyze(candles: List<Candle>, segment: MarketSegment? = null): DataDrivenSnapshot? {
         if (candles.size < 30) return null
 
         val lastIdx = candles.lastIndex
@@ -76,7 +82,7 @@ object DataDrivenTradingEngine {
         val orderflowBuyPct = ((weightedBuy / totalVol5.coerceAtLeast(1.0)) * 100.0).coerceIn(0.0, 100.0)
 
         // 5. VWAP deviation %
-        val vwapSeries = TechnicalIndicators.vwap(candles.takeLast(60))
+        val vwapSeries = TechnicalIndicators.vwap(SessionCalendar.currentSessionBars(candles, segment))
         val vwapVal = vwapSeries.lastOrNull() ?: last.close
         val vwapDeviationPct = if (vwapVal > 1e-6) ((last.close - vwapVal) / vwapVal) * 100.0 else 0.0
 

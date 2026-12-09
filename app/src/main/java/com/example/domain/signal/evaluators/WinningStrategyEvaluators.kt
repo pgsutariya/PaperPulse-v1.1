@@ -263,7 +263,7 @@ class DataDrivenQuantEvaluator : StrategyEvaluator {
         val candidateFrames = listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1)
         for (tf in candidateFrames) {
             val candles = context.candlesByTimeframe[tf] ?: continue
-            val snap = DataDrivenTradingEngine.analyze(candles) ?: continue
+            val snap = DataDrivenTradingEngine.analyze(candles, context.segment) ?: continue
             if (snap.regime == DataDrivenRegime.CHOPPY_NOISE || snap.biasDirection == 0) continue
             if (snap.statisticalEdgeScore < 64) continue
 

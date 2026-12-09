@@ -1,6 +1,8 @@
 package com.example.domain.signal.evaluators
 
+import com.example.domain.analysis.SessionCalendar
 import com.example.domain.model.InstrumentType
+import com.example.domain.model.MarketSegment
 import com.example.domain.signal.Candle
 import com.example.domain.signal.SignalConfidence
 import com.example.domain.signal.SignalContext
@@ -57,7 +59,8 @@ object PullbackSniperAnalyzer {
         candles: List<Candle>,
         instrumentType: InstrumentType = InstrumentType.STOCK,
         minConfidenceScore: Int = DEFAULT_MIN_CONFIDENCE_SCORE,
-        bandToleranceMultiplier: Double = 1.0
+        bandToleranceMultiplier: Double = 1.0,
+        segment: MarketSegment? = null
     ): PullbackSniperAssessment? {
         if (candles.size < 52) return null
 
@@ -77,8 +80,12 @@ object PullbackSniperAnalyzer {
         val r = rsiSeries[lastIdx] ?: return null
         val atrVal = (atrSeries[lastIdx] ?: (curr.high - curr.low)).coerceAtLeast(curr.close * 0.002)
 
-        // Compute anchored rolling VWAP and ±1σ VWAP standard deviation bands over last 60 bars
-        val vwapWindow = candles.takeLast(60)
+        // VWAP and its ±1σ bands over the current session. This was the last 60 bars, which on M15
+        // spans about two and a half sessions and on H1 about nine, so the "pullback into VWAP" this
+        // strategy is named for was measured against a level anchored days back. The formula below
+        // is unchanged on purpose — notably the σ floor, which keeps the bands from collapsing onto
+        // VWAP on the first bars of a session when there is no dispersion yet.
+        val vwapWindow = SessionCalendar.currentSessionBars(candles, segment)
         val (vwap, vwapSigma) = computeVwapWithSigma(vwapWindow)
         val vwapUpper1 = vwap + vwapSigma
         val vwapLower1 = vwap - vwapSigma
@@ -294,7 +301,8 @@ class PullbackSniperEvaluator(
                 candles = candles,
                 instrumentType = context.instrumentType,
                 minConfidenceScore = effectiveMinConfidence,
-                bandToleranceMultiplier = sniperCfg.bandToleranceMultiplier
+                bandToleranceMultiplier = sniperCfg.bandToleranceMultiplier,
+                segment = context.segment
             ) ?: continue
 
             val confidence = when {
