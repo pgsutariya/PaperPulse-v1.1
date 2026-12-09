@@ -1,11 +1,13 @@
 package com.example.ui.screens.chart
 
 import com.example.domain.chart.CamarillaLevels
+import com.example.domain.chart.CompiledDrawingSet
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.EngineeredPoolStatus
 import com.example.domain.chart.FibonacciLevels
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.chart.TtcMarkerKind
+import com.example.domain.scripting.LipiPlotSeries
 import com.example.domain.signal.Candle
 import com.example.domain.signal.SignalDirection
 import java.util.Locale
@@ -30,10 +32,19 @@ data class LightweightOverlayPayload(
  * - the Trendikaterr EMA, breakout, stop and target series → line overlays, the EMA coloured
  *   point by point by its trend state
  *
+ * - the GoCharting desk's user drawings → price lines (horizontal lines, Fibonacci levels), line
+ *   overlays (trendlines and rays) and zone boxes
+ * - Lipi script overlay plots → line overlays
+ *
  * Colours, dash styles and emphasis follow the native canvas exactly, so a level reads the same on
  * either renderer. Overlays address bars by index into [Candle] lists; every index is resolved
  * against the same candles the chart is given and anything out of range is dropped rather than
  * guessed.
+ *
+ * Drawings are the exception: they are anchored by time, not index, and a drawing made on one
+ * timeframe outlives a switch to another. Each anchor is snapped to the nearest bar, as the native
+ * canvas does. That matters more here than it did there: a point at a time with no bar would make
+ * Lightweight Charts insert an empty slot into the time scale and shift every bar after it.
  */
 object LightweightChartOverlays {
 
@@ -57,7 +68,9 @@ object LightweightChartOverlays {
         fibonacci: FibonacciLevels? = null,
         liquidity: EngineeredLiquidityOverlay? = null,
         trendikaterr: TrendikaterrTtcResult? = null,
-        tradeLines: List<GoChartTradeLine> = emptyList()
+        tradeLines: List<GoChartTradeLine> = emptyList(),
+        drawings: CompiledDrawingSet = CompiledDrawingSet(),
+        lipiPlots: List<LipiPlotSeries> = emptyList()
     ): LightweightOverlayPayload {
         if (candles.isEmpty()) return LightweightOverlayPayload()
         val bull = bullColor(isDark)
@@ -223,12 +236,103 @@ object LightweightChartOverlays {
             }
         }
 
+        addDrawings(candles, drawings, priceLines, lines, zoneBoxes)
+
+        // Only overlay plots belong on the price chart; the native canvas draws no others either.
+        lipiPlots.filter { it.isOverlay }.forEachIndexed { i, plot ->
+            lines += seriesOverlay("lipi_$i", candles, plot.values, plot.colorHex, width = 2)
+        }
+
         return LightweightOverlayPayload(
             priceLines = priceLines,
             zoneBoxes = zoneBoxes,
             lineOverlays = lines.filter { overlay -> overlay.points.any { it.value != null } },
             markers = markers
         )
+    }
+
+    private fun addDrawings(
+        candles: List<Candle>,
+        drawings: CompiledDrawingSet,
+        priceLines: MutableList<ChartPriceLineSpec>,
+        lines: MutableList<ChartLineOverlaySpec>,
+        zoneBoxes: MutableList<ChartZoneBoxSpec>
+    ) {
+        drawings.horizontalLevels.forEach { lvl ->
+            val price = lvl.price.toDouble()
+            if (!price.isFinite()) return@forEach
+            priceLines += ChartPriceLineSpec(
+                id = "draw_${lvl.id}",
+                price = price,
+                colorHex = lvl.colorHex,
+                title = lvl.label,
+                lineStyle = if (lvl.dashed) LINE_STYLE_DASHED else LINE_STYLE_SOLID,
+                lineWidth = 1
+            )
+        }
+
+        val lastIndex = candles.lastIndex
+        drawings.trendSegments.forEach { seg ->
+            var i1 = nearestIndex(candles, seg.timeStartSec)
+            var i2 = nearestIndex(candles, seg.timeEndSec)
+            var p1 = seg.priceStart.toDouble()
+            var p2 = seg.priceEnd.toDouble()
+            if (i1 > i2) {
+                // Drawn right to left: same line, but the series needs ascending time.
+                i1 = i2.also { i2 = i1 }
+                p1 = p2.also { p2 = p1 }
+            }
+            // Both anchors on one bar: a vertical line, which a time series cannot draw.
+            if (i1 == i2 || !p1.isFinite() || !p2.isFinite()) return@forEach
+            if (seg.extendRight && i2 < lastIndex) {
+                // A ray continues at the same slope per bar to the newest bar, as the native canvas
+                // extends it to the right edge.
+                val slopePerBar = (p2 - p1) / (i2 - i1)
+                p2 += slopePerBar * (lastIndex - i2)
+                i2 = lastIndex
+            }
+            lines += ChartLineOverlaySpec(
+                id = "draw_${seg.id}",
+                colorHex = seg.colorHex,
+                points = listOf(
+                    ChartLinePoint(candles[i1].timestamp.epochSecond, p1),
+                    ChartLinePoint(candles[i2].timestamp.epochSecond, p2)
+                ),
+                width = 2
+            )
+        }
+
+        drawings.zones.forEach { z ->
+            val i1 = nearestIndex(candles, minOf(z.timeStartSec, z.timeEndSec))
+            zoneBoxes += ChartZoneBoxSpec(
+                id = "draw_${z.id}",
+                high = z.priceHigh.toDouble(),
+                low = z.priceLow.toDouble(),
+                startTimeSec = candles[i1].timestamp.epochSecond,
+                // A supply/demand zone projects forward: it runs from its first anchor to the right
+                // edge. (The native canvas spans the whole width, left edge included.)
+                endTimeSec = 0L,
+                colorHex = z.colorHex,
+                label = z.label
+            )
+        }
+    }
+
+    /** Index of the bar whose time is closest to [timeSec]; [candles] must be in time order. */
+    internal fun nearestIndex(candles: List<Candle>, timeSec: Long): Int {
+        var lo = 0
+        var hi = candles.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (candles[mid].timestamp.epochSecond < timeSec) lo = mid + 1 else hi = mid
+        }
+        // lo is the first bar at or after timeSec; the one before it may be closer.
+        if (lo > 0) {
+            val before = timeSec - candles[lo - 1].timestamp.epochSecond
+            val after = candles[lo].timestamp.epochSecond - timeSec
+            if (before <= after) return lo - 1
+        }
+        return lo
     }
 
     /**

@@ -1,8 +1,13 @@
 package com.example.ui.screens.chart
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import com.example.domain.chart.CompiledDrawingSet
 import com.example.domain.scripting.LipiPlotSeries
 import com.example.domain.signal.Candle
@@ -25,19 +30,20 @@ data class GoChartTradeLine(
 
 /**
  * Chart surface for the GoCharting-style desk screen: Candlesticks, Heikin-Ashi, Line, Volume,
- * Lipi Script overlay plots, Drawing Tools (H-Lines, Trendlines, Fibonacci, Zones), Trade-on-Chart
- * horizontal lines, and tap-to-price gestures, all rendered natively via
- * [NativeFinancialChartCanvas].
+ * Lipi Script overlay plots, Drawing Tools (H-Lines, Trendlines, Rays, Fibonacci, Zones),
+ * Trade-on-Chart horizontal lines, and tap-to-price, drawn with TradingView Lightweight Charts
+ * through [LightweightChartWebView] — which falls back to [NativeFinancialChartCanvas] by itself if
+ * the WebView cannot produce a chart.
  *
- * Rendering natively in Compose Canvas eliminates WebView GPU surface black-screens on Android
- * emulators and low-memory devices while delivering instant 60fps pan & pinch-zoom.
+ * Drawings arrive already compiled ([CompiledDrawingSet]) and become the library's own primitives:
+ * horizontal and Fibonacci levels as price lines, trendlines and rays as two-point lines, zones as
+ * zone boxes. Taps come back through the bridge's chart-click callback with the price under the
+ * finger, which is all the trade-on-chart pickers need.
  *
- * **This is PaperPulse's own renderer, not GoCharting's library.** No GoCharting SDK, script
- * bundle or license is loaded, and nothing here talks to gocharting.com. The screen is named after
- * the layout it imitates. Two parameters (`externalSdkUrl`, `externalLicenseKey`) used to be
- * declared here and silently discarded — they were removed rather than left to imply an
- * integration that does not exist. Wiring the real commercial SDK would mean loading it in a
- * WebView with its own license key and is a separate piece of work.
+ * **This is PaperPulse's own chart, not GoCharting's library.** No GoCharting SDK, script bundle or
+ * license is loaded, and nothing here talks to gocharting.com; the screen is named after the layout
+ * it imitates. Wiring the real commercial SDK would mean its own WebView and license key, and is a
+ * separate piece of work.
  */
 @Composable
 fun GoChartingWebView(
@@ -54,29 +60,51 @@ fun GoChartingWebView(
     onPriceTap: (Double) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    LaunchedEffect(Unit) {
-        onEngineStatus("Native Canvas renderer")
+    val bridge = rememberPaperPulseBridge(
+        bridgeId = "gocharting",
+        onChartClick = { event ->
+            if (event.price.isFinite() && event.price > 0.0) onPriceTap(event.price)
+        }
+    )
+
+    // The desk shows which renderer is live, so a fallback is visible rather than silent.
+    val status by bridge.status.collectAsState()
+    LaunchedEffect(status) {
+        onEngineStatus(
+            when (status) {
+                ChartRenderStatus.READY -> "TradingView Lightweight Charts"
+                ChartRenderStatus.FAILED -> "Native Canvas renderer (Lightweight Charts unavailable)"
+                ChartRenderStatus.LOADING -> "Loading chart…"
+            }
+        )
     }
 
-    NativeFinancialChartCanvas(
-        candles = candles,
-        isDarkTheme = isDarkTheme,
-        chartStyle = chartStyle,
-        symbol = symbol,
-        timeframeLabel = timeframeLabel,
-        showHud = true,
-        watermarkLabel = "PaperPulse Charts",
-        showVolume = true,
-        lipiOverlays = overlayPlots,
-        compiledDrawings = compiledDrawings,
-        tradeLines = tradeLines,
-        fitContentSignal = fitSignal,
-        onPriceTap = { _, _, price, _ ->
-            if (price.isFinite() && price > 0.0) {
-                onPriceTap(price)
-            }
-        },
-        modifier = modifier
-    )
+    Column(modifier = modifier) {
+        ChartOhlcReadout(
+            symbol = symbol,
+            timeframeLabel = timeframeLabel,
+            candles = candles,
+            bridge = bridge,
+            modifier = Modifier.testTag("gocharting_ohlc_readout")
+        )
+        LightweightChartWebView(
+            candles = candles,
+            sma20 = emptyList(),
+            showSma20 = false,
+            showVolume = true,
+            tradeLines = tradeLines,
+            drawings = compiledDrawings,
+            lipiOverlays = overlayPlots,
+            chartStyle = if (chartStyle == GoChartStyle.LINE) LightweightChartStyle.LINE else LightweightChartStyle.CANDLES,
+            heikinAshi = chartStyle == GoChartStyle.HEIKIN_ASHI,
+            watermark = "$symbol · $timeframeLabel",
+            fitContentSignal = fitSignal,
+            bridge = bridge,
+            webViewTestTag = "gocharting_lightweight_chart",
+            isDarkTheme = isDarkTheme,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        )
+    }
 }
-

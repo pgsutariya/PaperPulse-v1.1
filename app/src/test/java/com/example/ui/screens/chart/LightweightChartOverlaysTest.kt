@@ -1,6 +1,10 @@
 package com.example.ui.screens.chart
 
 import com.example.domain.chart.CamarillaLevels
+import com.example.domain.chart.CompiledDrawingSet
+import com.example.domain.chart.CompiledHorizontalLevel
+import com.example.domain.chart.CompiledTrendSegment
+import com.example.domain.chart.CompiledZoneOverlay
 import com.example.domain.chart.EngineeredLiquidityCluster
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.EngineeredPoolKind
@@ -17,12 +21,14 @@ import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.chart.TtcChartMarker
 import com.example.domain.chart.TtcChartRole
 import com.example.domain.chart.TtcMarkerKind
+import com.example.domain.scripting.LipiPlotSeries
 import com.example.domain.signal.Candle
 import com.example.domain.signal.SignalDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.math.BigDecimal
 import java.time.Instant
 
 /**
@@ -202,6 +208,114 @@ class LightweightChartOverlaysTest {
         assertEquals(2, lines[0].lineWidth)
         assertEquals(LINE_STYLE_DASHED, lines[1].lineStyle)
         assertEquals("the library accepts widths 1-4", 4, lines[1].lineWidth)
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // GoCharting drawings and Lipi overlays
+    // ---------------------------------------------------------------------------------------
+
+    private fun segment(
+        id: String,
+        startSec: Long,
+        startPrice: Double,
+        endSec: Long,
+        endPrice: Double,
+        extendRight: Boolean = false
+    ) = CompiledTrendSegment(
+        id = id,
+        timeStartSec = startSec,
+        priceStart = BigDecimal.valueOf(startPrice),
+        timeEndSec = endSec,
+        priceEnd = BigDecimal.valueOf(endPrice),
+        extendRight = extendRight,
+        label = id,
+        colorHex = "#38BDF8"
+    )
+
+    @Test
+    fun `nearestIndex snaps a time to the closest bar on either side`() {
+        assertEquals(0, LightweightChartOverlays.nearestIndex(candles, base - 10_000L))
+        assertEquals(29, LightweightChartOverlays.nearestIndex(candles, time(29) + 10_000L))
+        assertEquals(5, LightweightChartOverlays.nearestIndex(candles, time(5)))
+        assertEquals("closer to bar 5 than 6", 5, LightweightChartOverlays.nearestIndex(candles, time(5) + 400L))
+        assertEquals("closer to bar 6 than 5", 6, LightweightChartOverlays.nearestIndex(candles, time(5) + 500L))
+    }
+
+    @Test
+    fun `horizontal and fibonacci drawing levels become price lines keeping their dash`() {
+        val drawings = CompiledDrawingSet(
+            horizontalLevels = listOf(
+                CompiledHorizontalLevel("h1", BigDecimal("112.50"), "H-Line #1", "#F59E0B", dashed = false),
+                CompiledHorizontalLevel("f1_fib_0.382", BigDecimal("108.20"), "Fib 38.2%", "#A855F7", dashed = true)
+            )
+        )
+        val lines = LightweightChartOverlays.build(candles, isDark = true, drawings = drawings).priceLines
+        assertEquals(listOf("draw_h1", "draw_f1_fib_0.382"), lines.map { it.id })
+        assertEquals(LINE_STYLE_SOLID, lines[0].lineStyle)
+        assertEquals(LINE_STYLE_DASHED, lines[1].lineStyle)
+        assertEquals(112.5, lines[0].price, 1e-9)
+        assertEquals("Fib 38.2%", lines[1].title)
+    }
+
+    @Test
+    fun `trendline anchors snap to bars, so no off-grid time reaches the chart`() {
+        // Anchors made on another timeframe: neither time is a bar time here.
+        val drawings = CompiledDrawingSet(trendSegments = listOf(segment("t1", time(4) + 100L, 110.0, time(12) - 50L, 120.0)))
+        val line = LightweightChartOverlays.build(candles, isDark = true, drawings = drawings).lineOverlays.single()
+        assertEquals("draw_t1", line.id)
+        assertEquals(listOf(time(4), time(12)), line.points.map { it.timeSec })
+        assertEquals(listOf(110.0, 120.0), line.points.map { it.value })
+    }
+
+    @Test
+    fun `a ray continues at the same slope per bar to the newest bar`() {
+        // 2 points per bar from bar 10 to bar 15; extended to bar 29 it should reach 100 + 2 * 19.
+        val drawings = CompiledDrawingSet(trendSegments = listOf(segment("r1", time(10), 100.0, time(15), 110.0, extendRight = true)))
+        val ray = LightweightChartOverlays.build(candles, isDark = true, drawings = drawings).lineOverlays.single()
+        assertEquals(time(29), ray.points.last().timeSec)
+        assertEquals(138.0, ray.points.last().value!!, 1e-9)
+    }
+
+    @Test
+    fun `a line drawn right to left is flipped, and one on a single bar is skipped`() {
+        val drawings = CompiledDrawingSet(
+            trendSegments = listOf(
+                segment("backwards", time(20), 130.0, time(8), 118.0),
+                segment("vertical", time(9), 100.0, time(9) + 60L, 140.0)
+            )
+        )
+        val lines = LightweightChartOverlays.build(candles, isDark = true, drawings = drawings).lineOverlays
+        val backwards = lines.single { it.id == "draw_backwards" }
+        assertEquals(listOf(time(8), time(20)), backwards.points.map { it.timeSec })
+        assertEquals(listOf(118.0, 130.0), backwards.points.map { it.value })
+        assertTrue("both anchors on bar 9 cannot be drawn on a time axis", lines.none { it.id == "draw_vertical" })
+    }
+
+    @Test
+    fun `a drawn zone starts at its first anchor and runs to the right edge`() {
+        val drawings = CompiledDrawingSet(
+            zones = listOf(
+                CompiledZoneOverlay("z1", time(18), time(6), BigDecimal("125.00"), BigDecimal("118.00"), "Zone #1", "#EC4899")
+            )
+        )
+        val zone = LightweightChartOverlays.build(candles, isDark = true, drawings = drawings).zoneBoxes.single()
+        assertEquals("the earlier anchor, whichever order they were given", time(6), zone.startTimeSec)
+        assertEquals("0 means to the right edge", 0L, zone.endTimeSec)
+        assertEquals(125.0, zone.high, 0.0)
+        assertEquals("Zone #1", zone.label)
+    }
+
+    @Test
+    fun `only overlay Lipi plots are drawn on the price chart`() {
+        val plots = listOf(
+            LipiPlotSeries("EMA 21", "#FACC15", List(candles.size) { i -> if (i < 3) null else 100.0 + i }, isOverlay = true),
+            LipiPlotSeries("RSI 14", "#A855F7", List(candles.size) { 50.0 }, isOverlay = false)
+        )
+        val lines = LightweightChartOverlays.build(candles, isDark = true, lipiPlots = plots).lineOverlays
+        val ema = lines.single()
+        assertEquals("lipi_0", ema.id)
+        assertEquals("#FACC15", ema.colorHex)
+        assertEquals(time(3), ema.points.first().timeSec)
     }
 
     @Test
