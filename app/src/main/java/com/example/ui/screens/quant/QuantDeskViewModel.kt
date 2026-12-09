@@ -11,6 +11,7 @@ import com.example.data.repository.TradingRepository
 import com.example.data.signal.SignalRepository
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
+import com.example.domain.options.IndexLotSize
 import com.example.domain.options.StrategyLeg
 import com.example.domain.ratio.AssetClassMarginRule
 import com.example.domain.ratio.EodBatchSnapshot
@@ -198,7 +199,13 @@ class QuantDeskViewModel @Inject constructor(
         val atmStrike = BigDecimal.valueOf(
             (kotlin.math.round(spot.toDouble() / step.toDouble()) * step.toDouble()).toLong()
         )
-        val lotSize = 75
+        // The ratio lab sizes a hypothetical spread, so there is no contract to read a lot size
+        // off; it has to come from the underlying's name. The literal 75 that used to be here was
+        // NIFTY's lot size until the January 2026 re-cut, and was wrong for every other index even
+        // before that. These legs reach a real order ticket as lots x lotSize, so an unrecognized
+        // underlying falls back to 1 rather than to an index's lot: understating a paper quantity
+        // is recoverable, inventing one 65x too large is not.
+        val lotSize = IndexLotSize.forSymbolOrDefault(cur.ratioUnderlying, default = 1)
         val tteYears = (cur.ratioDaysToExpiry / 365.0).coerceAtLeast(1.0 / 365.0)
         val ivDec = (cur.ratioIvPercent / 100.0).coerceIn(0.05, 1.5)
 

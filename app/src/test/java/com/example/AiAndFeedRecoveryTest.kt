@@ -370,7 +370,8 @@ class AiAndFeedRecoveryTest {
         assertEquals(com.example.domain.model.InstrumentType.OPTIONS, sensexOpt.instrumentType)
         assertEquals(com.example.domain.model.OptionType.PE, sensexOpt.optionType)
         assertEquals(BigDecimal("80000.00"), sensexOpt.strikePrice)
-        assertEquals(20, sensexOpt.lotSize)
+        // No lotsize in the BFO row, so this is the IndexLotSize fallback, not a parsed value.
+        assertEquals(25, sensexOpt.lotSize)
         assertEquals(4, sensexOpt.exchangeTypeCode)
 
         val mcxFut = com.example.data.feed.live.AngelOnePriceFeed.parseAngelScripResult(

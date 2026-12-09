@@ -18,6 +18,7 @@ import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.OptionType
 import com.example.domain.model.PriceTick
+import com.example.domain.options.IndexLotSize
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1733,24 +1734,17 @@ class AngelOnePriceFeed : PriceFeed {
             )
         }
 
+        /**
+         * The lot size to use when a scrip master row carries no usable `lotsize` field.
+         *
+         * The table itself lives in [IndexLotSize], which is also what the option chain and the
+         * ratio lab fall back to. It used to be inline here, which is how it came to disagree with
+         * both of them: this copy still said NIFTY 75 and FINNIFTY 65 after the January 2026
+         * re-cut, while the seeded demo instruments were two re-cuts behind at 25.
+         */
         internal fun inferDefaultLotSize(tradingSymbol: String, type: InstrumentType): Int {
             if (type == InstrumentType.STOCK) return 1
-            // Order is load-bearing: this matches on prefixes, so every narrower index name has to
-            // be tested before the one it starts with. NIFTYNXT50 starts with NIFTY and SENSEX50
-            // with SENSEX, so without the first two branches they would silently take 75 and 20
-            // instead of 25 and 75 — a lot size wrong by 3x feeds straight into position sizing.
-            return when {
-                tradingSymbol.startsWith("NIFTYNXT50") -> 25
-                tradingSymbol.startsWith("SENSEX50") -> 75
-                tradingSymbol.startsWith("BANKNIFTY") -> 30
-                tradingSymbol.startsWith("FINNIFTY") -> 65
-                tradingSymbol.startsWith("MIDCPNIFTY") -> 120
-                tradingSymbol.startsWith("NIFTY") -> 75
-                tradingSymbol.startsWith("SENSEX") -> 20
-                tradingSymbol.startsWith("BANKEX") -> 30
-                tradingSymbol.startsWith("CRUDEOIL") -> 100
-                else -> 1
-            }
+            return IndexLotSize.forSymbolOrDefault(tradingSymbol, default = 1)
         }
 
         internal fun normalizeJwtToken(rawToken: String): String {

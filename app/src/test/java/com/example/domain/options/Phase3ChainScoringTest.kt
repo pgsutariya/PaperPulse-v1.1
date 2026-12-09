@@ -219,15 +219,15 @@ class Phase3ChainScoringTest {
 
     @Test
     fun `a prefix-matched lot size cannot be stolen by the shorter index name`() {
-        // NIFTYNXT50 starts with NIFTY and SENSEX50 with SENSEX, and inferDefaultLotSize matches on
-        // prefixes in order. Adding the two indices without reordering it would have handed them 75
-        // and 20 instead of 25 and 75 — wrong by 3x, straight into position sizing.
+        // NIFTYNXT50 starts with NIFTY and SENSEX50 with SENSEX. IndexLotSize resolves by longest
+        // matching name for exactly this reason: under a first-match scan the shorter name wins and
+        // NIFTYNXT50 silently sizes at NIFTY's lot, wrong by more than 2x into position sizing.
         val lot = { sym: String -> AngelOnePriceFeed.inferDefaultLotSize(sym, InstrumentType.OPTIONS) }
         assertEquals(25, lot("NIFTYNXT5026DEC79600CE"))
         assertEquals(75, lot("SENSEX5026DEC24300PE"))
         // The names they shadow keep their own values.
-        assertEquals(75, lot("NIFTY26DEC24000CE"))
-        assertEquals(20, lot("SENSEX26DEC80000CE"))
+        assertEquals(65, lot("NIFTY26DEC24000CE"))
+        assertEquals(25, lot("SENSEX26DEC80000CE"))
         assertEquals(30, lot("BANKNIFTY26DEC52000CE"))
         // A stock is always one lot, whatever its symbol looks like.
         assertEquals(1, AngelOnePriceFeed.inferDefaultLotSize("NIFTYBEES-EQ", InstrumentType.STOCK))

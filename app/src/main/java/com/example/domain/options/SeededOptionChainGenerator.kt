@@ -41,26 +41,35 @@ object SeededOptionChainGenerator {
         val baseIv: Double
     )
 
+    /**
+     * The lot size [IndexLotSize] holds for an index this generator simulates.
+     *
+     * Reading it rather than repeating it is the point: the literals that used to sit in the specs
+     * below were NIFTY 75, FINNIFTY 65 and SENSEX 20, each one an exchange re-cut out of date, and
+     * a seeded chain whose lots are wrong sizes every paper trade taken against it wrongly.
+     */
+    private fun indexLot(name: String): Int = IndexLotSize.lotSizesByIndex.getValue(name)
+
     private fun specFor(underlying: String): UnderlyingSpec = when (underlying.uppercase(Locale.US)) {
-        "NIFTY" -> UnderlyingSpec(24_350.0, 50.0, 75, "NFO", MarketSegment.NSE, 0.145)
-        "BANKNIFTY" -> UnderlyingSpec(52_100.0, 100.0, 30, "NFO", MarketSegment.NSE, 0.165)
-        "FINNIFTY" -> UnderlyingSpec(24_150.0, 50.0, 65, "NFO", MarketSegment.NSE, 0.155)
-        "MIDCPNIFTY" -> UnderlyingSpec(12_850.0, 25.0, 120, "NFO", MarketSegment.NSE, 0.175)
-        "SENSEX" -> UnderlyingSpec(80_100.0, 100.0, 20, "BFO", MarketSegment.BSE, 0.142)
-        "BANKEX" -> UnderlyingSpec(59_200.0, 100.0, 30, "BFO", MarketSegment.BSE, 0.160)
+        "NIFTY" -> UnderlyingSpec(24_350.0, 50.0, indexLot("NIFTY"), "NFO", MarketSegment.NSE, 0.145)
+        "BANKNIFTY" -> UnderlyingSpec(52_100.0, 100.0, indexLot("BANKNIFTY"), "NFO", MarketSegment.NSE, 0.165)
+        "FINNIFTY" -> UnderlyingSpec(24_150.0, 50.0, indexLot("FINNIFTY"), "NFO", MarketSegment.NSE, 0.155)
+        "MIDCPNIFTY" -> UnderlyingSpec(12_850.0, 25.0, indexLot("MIDCPNIFTY"), "NFO", MarketSegment.NSE, 0.175)
+        "SENSEX" -> UnderlyingSpec(80_100.0, 100.0, indexLot("SENSEX"), "BFO", MarketSegment.BSE, 0.142)
+        "BANKEX" -> UnderlyingSpec(59_200.0, 100.0, indexLot("BANKEX"), "BFO", MarketSegment.BSE, 0.160)
         // Strike step and lot size read from the broker's scrip master; the level is the midpoint
         // of the listed strike range, which is the best proxy for spot available offline. Without
         // these two the `else` branch below gave both a 1,500 level on 20-point strikes, which for
         // an index trading in the tens of thousands is not a thin simulation but a wrong one.
-        "NIFTYNXT50" -> UnderlyingSpec(70_000.0, 100.0, 25, "NFO", MarketSegment.NSE, 0.170)
-        "SENSEX50" -> UnderlyingSpec(25_375.0, 50.0, 75, "BFO", MarketSegment.BSE, 0.150)
+        "NIFTYNXT50" -> UnderlyingSpec(70_000.0, 100.0, indexLot("NIFTYNXT50"), "NFO", MarketSegment.NSE, 0.170)
+        "SENSEX50" -> UnderlyingSpec(25_375.0, 50.0, indexLot("SENSEX50"), "BFO", MarketSegment.BSE, 0.150)
         "RELIANCE" -> UnderlyingSpec(1_315.0, 20.0, 500, "NFO", MarketSegment.NSE, 0.22)
         "HDFCBANK" -> UnderlyingSpec(1_740.0, 20.0, 550, "NFO", MarketSegment.NSE, 0.19)
         "INFY" -> UnderlyingSpec(1_860.0, 20.0, 400, "NFO", MarketSegment.NSE, 0.24)
         "TCS" -> UnderlyingSpec(4_120.0, 50.0, 175, "NFO", MarketSegment.NSE, 0.21)
         "SBIN" -> UnderlyingSpec(840.0, 10.0, 750, "NFO", MarketSegment.NSE, 0.26)
         "ICICIBANK" -> UnderlyingSpec(1_290.0, 20.0, 700, "NFO", MarketSegment.NSE, 0.20)
-        "CRUDEOIL" -> UnderlyingSpec(5_950.0, 50.0, 100, "MCX", MarketSegment.MCX, 0.31)
+        "CRUDEOIL" -> UnderlyingSpec(5_950.0, 50.0, indexLot("CRUDEOIL"), "MCX", MarketSegment.MCX, 0.31)
         "NATURALGAS" -> UnderlyingSpec(245.0, 5.0, 1250, "MCX", MarketSegment.MCX, 0.42)
         "GOLD" -> UnderlyingSpec(76_800.0, 100.0, 100, "MCX", MarketSegment.MCX, 0.14)
         "SILVER" -> UnderlyingSpec(91_500.0, 250.0, 30, "MCX", MarketSegment.MCX, 0.23)

@@ -22,6 +22,7 @@ import com.example.domain.options.BasketAndScalperCalculator
 import com.example.domain.options.BasketMarginSummary
 import com.example.domain.options.BasketOrderLeg
 import com.example.domain.options.HistoricalExpiryPreset
+import com.example.domain.options.IndexLotSize
 import com.example.domain.options.OptionLegInstrumentType
 import com.example.domain.options.OptionStrategyPreset
 import com.example.domain.options.OptionsAnalyticsCalculator
@@ -308,9 +309,13 @@ class OptionChainViewModel @Inject constructor(
         entryPrice: BigDecimal
     ) {
         val snap = _uiState.value.snapshot
+        // A bare 50 used to stand in here, which is not the current lot size of any index the app
+        // trades. The chain's own rows still win; this only decides the leg size for an underlying
+        // whose chain has not loaded a single row yet, and the literal is kept as the last resort
+        // so a non-index underlying sizes exactly as it did before.
         val lotSize = snap?.rows?.firstOrNull()?.call?.lotSize
             ?: snap?.rows?.firstOrNull()?.put?.lotSize
-            ?: 50
+            ?: IndexLotSize.forSymbolOrDefault(_uiState.value.selectedUnderlying, default = 50)
         val underlying = _uiState.value.selectedUnderlying
         val safeStrike = if (instrumentType == OptionLegInstrumentType.FUT) BigDecimal.ZERO else strike.setScale(2, RoundingMode.HALF_UP)
         val safePrice = entryPrice.max(BigDecimal("0.05")).setScale(2, RoundingMode.HALF_UP)
@@ -356,7 +361,7 @@ class OptionChainViewModel @Inject constructor(
         val strikeStep = inferStrikeStep(snap)
         val lotSize = snap.rows.firstOrNull()?.call?.lotSize
             ?: snap.rows.firstOrNull()?.put?.lotSize
-            ?: 50
+            ?: IndexLotSize.forSymbolOrDefault(snap.underlying, default = 50)
         val presetLegs = OptionsPayoffCalculator.buildPresetStrategy(
             preset = preset,
             underlying = snap.underlying,
@@ -743,7 +748,8 @@ class OptionChainViewModel @Inject constructor(
                     expiry = snap.expiry,
                     atmStrike = snap.atmStrike,
                     strikeStep = inferStrikeStep(snap),
-                    lotSize = snap.rows.firstOrNull()?.call?.lotSize ?: 50
+                    lotSize = snap.rows.firstOrNull()?.call?.lotSize
+                        ?: IndexLotSize.forSymbolOrDefault(snap.underlying, default = 50)
                 ) { type, strike -> lookupChainPrice(snap, type, strike) }
             }
             val payoff = OptionsPayoffCalculator.analyze(legs = nextLegs, spotPrice = snap.spotPrice)
