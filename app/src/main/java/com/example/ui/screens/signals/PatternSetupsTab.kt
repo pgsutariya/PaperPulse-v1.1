@@ -1,7 +1,6 @@
 package com.example.ui.screens.signals
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,14 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.TrendingDown
-import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
@@ -34,7 +31,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,14 +47,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.score.OptionScoreService
+import com.example.domain.model.Instrument
+import com.example.domain.options.OptionChainEligibility
 import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.PatternType
 import com.example.domain.pattern.TradeSide
+import com.example.domain.score.ChainConfluenceEvaluator
 import com.example.ui.components.EmptyStatePanel
-import com.example.ui.components.SegmentBadge
+import com.example.ui.components.SignalLivePriceHeader
+import com.example.ui.components.SignalProgressMath
+import com.example.ui.components.SignalThesisPanel
+import com.example.ui.components.StopEntryTargetProgressSection
+import com.example.ui.components.formatSignalCurrencyPrice
+import com.example.ui.components.formatValidTillInstant
+import com.example.ui.components.resolveLiveInstrument
+import com.example.ui.screens.setups.ChainConfluenceBanner
 import com.example.ui.theme.LocalTradingColors
-import com.example.ui.theme.MonoPriceMedium
-import com.example.ui.theme.MonoPriceSmall
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -66,6 +74,9 @@ fun PatternSetupsTab(
     selectedFilter: PatternType?,
     feedSkippedReason: String?,
     isScanning: Boolean,
+    quotesBySymbol: Map<String, Instrument>,
+    trackerState: PatternSetupsTrackerUiState,
+    onSelectSubTab: (PatternSetupsSubTab) -> Unit,
     onSelectFilter: (PatternType?) -> Unit,
     onScanClosedBars: () -> Unit,
     onPrepareOrder: (PatternSignal, Boolean) -> Unit,
@@ -141,58 +152,127 @@ fun PatternSetupsTab(
             }
         }
 
-        // Pattern Filter dropdown (ALL / KL_STRATEGY / CZC / BLOCK_STRATEGIES)
-        PatternFilterDropdown(
-            selectedFilter = selectedFilter,
-            setups = setups,
-            onSelectFilter = onSelectFilter
-        )
-
-        val displayed = if (selectedFilter == null) {
-            setups
-        } else {
-            setups.filter { it.patternType == selectedFilter }
+        // Inner Sub-Tabs: Signals | Open | Tiers | Journal | Performance
+        ScrollableTabRow(
+            selectedTabIndex = trackerState.selectedSubTab.ordinal,
+            edgePadding = 4.dp,
+            containerColor = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("pattern_setups_subtabs")
+        ) {
+            PatternSetupsSubTab.entries.forEach { subTab ->
+                val count = when (subTab) {
+                    PatternSetupsSubTab.SIGNALS -> setups.size
+                    PatternSetupsSubTab.OPEN -> trackerState.open.size
+                    PatternSetupsSubTab.TIERS -> null
+                    PatternSetupsSubTab.JOURNAL -> trackerState.journal.size
+                    PatternSetupsSubTab.PERFORMANCE -> null
+                }
+                val title = if (count != null && count > 0) "${subTab.label} ($count)" else subTab.label
+                Tab(
+                    selected = trackerState.selectedSubTab == subTab,
+                    onClick = { onSelectSubTab(subTab) },
+                    text = {
+                        Text(
+                            text = title,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (trackerState.selectedSubTab == subTab) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    modifier = Modifier.testTag("pattern_subtab_${subTab.name.lowercase(Locale.US)}")
+                )
+            }
         }
 
-        if (displayed.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                EmptyStatePanel(
-                    icon = Icons.Rounded.AutoGraph,
-                    title = "No Closed-Bar Setups Yet",
-                    subtitle = "KL 30m, CZC, and 30m Order Block setups appear automatically when live or simulated candles close. Tap Scan to evaluate current closed history."
+        when (trackerState.selectedSubTab) {
+            PatternSetupsSubTab.SIGNALS -> {
+                // Pattern Filter dropdown (ALL / KL_STRATEGY / CZC / BLOCK_STRATEGIES)
+                PatternFilterDropdown(
+                    selectedFilter = selectedFilter,
+                    setups = setups,
+                    onSelectFilter = onSelectFilter
                 )
-                Button(
-                    onClick = onScanClosedBars,
-                    enabled = !isScanning,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("pattern_setups_empty_scan_button")
-                ) {
-                    Text(if (isScanning) "Scanning..." else "Scan Closed Bars")
+
+                val displayed = if (selectedFilter == null) {
+                    setups
+                } else {
+                    setups.filter { it.patternType == selectedFilter }
+                }
+
+                if (displayed.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        EmptyStatePanel(
+                            icon = Icons.Rounded.AutoGraph,
+                            title = "No Closed-Bar Setups Yet",
+                            subtitle = "KL 30m, CZC, and 30m Order Block setups appear automatically when live or simulated candles close. Tap Scan to evaluate current closed history."
+                        )
+                        Button(
+                            onClick = onScanClosedBars,
+                            enabled = !isScanning,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("pattern_setups_empty_scan_button")
+                        ) {
+                            Text(if (isScanning) "Scanning..." else "Scan Closed Bars")
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("pattern_setups_list"),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(items = displayed, key = { it.id }) { setup ->
+                            val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(setup.symbol)
+                                ?: setup.symbol.uppercase(Locale.US)
+                            PatternSetupCard(
+                                setup = setup,
+                                liveInstrument = resolveLiveInstrument(setup.symbol, quotesBySymbol, underlying),
+                                chainScore = trackerState.chainScoresByUnderlying[underlying.uppercase(Locale.US)],
+                                onPrepareOrder = onPrepareOrder,
+                                onOpenChart = { onOpenChart(setup.symbol, setup.timeframe.name) }
+                            )
+                        }
+                    }
                 }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("pattern_setups_list"),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(items = displayed, key = { it.id }) { setup ->
-                    PatternSetupCard(
-                        setup = setup,
-                        onPrepareOrder = onPrepareOrder,
-                        onOpenChart = { onOpenChart(setup.symbol, setup.timeframe.name) }
-                    )
-                }
-            }
+
+            PatternSetupsSubTab.OPEN -> PatternTrackedSetupList(
+                setups = trackerState.open,
+                quotesBySymbol = quotesBySymbol,
+                chainScoresByUnderlying = trackerState.chainScoresByUnderlying,
+                isJournal = false,
+                onOpenChart = onOpenChart
+            )
+
+            PatternSetupsSubTab.TIERS -> PatternTiersList(
+                rows = trackerState.tierRows
+            )
+
+            PatternSetupsSubTab.JOURNAL -> PatternTrackedSetupList(
+                setups = trackerState.journal,
+                quotesBySymbol = quotesBySymbol,
+                chainScoresByUnderlying = trackerState.chainScoresByUnderlying,
+                isJournal = true,
+                onOpenChart = onOpenChart
+            )
+
+            PatternSetupsSubTab.PERFORMANCE -> PatternPerformanceDashboard(
+                summary = trackerState.summary,
+                performance = trackerState.performance,
+                tierRows = trackerState.tierRows
+            )
         }
     }
 }
@@ -206,8 +286,6 @@ private fun PatternFilterDropdown(
 ) {
     var expanded by remember { mutableStateOf(false) }
 
-    // Chip labels are derived from the enum so every newly registered detector shows up in the
-    // filter automatically instead of needing a hand-edited branch here.
     fun chipNameFor(type: PatternType): String = when (type) {
         PatternType.KL_STRATEGY -> "KL_STRATEGY"
         PatternType.BLOCK -> "BLOCK_STRATEGIES"
@@ -283,15 +361,31 @@ private fun PatternFilterDropdown(
 @Composable
 private fun PatternSetupCard(
     setup: PatternSignal,
+    liveInstrument: Instrument?,
+    chainScore: OptionScoreService.StoredScore?,
     onPrepareOrder: (PatternSignal, Boolean) -> Unit,
     onOpenChart: () -> Unit
 ) {
     val tradingColors = LocalTradingColors.current
     val isLong = setup.side == TradeSide.LONG
     val sideColor = if (isLong) tradingColors.bullish else tradingColors.bearish
-    val sideContainer = if (isLong) tradingColors.bullishContainer else tradingColors.bearishContainer
-    val istFmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.US).apply {
-        timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+    val liveLtp = liveInstrument?.ltp?.toDouble()
+    val referencePrice = liveLtp ?: setup.entryPrice
+
+    val progress = remember(setup.entryPrice, setup.stopLoss, setup.target1, referencePrice, isLong) {
+        SignalProgressMath.compute(
+            entry = setup.entryPrice,
+            stop = setup.stopLoss,
+            target = setup.target1,
+            liveLtp = referencePrice,
+            isLong = isLong
+        )
+    }
+
+    val istFmt = remember {
+        SimpleDateFormat("dd MMM, hh:mm a", Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        }
     }
     val timeText = "${istFmt.format(Date(setup.signalTimestampMillis))} IST"
     val ageMins = ((System.currentTimeMillis() - setup.signalTimestampMillis) / 60_000L).coerceAtLeast(0L)
@@ -302,8 +396,25 @@ private fun PatternSetupCard(
         else -> "${ageMins / 1440L}d ago"
     }
 
+    val validTillText = remember(setup.id, setup.segment, setup.stopLoss, isLong) {
+        formatValidTillInstant(
+            expiresAtMillis = null,
+            segment = setup.segment,
+            stopPrice = setup.stopLoss,
+            isLong = isLong
+        )
+    }
+
+    val subtitle = buildString {
+        append(liveInstrument?.displayName?.takeIf { it.isNotBlank() } ?: setup.segment.name)
+        append(" · ")
+        append("${setup.patternType.shortLabel} ${setup.timeframe.label}")
+    }
+    val headline = setup.reasons.firstOrNull()?.takeIf { it.isNotBlank() }
+        ?: "${setup.patternType.shortLabel} ${setup.side.name.lowercase(Locale.US)} setup"
+
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, tradingColors.border),
         modifier = Modifier
@@ -311,163 +422,93 @@ private fun PatternSetupCard(
             .testTag("pattern_setup_card_${setup.id}")
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top header: Symbol + Segment + PatternType + Side + Confidence
+            // 1. Live Price Header
+            SignalLivePriceHeader(
+                symbol = setup.symbol,
+                subtitle = subtitle,
+                liveLtpText = formatSignalCurrencyPrice(referencePrice, setup.segment),
+                dayChangePercent = liveInstrument?.changePercent?.toDouble(),
+                isLiveQuote = liveLtp != null,
+                direction = if (isLong) 1 else -1
+            )
+
+            // 2. Soft Thesis Box + Direction / Confidence / Max Return + Valid Till
+            SignalThesisPanel(
+                headline = headline,
+                direction = if (isLong) 1 else -1,
+                convictionLabel = "${setup.confidenceScore}% Conf",
+                maxReturnPct = progress.maxReturnPct,
+                validTillText = validTillText,
+                extraBadgeText = if (setup.isSecondEntry) "2nd Entry" else null
+            )
+
+            val confluence = remember(setup.id, isLong, chainScore) {
+                ChainConfluenceEvaluator.evaluate(
+                    score = chainScore?.chainRead(),
+                    direction = if (isLong) 1 else -1
+                )
+            }
+            ChainConfluenceBanner(
+                confluence = confluence,
+                colors = tradingColors
+            )
+
+            // 3. Center-Zero Stop — Entry — Target Live Progress Bar
+            val zoneOrRiskNote = buildString {
+                append("T2 ${formatSignalCurrencyPrice(setup.target2, setup.segment)}")
+                setup.zone?.let { z ->
+                    append(" · ${z.label}: ${formatSignalCurrencyPrice(z.low, setup.segment)}–${formatSignalCurrencyPrice(z.high, setup.segment)}")
+                } ?: append(" · Risk ${String.format(Locale.US, "%.2f", setup.riskPercent)}%")
+            }
+            StopEntryTargetProgressSection(
+                metrics = progress,
+                stopText = formatSignalCurrencyPrice(setup.stopLoss, setup.segment),
+                entryText = formatSignalCurrencyPrice(setup.entryPrice, setup.segment),
+                targetText = formatSignalCurrencyPrice(setup.target1, setup.segment),
+                stopLabel = "Micro SL",
+                entryLabel = "Entry",
+                targetLabel = "Target 1",
+                secondaryTargetsNote = zoneOrRiskNote
+            )
+
+            // 4. Setup timestamp & age
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pattern_setup_time_${setup.id}"),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = setup.symbol,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    SegmentBadge(setup.segment)
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
-                        Text(
-                            text = "${setup.patternType.shortLabel} • ${setup.timeframe.label}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    if (setup.isSecondEntry) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = tradingColors.amberContainer
-                        ) {
-                            Text(
-                                text = "2nd Entry",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = tradingColors.amber,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = sideContainer,
-                    border = BorderStroke(1.dp, sideColor.copy(alpha = 0.45f))
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isLong) Icons.Rounded.TrendingUp else Icons.Rounded.TrendingDown,
-                            contentDescription = null,
-                            tint = sideColor,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "${setup.side.name} • ${setup.confidenceScore}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = sideColor
-                        )
-                    }
-                }
-            }
-
-            // Prominent Setup Timestamp & Age Pill
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("pattern_setup_time_${setup.id}")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
                     Text(
                         text = "Setup Time: $timeText",
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = ageLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
-
-            // Price Ladder: Entry, Micro SL, Target 1, Target 2
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                SetupMetricCell("Entry", fmtPrice(setup.entryPrice), MaterialTheme.colorScheme.onSurface)
-                SetupMetricCell("Micro SL", fmtPrice(setup.stopLoss), tradingColors.bearish)
-                SetupMetricCell("Target 1", fmtPrice(setup.target1), tradingColors.bullish)
-                SetupMetricCell("Target 2", fmtPrice(setup.target2), tradingColors.bullish)
-            }
-
-            // Zone summary & closed bar timestamp
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val zoneLabel = setup.zone?.let { z ->
-                    "${z.label}: ${fmtPrice(z.low)} – ${fmtPrice(z.high)}"
-                } ?: "Risk ${String.format(Locale.US, "%.2f", setup.riskPercent)}%"
                 Text(
-                    text = zoneLabel,
-                    style = MonoPriceSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = timeText,
+                    text = ageLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
 
-            if (setup.reasons.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    setup.reasons.take(2).forEach { reason ->
-                        Text(
-                            text = "• $reason",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
+            HorizontalDivider(color = tradingColors.border.copy(alpha = 0.6f))
 
-            HorizontalDivider(color = tradingColors.border)
-
-            // Advisory action row: Chart + Pre-fill Order Ticket (T1 / T2) — never auto-submits
+            // 5. Advisory action row: Chart + Pre-fill Order Ticket (T1 / T2)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -514,28 +555,3 @@ private fun PatternSetupCard(
         }
     }
 }
-
-@Composable
-private fun SetupMetricCell(
-    label: String,
-    value: String,
-    valueColor: androidx.compose.ui.graphics.Color
-) {
-    Column(horizontalAlignment = Alignment.Start) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = MonoPriceMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = valueColor
-        )
-    }
-}
-
-private fun fmtPrice(value: Double): String =
-    if (value >= 100.0) String.format(Locale.US, "%.2f", value)
-    else String.format(Locale.US, "%.4f", value)

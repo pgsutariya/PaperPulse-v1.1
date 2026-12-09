@@ -1,9 +1,11 @@
 package com.example.data.alerts
 
 import com.example.data.feed.live.SegmentBadgeMode
+import com.example.data.notifications.TradeNotificationManager
 import com.example.data.pattern.PatternSignalService
 import com.example.data.repository.MarketDataRepository
 import com.example.data.signal.CandleAggregator
+import com.example.domain.alerts.AlertAction
 import com.example.domain.alerts.AlertEvent
 import com.example.domain.alerts.AlertRepository
 import com.example.domain.alerts.AlertRule
@@ -14,6 +16,7 @@ import com.example.domain.depth.MarketDepthRepository
 import com.example.domain.model.MarketSegment
 import com.example.domain.orderflow.OrderflowTapeRepository
 import com.example.domain.pattern.PatternType
+import com.example.domain.signal.RsiScannerFilterConfig
 import com.example.domain.signal.Timeframe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,15 +46,18 @@ class AlertScannerService @Inject constructor(
     private val patternSignalService: PatternSignalService,
     private val alertRepository: AlertRepository,
     private val webhookDispatcher: AlertWebhookDispatcher,
+    private val notificationManager: TradeNotificationManager,
     private val appScope: CoroutineScope
 ) {
     private val latestRules = MutableStateFlow<List<AlertRule>>(emptyList())
     private val latestPatternsByKey = MutableStateFlow<Map<String, Set<PatternType>>>(emptyMap())
     private val _recentScanHits = MutableStateFlow<List<AlertEvent>>(emptyList())
+    private val _rsiFilterConfig = MutableStateFlow(RsiScannerFilterConfig())
 
     val rules: Flow<List<AlertRule>> = alertRepository.rules
     val events: Flow<List<AlertEvent>> = alertRepository.events
     val recentScanHits: StateFlow<List<AlertEvent>> = _recentScanHits.asStateFlow()
+    val rsiFilterConfig: StateFlow<RsiScannerFilterConfig> = _rsiFilterConfig.asStateFlow()
 
     private val engine = AlertScannerEngine(
         feedGateProvider = ::resolveFeedGateStatus,
@@ -63,10 +69,19 @@ class AlertScannerService @Inject constructor(
         patternLookup = { sym, tf ->
             latestPatternsByKey.value["${sym.uppercase(Locale.US)}|${tf.name}"].orEmpty()
         },
-        webhookDispatcher = webhookDispatcher
+        webhookDispatcher = webhookDispatcher,
+        rsiFilterConfigProvider = { _rsiFilterConfig.value }
     )
 
     val lastSkippedReason: StateFlow<String?> = engine.lastSkippedReason
+    val rsiFilteredCount: StateFlow<Int> = engine.rsiFilteredCount
+
+    fun updateRsiFilterConfig(config: RsiScannerFilterConfig) {
+        _rsiFilterConfig.value = config.sanitized()
+        if (!config.enabled) {
+            engine.resetRsiFilteredCount()
+        }
+    }
 
     init {
         appScope.launch(Dispatchers.Default) {
@@ -119,6 +134,7 @@ class AlertScannerService @Inject constructor(
      * closed candles, strictly honoring the multi-feed safety gate (`FEED_LOST`/`DELAYED`).
      */
     suspend fun scanAllNow(): Int {
+        engine.resetRsiFilteredCount()
         val activeRules = alertRepository.rules.first().filter { it.isEnabled }
         if (activeRules.isEmpty()) return 0
 
@@ -180,7 +196,21 @@ class AlertScannerService @Inject constructor(
 
     private suspend fun persistAndSurface(hits: List<AlertEvent>) {
         if (hits.isEmpty()) return
-        hits.forEach { alertRepository.recordEvent(it) }
+        val rulesById = latestRules.value.associateBy { it.id }
+        hits.forEach { hit ->
+            alertRepository.recordEvent(hit)
+            val rule = rulesById[hit.ruleId]
+            val wantsNotification = rule == null ||
+                rule.actions.any { it is AlertAction.InAppNotification || it is AlertAction.EmitSignal }
+            if (wantsNotification) {
+                runCatching {
+                    notificationManager.notifyAlertScanner(
+                        title = "Scanner Alert: ${hit.symbol} (${hit.ruleName})",
+                        body = "${hit.timeframe.label} · ${hit.conditionSnapshot} @ ${hit.segment.currencySymbol}${hit.triggeredPrice.toPlainString()}"
+                    )
+                }
+            }
+        }
         _recentScanHits.value = (hits + _recentScanHits.value).take(100)
     }
 }

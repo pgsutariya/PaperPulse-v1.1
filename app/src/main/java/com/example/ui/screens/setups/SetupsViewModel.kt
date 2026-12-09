@@ -2,23 +2,34 @@ package com.example.ui.screens.setups
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.pattern.PatternSignalService
+import com.example.data.repository.MarketDataRepository
+import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.scan.ScheduledScanRunner
 import com.example.data.scan.SetupTrackerRepository
 import com.example.data.score.OptionScoreService
+import com.example.domain.analysis.SessionCalendar
+import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
+import com.example.domain.notifications.NotificationPreferences
+import com.example.domain.options.FnoPlan
+import com.example.domain.options.FnoStructure
+import com.example.domain.options.FnoStructurePlan
 import com.example.domain.options.OptionChainEligibility
-import com.example.domain.pattern.PatternSignal
-import com.example.domain.pattern.TradeSide
 import com.example.domain.scan.ScanSchedule
 import com.example.domain.scan.ScanUniverse
+import com.example.domain.score.ChainConfluenceEvaluator
+import com.example.domain.score.ChainConfluenceSummary
+import com.example.domain.score.ChainSetupScope
+import com.example.domain.score.ChainTierProposals
 import com.example.domain.score.SetupBoard
-import com.example.domain.score.SetupProposals
 import com.example.domain.score.SetupStatus
 import com.example.domain.score.SetupTier
 import com.example.domain.score.SetupTracker
+import com.example.domain.score.TierPolicies
 import com.example.domain.score.TrackedSetup
-import com.example.domain.signal.Timeframe
+import com.example.ui.components.formatSignalCurrencyPrice
+import com.example.ui.components.formatTierValidTill
+import com.example.ui.components.resolveLiveInstrument
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,45 +42,115 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import javax.inject.Inject
 
-/**
- * Unified signal row shown inside the Setups dashboard's dedicated Signals tab.
- *
- * Bridges closed-candle pattern signals (mapped to their SetupTier horizon) and live option-chain
- * Sniper setups, enriched with option-chain agreement and live tracker status.
- */
-data class SetupSignalItem(
-    val id: String,
-    val symbol: String,
-    val segment: MarketSegment,
-    val tier: SetupTier,
-    val isLong: Boolean,
-    val title: String,
-    val timeframeLabel: String,
-    val timeframeName: String,
-    val entryPrice: Double,
-    val stopLoss: Double,
-    val target1: Double,
-    val target2: Double,
-    val target3: Double,
-    val confidenceScore: Int,
-    val reasons: List<String>,
-    val timestampMillis: Long,
-    val chainScore: Int? = null,
-    val chainAgreement: Boolean? = null,
-    val trackedStatus: SetupStatus? = null,
-    val isSniper: Boolean = false
-)
+/** Filter chips inside Data Dash's Signals tab covering all 5 option-chain tiers and F&O plans. */
+enum class DataDashSignalFilter(val label: String) {
+    ALL("All"),
+    TRADE("Trade"),
+    INTRADAY("Intraday"),
+    SCALP("Scalp"),
+    SNIPER("Sniper"),
+    SWING("Swing"),
+    LONG_OPTION("Buy Option"),
+    FUTURES("Futures"),
+    CREDIT_SPREAD("Credit Spread");
+
+    companion object {
+        fun forTier(tier: SetupTier): DataDashSignalFilter = when (tier) {
+            SetupTier.TRADE -> TRADE
+            SetupTier.INTRADAY -> INTRADAY
+            SetupTier.SCALP -> SCALP
+            SetupTier.SNIPER -> SNIPER
+            SetupTier.SWING -> SWING
+        }
+    }
+}
 
 /**
- * State for the setups dashboard: live scanner signals, what is armed/open, how each tier has done,
- * what the option chains currently read, and closed tracker journal.
+ * Purely option-chain / F&O signal row shown inside Data Dash's Signals tab.
+ *
+ * Covers all 5 option-chain tiers ([SetupTier.TRADE], [SetupTier.INTRADAY], [SetupTier.SCALP],
+ * [SetupTier.SNIPER], [SetupTier.SWING]) plus standalone actionable [FnoStructurePlan] reads,
+ * each enriched with factor-level [ChainConfluenceSummary].
+ */
+data class DataDashSignalItem(
+    val id: String,
+    val symbol: String,
+    val underlying: String,
+    val instrumentName: String? = null,
+    val segment: MarketSegment,
+    /** Positive = bullish, negative = bearish, 0 = neutral range (credit spread). */
+    val direction: Int,
+    val headline: String,
+    /** Which of the 5 option-chain tiers generated this signal, or null for standalone F&O plans. */
+    val tier: SetupTier? = null,
+    /** True when backed by an armed/active [TrackedSetup] in [SetupTrackerRepository]. */
+    val isTracked: Boolean = false,
+    val trackedStatus: SetupStatus? = null,
+    // Live streaming quote (from MarketDataRepository)
+    val liveLtp: Double? = null,
+    val dayChangePercent: Double? = null,
+    // Validity (time window and/or price invalidation)
+    val validTillText: String = "",
+    // Entry / Stop / Target ladder (present on all 5 option-chain tiers)
+    val triggerPrice: Double? = null,
+    val stopLoss: Double? = null,
+    val target1: Double? = null,
+    val target2: Double? = null,
+    val target3: Double? = null,
+    // Option-chain snapshot metrics & factor-level confluence
+    val spotPrice: Double? = null,
+    val supportWall: Double? = null,
+    val resistanceWall: Double? = null,
+    val maxPain: Double? = null,
+    val pcr: Double? = null,
+    val chainScore: Int? = null,
+    val chainLabel: String? = null,
+    val strength: Int? = null,
+    val expiry: String? = null,
+    val daysToExpiry: Int? = null,
+    val chainConfluence: ChainConfluenceSummary = ChainConfluenceEvaluator.evaluate(null, 0),
+    // F&O Structure Plans matched to this tier's horizon + Intraday & Positional reference plans
+    val tierPlan: FnoPlan? = null,
+    val intradayPlan: FnoPlan? = null,
+    val positionalPlan: FnoPlan? = null,
+    val note: String = "",
+    val timestampMillis: Long
+) {
+    val isSniper: Boolean get() = tier == SetupTier.SNIPER
+
+    fun matches(filter: DataDashSignalFilter): Boolean = when (filter) {
+        DataDashSignalFilter.ALL -> true
+        DataDashSignalFilter.TRADE -> tier == SetupTier.TRADE
+        DataDashSignalFilter.INTRADAY -> tier == SetupTier.INTRADAY
+        DataDashSignalFilter.SCALP -> tier == SetupTier.SCALP
+        DataDashSignalFilter.SNIPER -> tier == SetupTier.SNIPER
+        DataDashSignalFilter.SWING -> tier == SetupTier.SWING
+        DataDashSignalFilter.LONG_OPTION ->
+            tierPlan?.structure == FnoStructure.LONG_OPTION ||
+                intradayPlan?.structure == FnoStructure.LONG_OPTION ||
+                positionalPlan?.structure == FnoStructure.LONG_OPTION
+        DataDashSignalFilter.FUTURES ->
+            tierPlan?.structure == FnoStructure.FUTURES ||
+                intradayPlan?.structure == FnoStructure.FUTURES ||
+                positionalPlan?.structure == FnoStructure.FUTURES
+        DataDashSignalFilter.CREDIT_SPREAD ->
+            tierPlan?.structure == FnoStructure.CREDIT_SPREAD ||
+                intradayPlan?.structure == FnoStructure.CREDIT_SPREAD ||
+                positionalPlan?.structure == FnoStructure.CREDIT_SPREAD
+    }
+}
+
+/**
+ * State for Data Dash: all 5 option-chain tiers (Trade, Intraday, Scalp, Sniper, Swing),
+ * factor-level chain confluence, F&O Structure Plans, open/closed chain setups, and scored chains.
  */
 data class SetupsUiState(
-    val signals: List<SetupSignalItem> = emptyList(),
-    val selectedSignalTier: SetupTier? = null,
+    val signals: List<DataDashSignalItem> = emptyList(),
+    val selectedFilter: DataDashSignalFilter = DataDashSignalFilter.ALL,
     val open: List<TrackedSetup> = emptyList(),
     val journal: List<TrackedSetup> = emptyList(),
     val tierRows: List<SetupBoard.TierRow> = emptyList(),
+    val signalCountByTier: Map<SetupTier, Int> = emptyMap(),
     val summary: SetupBoard.Summary = SetupBoard.Summary(
         openCount = 0,
         liveCount = 0,
@@ -78,27 +159,24 @@ data class SetupsUiState(
         worstOpenDrawdownR = null
     ),
     val scores: List<OptionScoreService.StoredScore> = emptyList(),
+    val scoresByUnderlying: Map<String, OptionScoreService.StoredScore> = emptyMap(),
+    val quotesBySymbol: Map<String, Instrument> = emptyMap(),
     val isScanning: Boolean = false,
     val scanStatusLabel: String? = null,
     val lastScanAtMillis: Long? = null,
     val sessionStatusLabel: String = ScanSchedule.statusLabel() ?: "Markets closed",
+    val notificationPreferences: NotificationPreferences = NotificationPreferences.DEFAULT,
     val isLoaded: Boolean = false
 ) {
-    val filteredSignals: List<SetupSignalItem>
-        get() = if (selectedSignalTier == null) {
-            signals
-        } else {
-            signals.filter { it.tier == selectedSignalTier }
-        }
+    val filteredSignals: List<DataDashSignalItem>
+        get() = signals.filter { it.matches(selectedFilter) }
 
-    /**
-     * True when nothing has ever been tracked, as opposed to nothing being open right now.
-     */
+    /** True when no option-chain setup has ever been tracked. */
     val isEmpty: Boolean get() = open.isEmpty() && journal.isEmpty()
 }
 
 private data class SetupsControlState(
-    val selectedSignalTier: SetupTier? = null,
+    val selectedFilter: DataDashSignalFilter = DataDashSignalFilter.ALL,
     val isScanning: Boolean = false,
     val scanStatusLabel: String? = null,
     val lastScanAtMillis: Long? = null
@@ -108,7 +186,8 @@ private data class SetupsControlState(
 class SetupsViewModel @Inject constructor(
     setupTracker: SetupTrackerRepository,
     optionScoreService: OptionScoreService,
-    patternSignalService: PatternSignalService,
+    marketDataRepository: MarketDataRepository,
+    private val prefsRepository: TradingPreferencesRepository,
     private val scheduledScanRunner: ScheduledScanRunner
 ) : ViewModel() {
 
@@ -118,37 +197,67 @@ class SetupsViewModel @Inject constructor(
         setupTracker.openSetups,
         setupTracker.closedSetups,
         optionScoreService.scores,
-        patternSignalService.signals,
-        controlState
-    ) { open, closed, scores, patternSignals, controls ->
-        val orderedOpen = SetupBoard.openOrdered(open)
-        val orderedScores = SetupBoard.byConviction(scores) { it.score }
-        val signalItems = buildSetupSignals(
-            patternSignals = patternSignals,
-            openSetups = orderedOpen,
-            scores = orderedScores
+        marketDataRepository.instruments,
+        controlState,
+        prefsRepository.notificationPreferencesFlow
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val open = values[0] as List<TrackedSetup>
+        @Suppress("UNCHECKED_CAST")
+        val closed = values[1] as List<TrackedSetup>
+        @Suppress("UNCHECKED_CAST")
+        val scores = values[2] as List<OptionScoreService.StoredScore>
+        @Suppress("UNCHECKED_CAST")
+        val instruments = values[3] as List<Instrument>
+        val controls = values[4] as SetupsControlState
+        val notifPrefs = values[5] as NotificationPreferences
+
+        val quotesMap = instruments.associateBy { it.symbol.uppercase(Locale.US) }
+        // Keep Data Dash strictly scoped to purely option-chain-generated setups across all 5 tiers.
+        val chainOpen = SetupBoard.openOrdered(
+            open.filter { ChainSetupScope.isChainSetup(it) }
+                .map { ChainSetupScope.normalizeForDisplay(it) }
         )
+        val chainClosed = SetupBoard.journalOrdered(
+            closed.filter { ChainSetupScope.isChainSetup(it) }
+                .map { ChainSetupScope.normalizeForDisplay(it) }
+        )
+        val orderedScores = SetupBoard.byConviction(scores) { it.score }
+        val scoresMap = orderedScores.associateBy { it.underlying.uppercase(Locale.US) }
+        val signalItems = buildDataDashSignals(
+            openChainSetups = open,
+            scores = orderedScores,
+            quotesBySymbol = quotesMap
+        )
+        val countByTier = SetupTier.ordered.associateWith { tier ->
+            signalItems.count { it.tier == tier }
+        }
 
         val latestDataTimestamp = listOfNotNull(
             controls.lastScanAtMillis,
             orderedScores.maxOfOrNull { it.updatedAtMillis },
-            orderedOpen.maxOfOrNull { maxOf(it.armedAtMillis, it.triggeredAtMillis ?: 0L) },
-            closed.maxOfOrNull { it.closedAtMillis ?: it.armedAtMillis },
+            chainOpen.maxOfOrNull { maxOf(it.armedAtMillis, it.triggeredAtMillis ?: 0L) },
+            chainClosed.maxOfOrNull { it.closedAtMillis ?: it.armedAtMillis },
             signalItems.maxOfOrNull { it.timestampMillis }
         ).filter { it > 0L }.maxOrNull()
 
         SetupsUiState(
             signals = signalItems,
-            selectedSignalTier = controls.selectedSignalTier,
-            open = orderedOpen,
-            journal = SetupBoard.journalOrdered(closed),
-            tierRows = SetupBoard.tierRows(open, closed),
-            summary = SetupBoard.summary(open, closed),
+            selectedFilter = controls.selectedFilter,
+            open = chainOpen,
+            journal = chainClosed,
+            // Show all 5 tiers: Trade, Intraday, Scalp, Sniper, Swing.
+            tierRows = SetupBoard.tierRows(chainOpen, chainClosed),
+            signalCountByTier = countByTier,
+            summary = SetupBoard.summary(chainOpen, chainClosed),
             scores = orderedScores,
+            scoresByUnderlying = scoresMap,
+            quotesBySymbol = quotesMap,
             isScanning = controls.isScanning,
             scanStatusLabel = controls.scanStatusLabel,
             lastScanAtMillis = latestDataTimestamp,
             sessionStatusLabel = ScanSchedule.statusLabel() ?: "Markets closed",
+            notificationPreferences = notifPrefs,
             isLoaded = true
         )
     }.stateIn(
@@ -157,15 +266,27 @@ class SetupsViewModel @Inject constructor(
         initialValue = SetupsUiState()
     )
 
-    fun selectSignalTier(tier: SetupTier?) {
-        controlState.value = controlState.value.copy(selectedSignalTier = tier)
+    fun selectFilter(filter: DataDashSignalFilter) {
+        controlState.value = controlState.value.copy(selectedFilter = filter)
+    }
+
+    fun updateNotificationPreferences(preferences: NotificationPreferences) {
+        viewModelScope.launch {
+            prefsRepository.updateNotificationPreferences(preferences)
+        }
+    }
+
+    fun resetNotificationPreferences() {
+        viewModelScope.launch {
+            prefsRepository.resetNotificationPreferences()
+        }
     }
 
     fun scanNow() {
         if (controlState.value.isScanning) return
         controlState.value = controlState.value.copy(
             isScanning = true,
-            scanStatusLabel = "Scanning open markets…"
+            scanStatusLabel = "Refreshing option chains, 5 tiers & F&O plans…"
         )
         viewModelScope.launch {
             val summary = try {
@@ -173,16 +294,15 @@ class SetupsViewModel @Inject constructor(
                     scheduledScanRunner.runManualScan()
                 }
                 if (outcome.skipped) {
-                    "No regular markets open right now — live scan resumes at session open."
+                    "No regular markets open right now — chain scan resumes at session open."
                 } else {
                     buildString {
-                        append("Scanned ${outcome.symbolsScanned} symbols · ${outcome.setupsFound} new signals")
-                        if (outcome.setupsTracked > 0) append(" · ${outcome.setupsTracked} tracker updates")
-                        if (outcome.chainsScored > 0) append(" · ${outcome.chainsScored} chains")
+                        append("Scored ${outcome.chainsScored} option chains")
+                        if (outcome.setupsTracked > 0) append(" · ${outcome.setupsTracked} tier updates")
                     }
                 }
             } catch (_: Exception) {
-                "Scan paused — check market feed connection and retry."
+                "Chain scan paused — check market feed connection and retry."
             }
             controlState.value = controlState.value.copy(
                 isScanning = false,
@@ -193,87 +313,278 @@ class SetupsViewModel @Inject constructor(
     }
 
     companion object {
-        internal fun buildSetupSignals(
-            patternSignals: List<PatternSignal>,
-            openSetups: List<TrackedSetup>,
-            scores: List<OptionScoreService.StoredScore>
-        ): List<SetupSignalItem> {
+        internal fun buildDataDashSignals(
+            openChainSetups: List<TrackedSetup>,
+            scores: List<OptionScoreService.StoredScore>,
+            quotesBySymbol: Map<String, Instrument> = emptyMap()
+        ): List<DataDashSignalItem> {
             val scoreByUnderlying = scores.associateBy { it.underlying.uppercase(Locale.US) }
-            val openBySymbolTier = openSetups.associateBy {
-                it.symbol.uppercase(Locale.US) to it.tier
-            }
+            val coveredUnderlyingTiers = mutableSetOf<Pair<String, SetupTier>>()
+            val underlyingsWithTierSignals = mutableSetOf<String>()
 
-            // 1. Live option-chain Sniper setups currently armed or active in the tracker.
-            val sniperItems = openSetups
-                .filter { it.tier == SetupTier.SNIPER }
+            // 1. Live tracked option-chain setups across all 5 tiers (Trade, Intraday, Scalp, Sniper, Swing).
+            val trackedItems = openChainSetups
+                .filter { ChainSetupScope.isChainSetup(it) }
+                .map { ChainSetupScope.normalizeForDisplay(it) }
                 .map { setup ->
+                    val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(setup.symbol)
+                        ?: setup.symbol.uppercase(Locale.US)
+                    val underlyingKey = underlying.uppercase(Locale.US)
+                    coveredUnderlyingTiers += (underlyingKey to setup.tier)
+                    underlyingsWithTierSignals += underlyingKey
+
+                    val score = scoreByUnderlying[underlyingKey]
+                    val segment = ScanUniverse.defaultSegment(underlying)
+                    val (intradayPlan, positionalPlan) = score?.let { plansFor(it, segment) } ?: (null to null)
+                    val tierPlan = score?.let { planForTier(it, setup.tier, segment) }
                     val direction = if (setup.isLong) 1 else -1
-                    SetupSignalItem(
-                        id = "sniper_${setup.id}",
+                    val confluence = score?.let {
+                        ChainConfluenceEvaluator.evaluate(it.chainRead(), direction, tierPlan)
+                    } ?: ChainConfluenceEvaluator.evaluateFromStoredScore(
+                        compositeScore = setup.compositeScore,
+                        strength = setup.strength,
+                        direction = direction
+                    )
+                    val liveInst = resolveLiveInstrument(setup.symbol, quotesBySymbol, underlying)
+                    val validTill = formatTierValidTill(
+                        tier = setup.tier,
+                        armedAtMillis = setup.armedAtMillis,
+                        triggeredAtMillis = setup.triggeredAtMillis,
+                        segment = segment,
+                        stopPrice = setup.stop,
+                        isLong = setup.isLong
+                    )
+
+                    DataDashSignalItem(
+                        id = "tracked_${setup.tier.name.lowercase(Locale.US)}_${setup.id}",
                         symbol = setup.symbol,
-                        segment = ScanUniverse.defaultSegment(setup.symbol),
-                        tier = SetupTier.SNIPER,
-                        isLong = setup.isLong,
-                        title = setup.label.ifBlank { "Option Chain Sniper" },
-                        timeframeLabel = "Chain",
-                        timeframeName = Timeframe.M5.name,
-                        entryPrice = setup.trigger,
+                        underlying = underlying,
+                        instrumentName = liveInst?.displayName,
+                        segment = segment,
+                        direction = direction,
+                        headline = setup.label.ifBlank { "${setup.tier.label} Option Chain Setup" },
+                        tier = setup.tier,
+                        isTracked = true,
+                        trackedStatus = setup.status,
+                        liveLtp = liveInst?.ltp?.toDouble(),
+                        dayChangePercent = liveInst?.changePercent?.toDouble(),
+                        validTillText = validTill,
+                        triggerPrice = setup.trigger,
                         stopLoss = setup.stop,
                         target1 = setup.target1,
                         target2 = setup.target2,
                         target3 = setup.target3,
-                        confidenceScore = (setup.strength ?: 70).coerceIn(50, 99),
-                        reasons = listOfNotNull(
-                            setup.compositeScore?.let { "Option Chain score $it" },
-                            setup.note.takeIf { it.isNotBlank() }
-                        ),
-                        timestampMillis = setup.armedAtMillis,
-                        chainScore = setup.compositeScore,
-                        chainAgreement = SetupProposals.chainAgreement(setup.compositeScore, direction),
-                        trackedStatus = setup.status,
-                        isSniper = true
+                        spotPrice = score?.spot,
+                        supportWall = score?.support,
+                        resistanceWall = score?.resistance,
+                        maxPain = score?.maxPain,
+                        pcr = score?.pcr,
+                        chainScore = setup.compositeScore ?: score?.score,
+                        chainLabel = score?.label,
+                        strength = setup.strength ?: score?.strength,
+                        expiry = score?.expiry,
+                        daysToExpiry = score?.daysToExpiry,
+                        chainConfluence = confluence,
+                        tierPlan = tierPlan,
+                        intradayPlan = intradayPlan,
+                        positionalPlan = positionalPlan,
+                        note = setup.note,
+                        timestampMillis = setup.armedAtMillis
                     )
                 }
 
-            // 2. Closed-candle pattern signals that feed Scalp, Intraday, Trade, and Swing tiers.
-            val patternItems = patternSignals.map { sig ->
-                val tier = SetupProposals.tierFor(sig.timeframe)
-                val isLong = sig.side == TradeSide.LONG
-                val direction = if (isLong) 1 else -1
-                val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(sig.symbol)
-                val chain = underlying?.let { scoreByUnderlying[it.uppercase(Locale.US)] }
-                val tracked = openBySymbolTier[sig.symbol.uppercase(Locale.US) to tier]
-                val effectiveScore = tracked?.compositeScore ?: chain?.score
+            // 2. Live option-chain 5-tier signals derived directly from scored option chains for
+            //    any (underlying, tier) not yet holding an open tracked setup.
+            val projectedTierItems = mutableListOf<DataDashSignalItem>()
+            val standalonePlanItems = mutableListOf<DataDashSignalItem>()
 
-                SetupSignalItem(
-                    id = sig.id,
-                    symbol = sig.symbol,
-                    segment = sig.segment,
-                    tier = tier,
-                    isLong = isLong,
-                    title = sig.patternType.shortLabel,
-                    timeframeLabel = sig.timeframe.label,
-                    timeframeName = sig.timeframe.name,
-                    entryPrice = sig.entryPrice,
-                    stopLoss = sig.stopLoss,
-                    target1 = sig.target1,
-                    target2 = sig.target2,
-                    target3 = sig.target3,
-                    confidenceScore = sig.confidenceScore,
-                    reasons = sig.reasons,
-                    timestampMillis = sig.signalTimestampMillis,
-                    chainScore = effectiveScore,
-                    chainAgreement = SetupProposals.chainAgreement(effectiveScore, direction),
-                    trackedStatus = tracked?.status,
-                    isSniper = false
-                )
+            for (score in scores) {
+                val underlyingKey = score.underlying.uppercase(Locale.US)
+                val segment = ScanUniverse.defaultSegment(score.underlying)
+                val chainRead = score.chainRead()
+                val (intradayPlan, positionalPlan) = plansFor(score, segment)
+                val liveInst = resolveLiveInstrument(score.underlying, quotesBySymbol, score.underlying)
+
+                val proposals = ChainTierProposals.proposeAll(chainRead, segment)
+                var emittedAnyForUnderlying = underlyingKey in underlyingsWithTierSignals
+
+                for (tier in SetupTier.ordered) {
+                    val proposal = proposals[tier] ?: continue
+                    if ((underlyingKey to tier) in coveredUnderlyingTiers) continue
+
+                    emittedAnyForUnderlying = true
+                    val tierPlan = planForTier(score, tier, segment)
+                    val confluence = ChainConfluenceEvaluator.evaluate(chainRead, proposal.direction, tierPlan)
+                    val validTill = formatTierValidTill(
+                        tier = tier,
+                        armedAtMillis = score.updatedAtMillis,
+                        triggeredAtMillis = null,
+                        segment = segment,
+                        stopPrice = proposal.stop,
+                        isLong = proposal.direction > 0
+                    )
+
+                    projectedTierItems += DataDashSignalItem(
+                        id = "chain_${underlyingKey}_${tier.name.lowercase(Locale.US)}",
+                        symbol = score.underlying,
+                        underlying = score.underlying,
+                        instrumentName = liveInst?.displayName,
+                        segment = segment,
+                        direction = proposal.direction,
+                        headline = proposal.label,
+                        tier = tier,
+                        isTracked = false,
+                        trackedStatus = null,
+                        liveLtp = liveInst?.ltp?.toDouble(),
+                        dayChangePercent = liveInst?.changePercent?.toDouble(),
+                        validTillText = validTill,
+                        triggerPrice = proposal.trigger,
+                        stopLoss = proposal.stop,
+                        target1 = proposal.target1,
+                        target2 = proposal.target2,
+                        target3 = proposal.target3,
+                        spotPrice = score.spot,
+                        supportWall = score.support,
+                        resistanceWall = score.resistance,
+                        maxPain = score.maxPain,
+                        pcr = score.pcr,
+                        chainScore = score.score,
+                        chainLabel = score.label,
+                        strength = score.strength,
+                        expiry = score.expiry,
+                        daysToExpiry = score.daysToExpiry,
+                        chainConfluence = confluence,
+                        tierPlan = tierPlan,
+                        intradayPlan = intradayPlan,
+                        positionalPlan = positionalPlan,
+                        note = ChainTierProposals.tierStrategySubtitle(tier),
+                        timestampMillis = score.updatedAtMillis
+                    )
+                }
+
+                // 3. Standalone actionable F&O Structure Plans (e.g., neutral-range Wall Credit Spreads
+                //    or directional option/futures structures when no tier ladder was armed).
+                if (!emittedAnyForUnderlying && (intradayPlan.isActionable || positionalPlan.isActionable)) {
+                    val leadPlan = if (intradayPlan.isActionable) intradayPlan else positionalPlan
+                    val direction = when {
+                        score.score >= FnoStructurePlan.MIN_DIRECTIONAL_SCORE -> 1
+                        score.score <= -FnoStructurePlan.MIN_DIRECTIONAL_SCORE -> -1
+                        else -> leadPlan.direction
+                    }
+                    val confluence = ChainConfluenceEvaluator.evaluate(chainRead, direction, leadPlan)
+                    val wallInvalidation = when {
+                        direction > 0 && score.support != null ->
+                            "Invalid < ${formatSignalCurrencyPrice(score.support, segment)}"
+                        direction < 0 && score.resistance != null ->
+                            "Invalid > ${formatSignalCurrencyPrice(score.resistance, segment)}"
+                        score.support != null && score.resistance != null ->
+                            "Walls ${formatSignalCurrencyPrice(score.support, segment)}–${formatSignalCurrencyPrice(score.resistance, segment)}"
+                        else -> ""
+                    }
+                    val validTill = buildString {
+                        if (score.expiry.isNotBlank()) {
+                            append("Valid till ${score.expiry} (${score.daysToExpiry}d DTE)")
+                        } else {
+                            append("Valid for ${score.daysToExpiry}d DTE")
+                        }
+                        if (wallInvalidation.isNotBlank()) {
+                            append(" · ")
+                            append(wallInvalidation)
+                        }
+                    }
+
+                    standalonePlanItems += DataDashSignalItem(
+                        id = "fno_$underlyingKey",
+                        symbol = score.underlying,
+                        underlying = score.underlying,
+                        instrumentName = liveInst?.displayName,
+                        segment = segment,
+                        direction = direction,
+                        headline = headlineFor(score, leadPlan),
+                        tier = null,
+                        isTracked = false,
+                        trackedStatus = null,
+                        liveLtp = liveInst?.ltp?.toDouble(),
+                        dayChangePercent = liveInst?.changePercent?.toDouble(),
+                        validTillText = validTill,
+                        spotPrice = score.spot,
+                        supportWall = score.support,
+                        resistanceWall = score.resistance,
+                        maxPain = score.maxPain,
+                        pcr = score.pcr,
+                        chainScore = score.score,
+                        chainLabel = score.label,
+                        strength = score.strength,
+                        expiry = score.expiry,
+                        daysToExpiry = score.daysToExpiry,
+                        chainConfluence = confluence,
+                        tierPlan = leadPlan,
+                        intradayPlan = intradayPlan,
+                        positionalPlan = positionalPlan,
+                        note = leadPlan.rationale,
+                        timestampMillis = score.updatedAtMillis
+                    )
+                }
             }
 
-            return (sniperItems + patternItems)
-                .sortedWith(
-                    compareByDescending<SetupSignalItem> { it.trackedStatus != null }
-                        .thenByDescending { it.timestampMillis }
-                )
+            return trackedItems + projectedTierItems + standalonePlanItems
         }
+
+        internal fun planForTier(
+            score: OptionScoreService.StoredScore,
+            tier: SetupTier,
+            segment: MarketSegment
+        ): FnoPlan {
+            val sessionMinutes = SessionCalendar.regularSessionMinutes(segment)
+            return FnoStructurePlan.plan(
+                score = score.chainRead(),
+                holdMinutes = TierPolicies[tier].holdHorizonMinutes(sessionMinutes),
+                sessionMinutes = sessionMinutes
+            )
+        }
+
+        internal fun plansFor(
+            score: OptionScoreService.StoredScore,
+            segment: MarketSegment
+        ): Pair<FnoPlan, FnoPlan> {
+            val sessionMinutes = SessionCalendar.regularSessionMinutes(segment)
+            val read = score.chainRead()
+            val intraday = FnoStructurePlan.plan(
+                score = read,
+                holdMinutes = TierPolicies[SetupTier.INTRADAY].holdHorizonMinutes(sessionMinutes),
+                sessionMinutes = sessionMinutes
+            )
+            val positional = FnoStructurePlan.plan(
+                score = read,
+                holdMinutes = TierPolicies[SetupTier.SWING].holdHorizonMinutes(sessionMinutes),
+                sessionMinutes = sessionMinutes
+            )
+            return intraday to positional
+        }
+
+        private fun headlineFor(score: OptionScoreService.StoredScore, leadPlan: FnoPlan): String =
+            when (leadPlan.structure) {
+                FnoStructure.LONG_OPTION -> {
+                    val opt = if (leadPlan.direction > 0) "ATM Call" else "ATM Put"
+                    "Buy $opt · ${score.label.lowercase(Locale.US)}"
+                }
+                FnoStructure.FUTURES -> {
+                    val side = if (leadPlan.direction > 0) "Long" else "Short"
+                    "$side Futures · ${score.label.lowercase(Locale.US)}"
+                }
+                FnoStructure.CREDIT_SPREAD -> {
+                    val spreadSide = if (leadPlan.direction > 0) "Put" else "Call"
+                    val strikes = if (leadPlan.shortStrike != null && leadPlan.longStrike != null) {
+                        " ${trimZeros(leadPlan.shortStrike)}/${trimZeros(leadPlan.longStrike)}"
+                    } else {
+                        ""
+                    }
+                    "Short $spreadSide Spread$strikes"
+                }
+                FnoStructure.NONE -> "Chain ${score.label.lowercase(Locale.US)}"
+            }
+
+        private fun trimZeros(value: Double): String =
+            if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
     }
 }

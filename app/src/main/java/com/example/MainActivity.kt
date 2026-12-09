@@ -268,7 +268,7 @@ class MainShellViewModel @Inject constructor(
             openPositionsCount = positions.size,
             pendingOrdersCount = orders.count { it.status == OrderStatus.PENDING },
             activeSignalsCount = signals.size,
-            openSetupsCount = openSetups.size
+            openSetupsCount = openSetups.count { it.tier == com.example.domain.score.SetupTier.SNIPER }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -567,7 +567,7 @@ fun PaperPulseApp(
                 testTag = "nav_orders"
             ),
             TopLevelDestination(
-                label = "Setups",
+                label = "Data Dash",
                 route = SetupsRoute,
                 selectedIcon = Icons.Filled.Bolt,
                 unselectedIcon = Icons.Outlined.Bolt,
@@ -1327,6 +1327,9 @@ fun PaperPulseApp(
                             onOpenInstrument = { symbol ->
                                 shellViewModel.setActiveSymbol(symbol)
                                 navController.navigate(InstrumentDetailRoute(symbol))
+                            },
+                            onOpenOptionChain = { underlying ->
+                                navController.navigate(OptionChainRoute(underlying))
                             },
                             onOpenChart = { symbol, timeframe ->
                                 shellViewModel.setActiveSymbol(symbol)

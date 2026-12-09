@@ -80,7 +80,7 @@ class OptionScoreService @Inject constructor(
             support = support,
             resistance = resistance,
             maxPain = maxPain,
-            votes = emptyMap(),
+            votes = CompositeScoreEngine.parseBreakdown(breakdown),
             missingFactors = missingFactors,
             breakdown = breakdown,
             spot = spot,

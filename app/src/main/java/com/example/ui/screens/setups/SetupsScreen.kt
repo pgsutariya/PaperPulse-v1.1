@@ -1,5 +1,9 @@
 package com.example.ui.screens.setups
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,23 +19,31 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,12 +58,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.score.OptionScoreService
 import com.example.domain.analysis.SessionCalendar
 import com.example.domain.options.FnoPlan
 import com.example.domain.options.FnoStructure
 import com.example.domain.options.FnoStructurePlan
+import com.example.domain.options.OptionChainEligibility
 import com.example.domain.scan.ScanSchedule
 import com.example.domain.scan.ScanUniverse
+import com.example.domain.score.ChainConfluenceEvaluator
+import com.example.domain.score.ChainTierProposals
 import com.example.domain.score.SetupBoard
 import com.example.domain.score.SetupStatus
 import com.example.domain.score.SetupTier
@@ -74,18 +90,33 @@ private enum class SetupsTab(val label: String) {
 }
 
 /**
- * The setups dashboard: scanner signals feeding the tracker, what the scanner has armed, what each
- * tier has earned, what the option chains read, and the automated tracker journal.
+ * Data Dash: purely option-chain / F&O workspace covering all 5 tiers (Trade, Intraday, Scalp,
+ * Sniper, Swing), factor-level Chain Confluence, F&O Structure Plans, and scored option chains.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SetupsScreen(
     onOpenInstrument: (String) -> Unit = {},
+    onOpenOptionChain: (String) -> Unit = {},
     onOpenChart: (symbol: String, timeframe: String) -> Unit = { _, _ -> },
     onCreateOrderFromSetup: (InstrumentDetailRoute) -> Unit = { onOpenInstrument(it.symbol) },
     viewModel: SetupsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(SetupsTab.SIGNALS) }
+    var showNotificationPrefsSheet by remember { mutableStateOf(false) }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            viewModel.updateNotificationPreferences(
+                state.notificationPreferences.copy(allNotificationsEnabled = false)
+            )
+        }
+    }
+
+    val dataDashNotifOn = state.notificationPreferences.allNotificationsEnabled &&
+        state.notificationPreferences.dataDashNotificationsEnabled
 
     Column(modifier = Modifier.fillMaxSize().testTag("setups_screen")) {
         SummaryStrip(state.summary)
@@ -95,6 +126,8 @@ fun SetupsScreen(
             scanStatusLabel = state.scanStatusLabel,
             lastScanAtMillis = state.lastScanAtMillis,
             isScanning = state.isScanning,
+            dataDashNotificationsEnabled = dataDashNotifOn,
+            onOpenNotificationSettings = { showNotificationPrefsSheet = true },
             onScanNow = viewModel::scanNow
         )
 
@@ -130,35 +163,73 @@ fun SetupsScreen(
             SetupsTab.SIGNALS -> SetupSignalsTabContent(
                 allSignals = state.signals,
                 filteredSignals = state.filteredSignals,
-                selectedTier = state.selectedSignalTier,
+                selectedFilter = state.selectedFilter,
                 isScanning = state.isScanning,
-                onSelectTier = viewModel::selectSignalTier,
+                onSelectFilter = viewModel::selectFilter,
                 onScanNow = viewModel::scanNow,
+                onOpenOptionChain = onOpenOptionChain,
                 onOpenChart = onOpenChart,
                 onCreateOrder = onCreateOrderFromSetup
             )
 
             SetupsTab.OPEN -> SetupList(
                 setups = state.open,
+                quotesBySymbol = state.quotesBySymbol,
+                scoresByUnderlying = state.scoresByUnderlying,
                 emptyMessage = if (state.isEmpty) {
-                    "Nothing tracked yet. Live pattern signals feed this tracker automatically while a market is open, or tap Scan Now above."
+                    "No option-chain setups tracked yet. Trade, Intraday, Scalp, Sniper, and Swing chain setups arm automatically while markets are open, or tap Scan Now above."
                 } else {
-                    "No setups open right now."
+                    "No option-chain setups open right now."
                 },
                 testTag = "setups_open_list",
                 onOpenInstrument = onOpenInstrument
             )
 
-            SetupsTab.TIERS -> TierList(state.tierRows)
+            SetupsTab.TIERS -> TierList(
+                rows = state.tierRows,
+                signalCountByTier = state.signalCountByTier,
+                onSelectTier = { tier ->
+                    viewModel.selectFilter(DataDashSignalFilter.forTier(tier))
+                    tab = SetupsTab.SIGNALS
+                }
+            )
 
             SetupsTab.CHAINS -> ChainList(state.scores)
 
             SetupsTab.JOURNAL -> SetupList(
                 setups = state.journal,
-                emptyMessage = "No setups have closed yet.",
+                quotesBySymbol = state.quotesBySymbol,
+                scoresByUnderlying = state.scoresByUnderlying,
+                emptyMessage = "No option-chain setups have closed yet.",
                 testTag = "setups_journal_list",
                 onOpenInstrument = onOpenInstrument
             )
+        }
+    }
+    if (showNotificationPrefsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showNotificationPrefsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                com.example.ui.screens.settings.NotificationPreferencesCard(
+                    preferences = state.notificationPreferences,
+                    onUpdatePreferences = viewModel::updateNotificationPreferences,
+                    onResetDefaults = viewModel::resetNotificationPreferences,
+                    onRequestNotificationPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                )
+            }
         }
     }
 }
@@ -169,6 +240,8 @@ private fun ScannerStatusBar(
     scanStatusLabel: String?,
     lastScanAtMillis: Long?,
     isScanning: Boolean,
+    dataDashNotificationsEnabled: Boolean,
+    onOpenNotificationSettings: () -> Unit,
     onScanNow: () -> Unit
 ) {
     val colors = LocalTradingColors.current
@@ -247,7 +320,27 @@ private fun ScannerStatusBar(
                         }
                     }
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(4.dp))
+                IconButton(
+                    onClick = onOpenNotificationSettings,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("data_dash_notifications_button")
+                ) {
+                    Icon(
+                        imageVector = if (dataDashNotificationsEnabled) {
+                            Icons.Rounded.NotificationsActive
+                        } else {
+                            Icons.Rounded.NotificationsOff
+                        },
+                        contentDescription = "Data Dash & Notification Preferences",
+                        tint = if (dataDashNotificationsEnabled) {
+                            colors.bullish
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
                 FilledTonalButton(
                     onClick = onScanNow,
                     enabled = !isScanning,
@@ -334,6 +427,8 @@ private fun Metric(label: String, value: String, color: Color? = null) {
 @Composable
 private fun SetupList(
     setups: List<TrackedSetup>,
+    quotesBySymbol: Map<String, com.example.domain.model.Instrument>,
+    scoresByUnderlying: Map<String, OptionScoreService.StoredScore>,
     emptyMessage: String,
     testTag: String,
     onOpenInstrument: (String) -> Unit
@@ -345,56 +440,119 @@ private fun SetupList(
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag(testTag),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(setups, key = { it.id }) { setup -> SetupCard(setup, onOpenInstrument) }
+        items(setups, key = { it.id }) { setup ->
+            val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(setup.symbol)
+                ?: setup.symbol.uppercase(Locale.US)
+            SetupCard(
+                setup = setup,
+                liveInstrument = com.example.ui.components.resolveLiveInstrument(setup.symbol, quotesBySymbol, underlying),
+                chainScore = scoresByUnderlying[underlying.uppercase(Locale.US)],
+                onOpenInstrument = onOpenInstrument
+            )
+        }
     }
 }
 
 @Composable
-private fun SetupCard(setup: TrackedSetup, onOpenInstrument: (String) -> Unit) {
+private fun SetupCard(
+    setup: TrackedSetup,
+    liveInstrument: com.example.domain.model.Instrument?,
+    chainScore: OptionScoreService.StoredScore?,
+    onOpenInstrument: (String) -> Unit
+) {
     val colors = LocalTradingColors.current
-    val sideColor = if (setup.isLong) colors.bullish else colors.bearish
+    val segment = remember(setup.symbol) { ScanUniverse.defaultSegment(setup.symbol) }
+    val referencePrice = if (setup.status.isOpen) {
+        liveInstrument?.ltp?.toDouble() ?: setup.trigger
+    } else {
+        setup.exitPrice ?: liveInstrument?.ltp?.toDouble() ?: setup.trigger
+    }
+    val progress = remember(setup.trigger, setup.stop, setup.target1, referencePrice, setup.isLong) {
+        com.example.ui.components.SignalProgressMath.compute(
+            entry = setup.trigger,
+            stop = setup.stop,
+            target = setup.target1,
+            liveLtp = referencePrice,
+            isLong = setup.isLong
+        )
+    }
+    val validTill = remember(setup.id, setup.status, setup.stop) {
+        if (setup.status.isOpen) {
+            com.example.ui.components.formatTierValidTill(
+                tier = setup.tier,
+                armedAtMillis = setup.armedAtMillis,
+                triggeredAtMillis = setup.triggeredAtMillis,
+                segment = segment,
+                stopPrice = setup.stop,
+                isLong = setup.isLong
+            )
+        } else {
+            setupTimingLine(setup)
+        }
+    }
+    val confluence = remember(setup.id, setup.compositeScore, setup.strength, setup.direction, chainScore) {
+        chainScore?.let {
+            ChainConfluenceEvaluator.evaluate(it.chainRead(), setup.direction)
+        } ?: ChainConfluenceEvaluator.evaluateFromStoredScore(
+            compositeScore = setup.compositeScore,
+            strength = setup.strength,
+            direction = setup.direction
+        )
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("setup_card_${setup.id}")
-            .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+            .border(1.dp, colors.border, RoundedCornerShape(16.dp))
             .clickable { onOpenInstrument(setup.symbol) },
-        colors = CardDefaults.cardColors(containerColor = colors.cardElevated)
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "${setup.symbol} · ${setup.title}",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = sideColor
-                )
-                Text(
-                    text = statusLabel(setup.status),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Entry ${price(setup.trigger)} · SL ${price(setup.stop)} · " +
-                    "T1 ${price(setup.target1)} / T2 ${price(setup.target2)} / T3 ${price(setup.target3)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            com.example.ui.components.SignalLivePriceHeader(
+                symbol = setup.symbol,
+                subtitle = "${liveInstrument?.displayName ?: setup.title} · ${setup.tier.label}",
+                liveLtpText = com.example.ui.components.formatSignalCurrencyPrice(referencePrice, segment),
+                dayChangePercent = if (setup.status.isOpen) liveInstrument?.changePercent?.toDouble() else null,
+                isLiveQuote = setup.status.isOpen && liveInstrument != null,
+                direction = setup.direction
             )
+
+            com.example.ui.components.SignalThesisPanel(
+                headline = setup.note.ifBlank { setup.title },
+                direction = setup.direction,
+                convictionLabel = setup.compositeScore?.let { "${setup.tier.label} · ${if (it > 0) "+" else ""}$it" } ?: setup.tier.label,
+                maxReturnPct = progress.maxReturnPct,
+                validTillText = validTill,
+                extraBadgeText = statusLabel(setup.status)
+            )
+
+            ChainConfluenceBanner(
+                confluence = confluence,
+                colors = colors
+            )
+
+            com.example.ui.components.StopEntryTargetProgressSection(
+                metrics = progress,
+                stopText = com.example.ui.components.formatSignalCurrencyPrice(setup.stop, segment),
+                entryText = com.example.ui.components.formatSignalCurrencyPrice(setup.trigger, segment),
+                targetText = com.example.ui.components.formatSignalCurrencyPrice(setup.target1, segment),
+                secondaryTargetsNote = "T2 ${com.example.ui.components.formatSignalCurrencyPrice(setup.target2, segment)} · " +
+                    "T3 ${com.example.ui.components.formatSignalCurrencyPrice(setup.target3, segment)}"
+            )
+
             if (setup.status.isTriggered) {
-                Spacer(Modifier.height(2.dp))
                 Text(
-                    // Both excursions, not just the result: a trade that closed flat having been
-                    // two R underwater took a risk the result alone does not show.
                     text = "Best ${signedR(setup.mfe)} · worst ${signedR(setup.mae)}" +
                         if (setup.status.isOpen) "" else " · result ${signedR(setup.resultR)}",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = rColor(
                         if (setup.status.isOpen) setup.mfe else setup.resultR,
                         colors.bullish,
@@ -402,23 +560,7 @@ private fun SetupCard(setup: TrackedSetup, onOpenInstrument: (String) -> Unit) {
                     )
                 )
             }
-            setup.compositeScore?.let { score ->
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Chain $score${chainNote(score, setup.direction)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (setup.note.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = setup.note,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(Modifier.height(6.dp))
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -442,46 +584,103 @@ private fun SetupCard(setup: TrackedSetup, onOpenInstrument: (String) -> Unit) {
 }
 
 @Composable
-private fun TierList(rows: List<SetupBoard.TierRow>) {
+private fun TierList(
+    rows: List<SetupBoard.TierRow>,
+    signalCountByTier: Map<SetupTier, Int>,
+    onSelectTier: (SetupTier) -> Unit
+) {
     val colors = LocalTradingColors.current
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("setups_tier_list"),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         items(rows, key = { it.tier.name }) { row ->
+            val signalCount = signalCountByTier[row.tier] ?: 0
             Card(
-                modifier = Modifier.fillMaxWidth().testTag("tier_row_${row.tier.name}"),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tier_row_${row.tier.name}")
+                    .border(1.dp, colors.border, RoundedCornerShape(14.dp))
+                    .clickable { onSelectTier(row.tier) },
+                shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = colors.cardElevated)
             ) {
-                Column(Modifier.padding(12.dp)) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = row.tier.label,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (row.openCount > 0) "${row.openCount} open" else "",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = row.tier.label,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = ChainTierProposals.tierStrategySubtitle(row.tier),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (signalCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = "$signalCount signals",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            if (row.openCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest
+                                ) {
+                                    Text(
+                                        text = "${row.openCount} open",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = TierPolicies.validityLabel(row.tier),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Text(
                         text = if (row.tally.triggered == 0) {
-                            "No trades yet"
+                            "No closed trades yet"
                         } else {
                             row.tally.label
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = rColor(row.tally.netR, colors.bullish, colors.bearish)
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (row.tally.triggered == 0) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            rColor(row.tally.netR, colors.bullish, colors.bearish)
+                        }
                     )
                     if (row.expectancyR != null && row.hitRatePercent != null) {
-                        Spacer(Modifier.height(2.dp))
                         // Both, always. A tier can win four in five and still lose money, which is
                         // exactly what a three-target ladder is prone to.
                         Text(
@@ -548,18 +747,44 @@ private fun ChainList(scores: List<com.example.data.score.OptionScoreService.Sto
                     // chain expiring tomorrow is a long option for an hour and a futures
                     // position for a week, since an option held past its own expiry is time
                     // bought and not used.
-                    val sessionMinutes = remember(score.underlying) {
-                        SessionCalendar.regularSessionMinutes(
-                            ScanUniverse.defaultSegment(score.underlying)
-                        )
+                    val segment = remember(score.underlying) {
+                        ScanUniverse.defaultSegment(score.underlying)
+                    }
+                    val sessionMinutes = remember(segment) {
+                        SessionCalendar.regularSessionMinutes(segment)
                     }
                     val read = remember(score) { score.chainRead() }
+                    val activeTierLabels = remember(read, segment) {
+                        ChainTierProposals.proposeAll(read, segment)
+                            .filterValues { it != null }
+                            .keys
+                            .joinToString(" · ") { it.label }
+                    }
+                    if (activeTierLabels.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Chain tiers: $activeTierLabels",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (score.breakdown.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = score.breakdown,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(Modifier.height(6.dp))
                     StructureLine(
                         "Intraday",
                         FnoStructurePlan.plan(
                             read,
-                            TierPolicies[SetupTier.SNIPER].holdHorizonMinutes(sessionMinutes),
+                            TierPolicies[SetupTier.INTRADAY].holdHorizonMinutes(sessionMinutes),
                             sessionMinutes
                         ),
                         colors

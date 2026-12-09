@@ -16,7 +16,8 @@ import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.TradeSide
 import com.example.domain.scan.ScanSchedule
 import com.example.domain.scan.ScanUniverse
-import com.example.domain.score.ChainSniper
+import com.example.domain.score.ChainSetupScope
+import com.example.domain.score.ChainTierProposals
 import com.example.domain.score.CompositeScore
 import com.example.domain.score.SetupProposals
 import com.example.domain.score.SetupTier
@@ -243,6 +244,23 @@ class ScheduledScanRunner @Inject constructor(
             }
         }
 
+        // Track all 5 purely option-chain-generated tiers (Trade, Intraday, Scalp, Sniper, Swing)
+        // for every scored underlying whose market is currently open, isolated under ChainSetupScope.
+        for ((underlying, chainScore) in effectiveScores) {
+            val segment = instrumentSegments[underlying.uppercase(Locale.US)]
+                ?: ScanUniverse.defaultSegment(underlying)
+            if (segment !in openSegments) continue
+            tracked += trackerMutex.withLock {
+                trackChainUnderlying(
+                    underlying = underlying,
+                    segment = segment,
+                    nowMillis = nowMillis,
+                    score = chainScore,
+                    calendar = calendar
+                )
+            }
+        }
+
         val alerts = runCatching { alertScannerService.scanAllNow() }.getOrDefault(0)
 
         for (signal in found) {
@@ -308,12 +326,10 @@ class ScheduledScanRunner @Inject constructor(
                 // decided by a number nobody has seen. An empty proposal map is the path a quiet
                 // symbol already takes, so this adds no new state.
                 proposals = if (blackout == null) {
-                    // The pattern detectors feed four of the five tiers; SNIPER is fed by the
-                    // option chain instead, so its entry overrides the null `fromSignals` always
-                    // leaves there. A sniper is suppressed by the event blackout on exactly the
-                    // same terms as the rest — a defended level means nothing across a print.
-                    SetupProposals.fromSignals(signals, score) +
-                        (SetupTier.SNIPER to chainSniper(score, segment))
+                    // Arm closed-candle pattern tiers (SCALP/INTRADAY/TRADE/SWING) with option-chain
+                    // score attached as confluence for Signals -> Setups. Purely option-chain 5-tier
+                    // setups are tracked separately in trackChainUnderlying() for Data Dash.
+                    SetupProposals.fromSignals(signals, score)
                 } else {
                     emptyMap()
                 }
@@ -322,27 +338,71 @@ class ScheduledScanRunner @Inject constructor(
 
         for (event in update.events) {
             val (title, body) = describe(event) ?: continue
-            runCatching { notificationManager.notifySetup(title, body) }
+            runCatching {
+                notificationManager.notifySetup(
+                    title = title,
+                    body = body,
+                    chainScoreAbs = event.setup.compositeScore?.let { kotlin.math.abs(it) }
+                )
+            }
         }
         return update.events.size
     }
 
     /**
-     * The sniper proposal for this symbol's chain read, or null when the chain describes none.
-     *
-     * The waiting window and the session length both come from the same places the tracker reads
-     * them, so the reach test and the tier's own expiry cannot disagree about how long price has to
-     * come back to the level.
+     * Runs the 5-tier purely option-chain tracker (Trade, Intraday, Scalp, Sniper, Swing) for one
+     * scored underlying using [ChainTierProposals] under [ChainSetupScope.trackerKey].
      */
-    private fun chainSniper(score: CompositeScore?, segment: MarketSegment): SetupTracker.Proposal? {
-        val chain = score ?: return null
-        val policy = TierPolicies[SetupTier.SNIPER]
-        val waitMinutes = policy.waitMinutes ?: return null
-        return ChainSniper.propose(
-            score = chain,
-            waitMinutes = waitMinutes,
-            sessionMinutes = SessionCalendar.regularSessionMinutes(segment)
-        )
+    private suspend fun trackChainUnderlying(
+        underlying: String,
+        segment: MarketSegment,
+        nowMillis: Long,
+        score: CompositeScore,
+        calendar: List<EconomicEvent>
+    ): Int {
+        val candles = runCatching {
+            candleAggregator.getCandles(underlying, includeInProgress = true)
+        }.getOrNull()
+        val latest = candles?.let { latestCandle(it) }
+        val spot = latest?.close?.takeIf { it > 0.0 } ?: score.spot
+        if (spot <= 0.0) return 0
+        val day = candles?.get(Timeframe.D1)?.lastOrNull()
+
+        val blackout = if (EventRiskWindow.hasFeedCoverage(segment, economicCalendar.coveredRegions)) {
+            EventRiskWindow.blackoutEvent(calendar, segment, nowMillis)
+        } else {
+            null
+        }
+
+        val update = runCatching {
+            setupTracker.run(
+                symbol = ChainSetupScope.trackerKey(underlying),
+                segment = segment,
+                nowMillis = nowMillis,
+                spot = spot,
+                dayHigh = day?.high,
+                dayLow = day?.low,
+                dayOpen = day?.open,
+                proposals = if (blackout == null) {
+                    ChainTierProposals.proposeAll(score = score, segment = segment)
+                } else {
+                    emptyMap()
+                }
+            )
+        }.getOrNull() ?: return 0
+
+        for (event in update.events) {
+            val (title, body) = describe(event) ?: continue
+            runCatching {
+                notificationManager.notifyDataDash(
+                    title = title,
+                    body = body,
+                    tierName = event.setup.tier.name,
+                    chainScoreAbs = event.setup.compositeScore?.let { kotlin.math.abs(it) }
+                )
+            }
+        }
+        return update.events.size
     }
 
     /**
@@ -373,7 +433,8 @@ class ScheduledScanRunner @Inject constructor(
     /** A tracker event as a notification, or null for events not worth interrupting the user. */
     private fun describe(event: SetupTracker.Event): Pair<String, String>? {
         val setup = event.setup
-        val head = "${setup.symbol} · ${setup.title}"
+        val displaySym = ChainSetupScope.displaySymbol(setup.symbol)
+        val head = "$displaySym · ${setup.title}"
         return when (event) {
             is SetupTracker.Event.Armed -> head to buildString {
                 append("Trigger ${fmt(setup.trigger)} · SL ${fmt(setup.initialStop)}")

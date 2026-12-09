@@ -260,7 +260,8 @@ data class SignalContext(
     val now: Instant = Instant.now(),
     val instrumentType: com.example.domain.model.InstrumentType = com.example.domain.model.InstrumentType.STOCK,
     val astroFilterConfig: AstroTrendFilterConfig = AstroTrendFilterConfig(),
-    val calibrationConfig: StrategyCalibrationConfig = StrategyCalibrationConfig()
+    val calibrationConfig: StrategyCalibrationConfig = StrategyCalibrationConfig(),
+    val rsiFilterConfig: RsiScannerFilterConfig = RsiScannerFilterConfig()
 )
 
 interface StrategyEvaluator {

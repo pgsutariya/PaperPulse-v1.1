@@ -6,12 +6,17 @@ import androidx.work.Configuration
 import com.example.data.alerts.AlertScannerService
 import com.example.data.alerts.PriceAlertRepository
 import com.example.data.engine.ExecutionEngine
+import com.example.data.notifications.TradeNotificationManager
+import com.example.data.notifications.WebAudioCueEngine
 import com.example.data.pattern.PatternSignalService
+import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.scan.MarketScanScheduler
 import com.example.data.scan.MarketScanService
 import com.example.data.scan.ScheduledScanRunner
+import com.example.data.signal.SignalRepository
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -43,6 +48,18 @@ class PaperPulseApplication : Application(), Configuration.Provider {
     lateinit var scheduledScanRunner: ScheduledScanRunner
 
     @Inject
+    lateinit var webAudioCueEngine: WebAudioCueEngine
+
+    @Inject
+    lateinit var tradingPreferencesRepository: TradingPreferencesRepository
+
+    @Inject
+    lateinit var signalRepository: SignalRepository
+
+    @Inject
+    lateinit var tradeNotificationManager: TradeNotificationManager
+
+    @Inject
     lateinit var appScope: CoroutineScope
 
     /** Supplied to WorkManager so `@HiltWorker` workers can take constructor dependencies. */
@@ -56,11 +73,23 @@ class PaperPulseApplication : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        webAudioCueEngine.warmUp()
         executionEngine.start()
         priceAlertRepository.startMonitoring()
         patternSignalService.ensureStarted()
-        scheduledScanRunner.startLiveBridge(appScope)
         alertScannerService.ensureStarted()
+        appScope.launch {
+            tradingPreferencesRepository.rsiScannerFilterFlow.collect { config ->
+                signalRepository.updateRsiFilterConfig(config)
+                alertScannerService.updateRsiFilterConfig(config)
+            }
+        }
+        appScope.launch {
+            tradingPreferencesRepository.notificationPreferencesFlow.collect { prefs ->
+                tradeNotificationManager.updateCachedPreferences(prefs)
+            }
+        }
+        scheduledScanRunner.startLiveBridge(appScope)
         // Register the watchdog, then start scanning straight away if a market is already open:
         // WorkManager's first periodic run can be up to its interval away.
         marketScanScheduler.ensureScheduled()

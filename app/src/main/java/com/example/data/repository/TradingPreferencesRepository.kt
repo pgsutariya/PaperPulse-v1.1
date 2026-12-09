@@ -7,9 +7,12 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.audio.AudioCueSettings
 import com.example.domain.chart.ChartIndicatorPreset
 import com.example.domain.model.FeedSourceType
 import com.example.domain.model.TradingConfig
+import com.example.domain.notifications.NotificationPreferences
+import com.example.domain.signal.RsiScannerFilterConfig
 import com.example.domain.strategy.WorkbenchState
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -48,6 +51,9 @@ class TradingPreferencesRepository @Inject constructor(
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val STRATEGY_WORKBENCH = stringPreferencesKey("strategy_workbench")
         val CHART_INDICATOR_PRESET = stringPreferencesKey("chart_indicator_preset")
+        val AUDIO_CUE_SETTINGS = stringPreferencesKey("audio_cue_settings")
+        val RSI_SCANNER_FILTER = stringPreferencesKey("rsi_scanner_filter")
+        val NOTIFICATION_PREFERENCES = stringPreferencesKey("notification_preferences")
     }
 
     // Lenient on decode so a blob written by an older build - or a half-written one -
@@ -148,6 +154,93 @@ class TradingPreferencesRepository @Inject constructor(
         updateChartIndicatorPreset(ChartIndicatorPreset.DEFAULT)
     }
 
+    /** Customizable Web Audio API cue settings for order fills and high-probability signals. */
+    val audioCueSettingsFlow: Flow<AudioCueSettings> = context.dataStore.data.map { prefs ->
+        prefs[Keys.AUDIO_CUE_SETTINGS]
+            ?.let { raw ->
+                runCatching {
+                    workbenchJson.decodeFromString(AudioCueSettings.serializer(), raw)
+                }.getOrNull()
+            }
+            ?: AudioCueSettings.DEFAULT
+    }
+
+    suspend fun getAudioCueSettings(): AudioCueSettings = audioCueSettingsFlow.first()
+
+    suspend fun updateAudioCueSettings(settings: AudioCueSettings) {
+        val encoded = workbenchJson.encodeToString(AudioCueSettings.serializer(), settings)
+        context.dataStore.edit { it[Keys.AUDIO_CUE_SETTINGS] = encoded }
+    }
+
+    suspend fun resetAudioCueSettings() {
+        updateAudioCueSettings(AudioCueSettings.DEFAULT)
+    }
+
+    /** Persistent RSI overbought/oversold filter toggle & band config for the signal scanner. */
+    val rsiScannerFilterFlow: Flow<RsiScannerFilterConfig> = context.dataStore.data.map { prefs ->
+        prefs[Keys.RSI_SCANNER_FILTER]
+            ?.let { raw ->
+                runCatching {
+                    workbenchJson.decodeFromString(RsiScannerFilterConfig.serializer(), raw)
+                }.getOrNull()?.sanitized()
+            }
+            ?: RsiScannerFilterConfig.DEFAULT
+    }
+
+    suspend fun updateRsiScannerFilter(config: RsiScannerFilterConfig) {
+        val encoded = workbenchJson.encodeToString(RsiScannerFilterConfig.serializer(), config.sanitized())
+        context.dataStore.edit { it[Keys.RSI_SCANNER_FILTER] = encoded }
+    }
+
+    /** Granular notification preferences covering All, Setup, Data Dash, every category, and preference ranges. */
+    val notificationPreferencesFlow: Flow<NotificationPreferences> = context.dataStore.data.map { prefs ->
+        val stored = prefs[Keys.NOTIFICATION_PREFERENCES]
+            ?.let { raw ->
+                runCatching {
+                    workbenchJson.decodeFromString(NotificationPreferences.serializer(), raw)
+                }.getOrNull()?.sanitized()
+            }
+        if (stored != null) {
+            stored
+        } else {
+            val legacyTrade = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true
+            val legacySignal = prefs[Keys.SIGNAL_NOTIFICATIONS_ENABLED] ?: true
+            NotificationPreferences.DEFAULT.copy(
+                allNotificationsEnabled = legacyTrade || legacySignal,
+                tradeActivityEnabled = legacyTrade,
+                slTargetExitEnabled = legacyTrade,
+                newSignalsEnabled = legacySignal,
+                signalOutcomesEnabled = legacySignal,
+                setupNotificationsEnabled = legacySignal,
+                dataDashNotificationsEnabled = legacySignal
+            )
+        }
+    }
+
+    suspend fun getNotificationPreferences(): NotificationPreferences = notificationPreferencesFlow.first()
+
+    suspend fun updateNotificationPreferences(preferences: NotificationPreferences) {
+        val clean = preferences.sanitized()
+        val encoded = workbenchJson.encodeToString(NotificationPreferences.serializer(), clean)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.NOTIFICATION_PREFERENCES] = encoded
+            prefs[Keys.NOTIFICATIONS_ENABLED] =
+                clean.allNotificationsEnabled && (clean.tradeActivityEnabled || clean.slTargetExitEnabled)
+            prefs[Keys.SIGNAL_NOTIFICATIONS_ENABLED] =
+                clean.allNotificationsEnabled && (
+                    clean.newSignalsEnabled ||
+                        clean.signalOutcomesEnabled ||
+                        clean.setupNotificationsEnabled ||
+                        clean.dataDashNotificationsEnabled ||
+                        clean.alertScannerNotificationsEnabled
+                    )
+        }
+    }
+
+    suspend fun resetNotificationPreferences() {
+        updateNotificationPreferences(NotificationPreferences.DEFAULT)
+    }
+
     suspend fun getConfig(): TradingConfig = configFlow.first()
 
     suspend fun updateSlippageBps(bps: Int) {
@@ -162,11 +255,27 @@ class TradingPreferencesRepository @Inject constructor(
     }
 
     suspend fun updateNotificationsEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+        val current = getNotificationPreferences()
+        updateNotificationPreferences(
+            current.copy(
+                allNotificationsEnabled = if (enabled) true else current.allNotificationsEnabled,
+                tradeActivityEnabled = enabled,
+                slTargetExitEnabled = enabled
+            )
+        )
     }
 
     suspend fun updateSignalNotificationsEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.SIGNAL_NOTIFICATIONS_ENABLED] = enabled }
+        val current = getNotificationPreferences()
+        updateNotificationPreferences(
+            current.copy(
+                allNotificationsEnabled = if (enabled) true else current.allNotificationsEnabled,
+                newSignalsEnabled = enabled,
+                signalOutcomesEnabled = enabled,
+                setupNotificationsEnabled = enabled,
+                dataDashNotificationsEnabled = enabled
+            )
+        )
     }
 
     suspend fun updateUseFreePublicMarketFeed(enabled: Boolean) {

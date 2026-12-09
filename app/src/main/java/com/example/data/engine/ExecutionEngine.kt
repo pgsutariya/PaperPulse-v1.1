@@ -10,6 +10,7 @@ import com.example.data.local.PositionDao
 import com.example.data.local.PositionEntity
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingPreferencesRepository
+import com.example.domain.audio.AudioCueEvent
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.ExitReason
@@ -355,7 +356,8 @@ class ExecutionEngine private constructor(
         _engineEvents.tryEmit(msg)
         notificationManager?.notifyTradeActivity(
             title = if (filled) "Order Executed" else "Order Rejected",
-            body = msg
+            body = msg,
+            cueEvent = if (filled) AudioCueEvent.ORDER_FILLED else AudioCueEvent.STOP_LOSS_HIT
         )
     }
 
@@ -381,7 +383,11 @@ class ExecutionEngine private constructor(
                     val sqTime = MarketClock.intradaySquareOffLabel(pos.segment, pos.instrumentType)
                     val msg = "$sqTime auto square-off: ${pos.symbol} (${RiskMath.formatQtyWithLots(pos.quantity, pos.lotSize)})"
                     _engineEvents.tryEmit(msg)
-                    notificationManager?.notifyTradeActivity("Intraday Auto Square-Off", msg)
+                    notificationManager?.notifyTradeActivity(
+                        title = "Intraday Auto Square-Off",
+                        body = msg,
+                        cueEvent = AudioCueEvent.STOP_LOSS_HIT
+                    )
                 }
             }
 
@@ -614,7 +620,11 @@ class ExecutionEngine private constructor(
                 )
                 val msg = "${reason.label}: ${workingPos.symbol} @ ${RiskMath.formatPrice(ltp, instrument.segment)}"
                 _engineEvents.tryEmit(msg)
-                notificationManager?.notifyTradeActivity(reason.label, msg)
+                notificationManager?.notifyTradeActivity(
+                    title = reason.label,
+                    body = msg,
+                    cueEvent = AudioCueEvent.STOP_LOSS_HIT
+                )
                 return
             }
         }
@@ -644,7 +654,11 @@ class ExecutionEngine private constructor(
                 )
                 val msg = "Trailing Target Hit: ${workingPos.symbol} @ ${RiskMath.formatPrice(ltp, instrument.segment)}"
                 _engineEvents.tryEmit(msg)
-                notificationManager?.notifyTradeActivity("Trailing Target Hit", msg)
+                notificationManager?.notifyTradeActivity(
+                    title = "Trailing Target Hit",
+                    body = msg,
+                    cueEvent = AudioCueEvent.TARGET_HIT
+                )
                 return
             }
             if (update.activated != workingPos.trailingTargetActivated ||
@@ -687,7 +701,11 @@ class ExecutionEngine private constructor(
                 )
                 val msg = "Target Hit: ${workingPos.symbol} @ ${RiskMath.formatPrice(ltp, instrument.segment)}"
                 _engineEvents.tryEmit(msg)
-                notificationManager?.notifyTradeActivity("Target Profit Hit", msg)
+                notificationManager?.notifyTradeActivity(
+                    title = "Target Profit Hit",
+                    body = msg,
+                    cueEvent = AudioCueEvent.TARGET_HIT
+                )
             }
         }
     }

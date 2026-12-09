@@ -19,12 +19,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CandlestickChart
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.TrendingDown
-import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -46,27 +48,38 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.OrderSide
+import com.example.domain.options.FnoPlan
+import com.example.domain.options.FnoStructure
+import com.example.domain.score.ChainConfluenceSummary
+import com.example.domain.score.ConfluenceAlignment
 import com.example.domain.score.SetupStatus
 import com.example.domain.score.SetupTier
+import com.example.domain.signal.Timeframe
+import com.example.ui.components.SignalLivePriceHeader
+import com.example.ui.components.SignalProgressMath
+import com.example.ui.components.SignalThesisPanel
+import com.example.ui.components.StopEntryTargetProgressSection
+import com.example.ui.components.formatSignalCurrencyPrice
 import com.example.ui.navigation.InstrumentDetailRoute
 import com.example.ui.theme.LocalTradingColors
-import com.example.ui.theme.MonoPriceSmall
+import com.example.ui.theme.TradingExtendedColors
 import java.util.Locale
 import kotlin.math.abs
 
 @Composable
 internal fun SetupSignalsTabContent(
-    allSignals: List<SetupSignalItem>,
-    filteredSignals: List<SetupSignalItem>,
-    selectedTier: SetupTier?,
+    allSignals: List<DataDashSignalItem>,
+    filteredSignals: List<DataDashSignalItem>,
+    selectedFilter: DataDashSignalFilter,
     isScanning: Boolean,
-    onSelectTier: (SetupTier?) -> Unit,
+    onSelectFilter: (DataDashSignalFilter) -> Unit,
     onScanNow: () -> Unit,
+    onOpenOptionChain: (underlying: String) -> Unit,
     onOpenChart: (symbol: String, timeframe: String) -> Unit,
     onCreateOrder: (InstrumentDetailRoute) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        // Tier filter strip so users can inspect Scalp / Intraday / Trade / Sniper / Swing signals
+        // Filter chips: All | Trade | Intraday | Scalp | Sniper | Swing | Buy Option | Futures | Credit Spread
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -75,29 +88,23 @@ internal fun SetupSignalsTabContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FilterChip(
-                selected = selectedTier == null,
-                onClick = { onSelectTier(null) },
-                label = { Text("All (${allSignals.size})") },
-                modifier = Modifier.testTag("setups_signal_filter_all")
-            )
-            SetupTier.ordered.forEach { tier ->
-                val count = allSignals.count { it.tier == tier }
+            DataDashSignalFilter.entries.forEach { filter ->
+                val count = allSignals.count { it.matches(filter) }
                 FilterChip(
-                    selected = selectedTier == tier,
-                    onClick = { onSelectTier(if (selectedTier == tier) null else tier) },
-                    label = { Text("${tier.label} ($count)") },
-                    modifier = Modifier.testTag("setups_signal_filter_${tier.name.lowercase(Locale.US)}")
+                    selected = selectedFilter == filter,
+                    onClick = { onSelectFilter(filter) },
+                    label = { Text("${filter.label} ($count)") },
+                    modifier = Modifier.testTag("setups_signal_filter_${filter.name.lowercase(Locale.US)}")
                 )
             }
         }
 
         if (filteredSignals.isEmpty()) {
             SignalsEmptyState(
-                hasFilter = selectedTier != null,
-                filterLabel = selectedTier?.label,
+                hasFilter = selectedFilter != DataDashSignalFilter.ALL,
+                filterLabel = selectedFilter.label,
                 isScanning = isScanning,
-                onClearFilter = { onSelectTier(null) },
+                onClearFilter = { onSelectFilter(DataDashSignalFilter.ALL) },
                 onScanNow = onScanNow
             )
             return
@@ -108,11 +115,12 @@ internal fun SetupSignalsTabContent(
                 .fillMaxSize()
                 .testTag("setups_signals_list"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(filteredSignals, key = { it.id }) { item ->
-                SetupSignalCard(
+                DataDashSignalCard(
                     item = item,
+                    onOpenOptionChain = onOpenOptionChain,
                     onOpenChart = onOpenChart,
                     onCreateOrder = onCreateOrder
                 )
@@ -124,7 +132,7 @@ internal fun SetupSignalsTabContent(
 @Composable
 private fun SignalsEmptyState(
     hasFilter: Boolean,
-    filterLabel: String?,
+    filterLabel: String,
     isScanning: Boolean,
     onClearFilter: () -> Unit,
     onScanNow: () -> Unit
@@ -138,7 +146,7 @@ private fun SignalsEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(
-            imageVector = Icons.Rounded.Bolt,
+            imageVector = Icons.Rounded.Hub,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(40.dp)
@@ -146,9 +154,9 @@ private fun SignalsEmptyState(
         Spacer(Modifier.height(12.dp))
         Text(
             text = if (hasFilter) {
-                "No $filterLabel setup signals right now"
+                "No $filterLabel signals right now"
             } else {
-                "No setup signals detected yet"
+                "No option-chain signals yet"
             },
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
@@ -157,9 +165,9 @@ private fun SignalsEmptyState(
         Spacer(Modifier.height(6.dp))
         Text(
             text = if (hasFilter) {
-                "Switch back to All to inspect signals across every setup horizon."
+                "Switch back to All to inspect every Trade, Intraday, Scalp, Sniper, Swing, and F&O Structure Plan signal."
             } else {
-                "Closed-candle pattern setups and option-chain snipers appear here automatically while markets are open, and flow straight into Open tracking."
+                "Trade, Intraday, Scalp, Sniper, Swing setups and actionable F&O Structure Plans generate automatically as option chains are scored during open market hours."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -172,7 +180,7 @@ private fun SignalsEmptyState(
                     .minimumInteractiveComponentSize()
                     .testTag("setups_signals_clear_filter_button")
             ) {
-                Text("Show All Tiers")
+                Text("Show All Signals")
             }
         } else {
             Button(
@@ -184,7 +192,7 @@ private fun SignalsEmptyState(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Scan now",
+                    contentDescription = "Scan option chains",
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(6.dp))
@@ -195,218 +203,299 @@ private fun SignalsEmptyState(
 }
 
 @Composable
-private fun SetupSignalCard(
-    item: SetupSignalItem,
+private fun DataDashSignalCard(
+    item: DataDashSignalItem,
+    onOpenOptionChain: (underlying: String) -> Unit,
     onOpenChart: (symbol: String, timeframe: String) -> Unit,
     onCreateOrder: (InstrumentDetailRoute) -> Unit
 ) {
     val colors = LocalTradingColors.current
-    val sideColor = if (item.isLong) colors.bullish else colors.bearish
-    val risk = abs(item.entryPrice - item.stopLoss)
-    val rrRatio = if (risk > 0.0) abs(item.target1 - item.entryPrice) / risk else 0.0
-    val timeText = remember(item.timestampMillis) { formatSignalTime(item.timestampMillis) }
+    val accentColor = when {
+        item.direction > 0 -> colors.bullish
+        item.direction < 0 -> colors.bearish
+        else -> colors.amber
+    }
+    val timeText = remember(item.timestampMillis) { formatIstTimestamp(item.timestampMillis) }
+    val displayPrice = item.liveLtp ?: item.spotPrice ?: item.triggerPrice
+    val displayPriceText = displayPrice?.let { formatSignalCurrencyPrice(it, item.segment) } ?: "—"
+    val tierTag = item.tier?.label ?: "F&O Plan"
+
+    val subtitle = remember(item.instrumentName, item.underlying, tierTag, item.pcr) {
+        buildString {
+            append(item.instrumentName?.takeIf { it.isNotBlank() } ?: "${item.underlying} Chain")
+            append(" · ")
+            append(tierTag)
+            item.pcr?.let { append(" · PCR ${String.format(Locale.US, "%.2f", it)}") }
+        }
+    }
+
+    val isLong = item.direction >= 0
+    val ladderProgress = if (item.triggerPrice != null && item.stopLoss != null && item.target1 != null) {
+        SignalProgressMath.compute(
+            entry = item.triggerPrice,
+            stop = item.stopLoss,
+            target = item.target1,
+            liveLtp = item.liveLtp ?: item.spotPrice ?: item.triggerPrice,
+            isLong = isLong
+        )
+    } else {
+        null
+    }
+
+    val wallProgress = if (ladderProgress == null && item.spotPrice != null && item.supportWall != null && item.resistanceWall != null) {
+        val stop = if (isLong) item.supportWall else item.resistanceWall
+        val target = if (isLong) item.resistanceWall else item.supportWall
+        SignalProgressMath.compute(
+            entry = item.spotPrice,
+            stop = stop,
+            target = target,
+            liveLtp = item.liveLtp ?: item.spotPrice,
+            isLong = isLong
+        )
+    } else {
+        null
+    }
+
+    val activeMetrics = ladderProgress ?: wallProgress
+    val convictionPill = buildString {
+        append(tierTag)
+        item.chainScore?.let { append(" · ${if (it > 0) "+" else ""}$it") }
+    }
+    val statusBadge = item.trackedStatus?.let { trackedStatusLabel(it) }
+        ?: if (item.tier != null) "Chain ${item.tier.label}" else item.daysToExpiry?.let { "${it}d DTE" }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("setup_signal_card_${item.id}"),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (item.trackedStatus != null) sideColor.copy(alpha = 0.55f) else colors.border),
-        colors = CardDefaults.cardColors(containerColor = colors.cardElevated)
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (item.isTracked) accentColor.copy(alpha = 0.45f) else colors.border
+        ),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            // Header row: Symbol + Side + Tier + Tracker status
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (item.isLong) Icons.Rounded.TrendingUp else Icons.Rounded.TrendingDown,
-                        contentDescription = if (item.isLong) "Long signal" else "Short signal",
-                        tint = sideColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = item.symbol,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    SignalBadgePill(
-                        text = if (item.isLong) "LONG" else "SHORT",
-                        containerColor = sideColor.copy(alpha = 0.16f),
-                        contentColor = sideColor
-                    )
-                    SignalBadgePill(
-                        text = item.tier.label.uppercase(Locale.US),
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // 1. Live Header: Symbol + Tier/PCR Subtitle + Live LTP + Day Change %
+            SignalLivePriceHeader(
+                symbol = item.symbol,
+                subtitle = subtitle,
+                liveLtpText = displayPriceText,
+                dayChangePercent = item.dayChangePercent,
+                isLiveQuote = item.liveLtp != null,
+                direction = item.direction
+            )
 
-                if (item.trackedStatus != null) {
-                    SignalBadgePill(
-                        text = trackedStatusLabel(item.trackedStatus),
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+            // 2. Soft Thesis Box: Headline + Direction / Tier & Score / Max Return pills + Valid Till
+            SignalThesisPanel(
+                headline = item.headline,
+                direction = item.direction,
+                convictionLabel = convictionPill,
+                maxReturnPct = activeMetrics?.maxReturnPct,
+                validTillText = item.validTillText,
+                extraBadgeText = statusBadge
+            )
+
+            // 3. Option-Chain Confluence Strip (Alignment, Factor Agreement, Wall Context)
+            ChainConfluenceBanner(
+                confluence = item.chainConfluence,
+                colors = colors
+            )
+
+            // 4. Center-Zero Stop — Entry — Target Live Progress Track
+            if (ladderProgress != null && item.triggerPrice != null && item.stopLoss != null && item.target1 != null) {
+                val risk = abs(item.triggerPrice - item.stopLoss)
+                val rrText = if (risk > 0.0 && item.target3 != null) {
+                    " · R:R 1:${String.format(Locale.US, "%.1f", abs(item.target3 - item.triggerPrice) / risk)}"
                 } else {
-                    Text(
-                        text = "${item.confidenceScore}%",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = sideColor
-                    )
+                    ""
                 }
-            }
-
-            Spacer(Modifier.height(6.dp))
-
-            // Subtitle: Pattern title + Timeframe + R:R + Time
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${item.title} · ${item.timeframeLabel} · ${item.segment.label}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                val t2t3 = buildString {
+                    item.target2?.let { append("T2 ${formatSignalCurrencyPrice(it, item.segment)}") }
+                    item.target3?.let {
+                        if (isNotEmpty()) append(" · ")
+                        append("T3 ${formatSignalCurrencyPrice(it, item.segment)}")
+                    }
+                    append(rrText)
+                }
+                StopEntryTargetProgressSection(
+                    metrics = ladderProgress,
+                    stopText = formatSignalCurrencyPrice(item.stopLoss, item.segment),
+                    entryText = formatSignalCurrencyPrice(item.triggerPrice, item.segment),
+                    targetText = formatSignalCurrencyPrice(item.target1, item.segment),
+                    secondaryTargetsNote = t2t3.ifBlank { null }
                 )
-                Spacer(Modifier.width(8.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Schedule,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = if (rrRatio > 0.0) {
-                            "R:R 1:${String.format(Locale.US, "%.1f", rrRatio)} · $timeText"
-                        } else {
-                            timeText
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // Price levels grid
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                SignalPriceColumn("ENTRY", formatPrice(item.entryPrice), MaterialTheme.colorScheme.onSurface)
-                SignalPriceColumn("STOP LOSS", formatPrice(item.stopLoss), colors.bearish)
-                SignalPriceColumn("T1", formatPrice(item.target1), colors.bullish)
-                SignalPriceColumn("T2", formatPrice(item.target2), colors.bullish)
-            }
-
-            // Option-chain confluence & reason line
-            item.chainScore?.let { score ->
-                Spacer(Modifier.height(8.dp))
-                val agreementNote = when (item.chainAgreement) {
-                    true -> " · Option chain agrees"
-                    false -> " · Option chain disagrees"
-                    null -> " · Option chain neutral"
-                }
-                Text(
-                    text = "Chain $score$agreementNote",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = when (item.chainAgreement) {
-                        true -> colors.bullish
-                        false -> colors.amber
-                        null -> MaterialTheme.colorScheme.onSurfaceVariant
+            } else if (wallProgress != null && item.spotPrice != null && item.supportWall != null && item.resistanceWall != null) {
+                val stopVal = if (isLong) item.supportWall else item.resistanceWall
+                val targetVal = if (isLong) item.resistanceWall else item.supportWall
+                StopEntryTargetProgressSection(
+                    metrics = wallProgress,
+                    stopText = formatSignalCurrencyPrice(stopVal, item.segment),
+                    entryText = formatSignalCurrencyPrice(item.spotPrice, item.segment),
+                    targetText = formatSignalCurrencyPrice(targetVal, item.segment),
+                    stopLabel = if (isLong) "Put Wall" else "Call Wall",
+                    entryLabel = "Spot",
+                    targetLabel = if (isLong) "Call Wall" else "Put Wall",
+                    secondaryTargetsNote = item.maxPain?.let {
+                        "Max Pain ${formatSignalCurrencyPrice(it, item.segment)}"
                     }
                 )
             }
 
-            item.reasons.firstOrNull()?.takeIf { it.isNotBlank() }?.let { reason ->
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = reason,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+            // 5. F&O Structure Plan section (Tier-matched + Intraday & Positional)
+            if (item.tierPlan != null || item.intradayPlan != null || item.positionalPlan != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, colors.border.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (item.tier != null) {
+                                    "F&O Structure Plan · ${item.tier.label}"
+                                } else {
+                                    "F&O Structure Plan"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = timeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (item.tier != null && item.tierPlan != null) {
+                            FnoPlanRow(horizon = item.tier.label, plan = item.tierPlan, colors = colors)
+                            // Show the alternate horizon when its structure differs (e.g., Buy Option vs Futures).
+                            val altHorizon = if (item.tier == SetupTier.SWING || item.tier == SetupTier.TRADE) {
+                                "Intraday" to item.intradayPlan
+                            } else {
+                                "Positional" to item.positionalPlan
+                            }
+                            val (altLabel, altPlan) = altHorizon
+                            if (altPlan != null && altPlan.structure != item.tierPlan.structure) {
+                                FnoPlanRow(horizon = altLabel, plan = altPlan, colors = colors)
+                            }
+                        } else {
+                            item.intradayPlan?.let { plan ->
+                                FnoPlanRow(horizon = "Intraday", plan = plan, colors = colors)
+                            }
+                            item.positionalPlan?.let { plan ->
+                                FnoPlanRow(horizon = "Positional", plan = plan, colors = colors)
+                            }
+                        }
+                    }
+                }
             }
 
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = colors.border.copy(alpha = 0.6f))
-            Spacer(Modifier.height(8.dp))
+            HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
 
-            // Actions: Open Chart & Pre-fill Order Ticket
+            // 6. Actions: Option Chain, Chart, Trade
+            val chartTimeframe = when (item.tier) {
+                SetupTier.SCALP -> Timeframe.M5.name
+                SetupTier.INTRADAY, SetupTier.SNIPER -> Timeframe.M15.name
+                SetupTier.TRADE -> Timeframe.H1.name
+                SetupTier.SWING -> Timeframe.D1.name
+                null -> Timeframe.M15.name
+            }
+            val defaultProduct = when (item.tier) {
+                SetupTier.SWING, SetupTier.TRADE -> "CARRY_FORWARD"
+                else -> "INTRADAY"
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
-                    onClick = { onOpenChart(item.symbol, item.timeframeName) },
+                    onClick = { onOpenOptionChain(item.underlying) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("setup_signal_chain_${item.id}"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GridOn,
+                        contentDescription = "Open option chain for ${item.underlying}",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Chain", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+
+                OutlinedButton(
+                    onClick = { onOpenChart(item.symbol, chartTimeframe) },
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
                         .testTag("setup_signal_chart_${item.id}"),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.CandlestickChart,
                         contentDescription = "Open chart for ${item.symbol}",
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Chart")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Chart", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 Button(
                     onClick = {
-                        val product = when (item.tier) {
-                            SetupTier.SCALP, SetupTier.INTRADAY, SetupTier.SNIPER -> "INTRADAY"
-                            SetupTier.TRADE, SetupTier.SWING -> "CARRY_FORWARD"
-                        }
+                        val side = if (item.direction < 0) OrderSide.SELL.name else OrderSide.BUY.name
                         onCreateOrder(
                             InstrumentDetailRoute(
                                 symbol = item.symbol,
-                                prefillSide = if (item.isLong) OrderSide.BUY.name else OrderSide.SELL.name,
-                                prefillEntry = String.format(Locale.US, "%.2f", item.entryPrice),
-                                prefillSl = String.format(Locale.US, "%.2f", item.stopLoss),
-                                prefillTarget = String.format(Locale.US, "%.2f", item.target1),
-                                prefillProduct = product
+                                prefillSide = side,
+                                prefillEntry = (item.triggerPrice ?: item.liveLtp ?: item.spotPrice)
+                                    ?.let { String.format(Locale.US, "%.2f", it) },
+                                prefillSl = item.stopLoss?.let { String.format(Locale.US, "%.2f", it) },
+                                prefillTarget = item.target1?.let { String.format(Locale.US, "%.2f", it) },
+                                prefillProduct = defaultProduct
                             )
                         )
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = sideColor),
+                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.1f)
                         .minimumInteractiveComponentSize()
                         .testTag("setup_signal_trade_${item.id}"),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.AutoGraph,
-                        contentDescription = "Prepare order for ${item.symbol}",
+                        contentDescription = "Trade ${item.symbol}",
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Create Order")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Trade", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -414,53 +503,121 @@ private fun SetupSignalCard(
 }
 
 @Composable
-private fun SignalBadgePill(
-    text: String,
-    containerColor: androidx.compose.ui.graphics.Color,
-    contentColor: androidx.compose.ui.graphics.Color
+internal fun ChainConfluenceBanner(
+    confluence: ChainConfluenceSummary,
+    colors: TradingExtendedColors,
+    modifier: Modifier = Modifier
 ) {
+    if (confluence.alignment == ConfluenceAlignment.UNAVAILABLE) return
+    val toneColor = when (confluence.alignment) {
+        ConfluenceAlignment.AGREES -> colors.bullish
+        ConfluenceAlignment.DISAGREES -> colors.bearish
+        ConfluenceAlignment.NEUTRAL -> colors.amber
+        ConfluenceAlignment.UNAVAILABLE -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val icon = when (confluence.alignment) {
+        ConfluenceAlignment.AGREES -> Icons.Rounded.CheckCircle
+        ConfluenceAlignment.DISAGREES -> Icons.Rounded.WarningAmber
+        ConfluenceAlignment.NEUTRAL, ConfluenceAlignment.UNAVAILABLE -> Icons.Rounded.Info
+    }
+
     Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = containerColor
+        shape = RoundedCornerShape(10.dp),
+        color = toneColor.copy(alpha = 0.09f),
+        border = BorderStroke(1.dp, toneColor.copy(alpha = 0.28f)),
+        modifier = modifier.fillMaxWidth()
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = contentColor,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = confluence.alignment.label,
+                    tint = toneColor,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = confluence.badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = toneColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (confluence.factorDetails.isNotBlank()) {
+                Text(
+                    text = confluence.factorDetails,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (confluence.wallContext.isNotBlank()) {
+                Text(
+                    text = confluence.wallContext,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun SignalPriceColumn(
-    label: String,
-    value: String,
-    valueColor: androidx.compose.ui.graphics.Color
+private fun FnoPlanRow(
+    horizon: String,
+    plan: FnoPlan,
+    colors: TradingExtendedColors
 ) {
-    Column {
+    val planColor = when {
+        plan.structure == FnoStructure.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
+        plan.direction > 0 -> colors.bullish
+        else -> colors.bearish
+    }
+    val headline = when {
+        plan.structure == FnoStructure.NONE -> plan.structure.label
+        plan.shortStrike != null && plan.longStrike != null ->
+            "${plan.structure.label} ${formatPrice(plan.shortStrike)}/${formatPrice(plan.longStrike)}"
+        plan.direction > 0 -> "${plan.structure.label} · Long"
+        else -> "${plan.structure.label} · Short"
+    }
+    val cover = if (plan.decayCover.isFinite()) {
+        " · cover ${String.format(Locale.US, "%.1f", plan.decayCover)}x"
+    } else {
+        ""
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = MonoPriceSmall,
+            text = "$horizon: $headline$cover",
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = valueColor
+            color = planColor
         )
+        if (plan.rationale.isNotBlank()) {
+            Text(
+                text = plan.rationale,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
 private fun formatPrice(value: Double): String = String.format(Locale.US, "%,.2f", value)
 
-private fun formatSignalTime(timestampMillis: Long): String =
-    formatIstTimestamp(timestampMillis)
-
 private fun trackedStatusLabel(status: SetupStatus): String = when (status) {
-    SetupStatus.WAITING -> "Armed"
+    SetupStatus.WAITING -> "Waiting"
     SetupStatus.ACTIVE -> "In trade"
     SetupStatus.AT_T1 -> "T1 booked"
     SetupStatus.AT_T2 -> "T2 booked"

@@ -12,9 +12,13 @@ import com.example.data.local.toEntity
 import com.example.data.local.toSavedEntity
 import com.example.data.notifications.TradeNotificationManager
 import com.example.data.repository.MarketDataRepository
+import com.example.domain.audio.AudioCueEvent
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.Instrument
+import com.example.domain.signal.RsiScannerFilter
+import com.example.domain.signal.RsiScannerFilterConfig
+import com.example.domain.signal.RsiZone
 import com.example.domain.signal.SignalAccuracyStats
 import com.example.domain.signal.SignalConfidence
 import com.example.domain.signal.SignalContext
@@ -55,7 +59,12 @@ data class SignalUiItem(
     val winProbabilityPercent: Int = SignalProbabilityCalculator.estimate(signal),
     val concurringCount: Int = 1,
     val sniperConfidenceScore: Int? = null,
-    val astroAlignmentLabel: String? = null
+    val astroAlignmentLabel: String? = null,
+    val rsiValue: Double? = null,
+    val rsiZone: RsiZone = RsiZone.UNAVAILABLE,
+    val rsiBadgeLabel: String? = null,
+    val rsiBypassed: Boolean = false,
+    val rsiBypassReason: String? = null
 )
 
 @Singleton
@@ -84,6 +93,9 @@ class SignalRepository @Inject constructor(
     private val _calibrationConfig = MutableStateFlow(StrategyCalibrationConfig())
     val calibrationConfig: StateFlow<StrategyCalibrationConfig> = _calibrationConfig.asStateFlow()
 
+    private val _rsiFilterConfig = MutableStateFlow(RsiScannerFilterConfig())
+    val rsiFilterConfig: StateFlow<RsiScannerFilterConfig> = _rsiFilterConfig.asStateFlow()
+
     val instrumentsFlow: Flow<List<Instrument>> = marketDataRepository.instruments
 
     fun updateAstroFilterConfig(config: AstroTrendFilterConfig) {
@@ -92,6 +104,10 @@ class SignalRepository @Inject constructor(
 
     fun updateCalibrationConfig(config: StrategyCalibrationConfig) {
         _calibrationConfig.value = config
+    }
+
+    fun updateRsiFilterConfig(config: RsiScannerFilterConfig) {
+        _rsiFilterConfig.value = config.sanitized()
     }
 
     /** Re-emits periodically so signals disappear when they expire even without new DB writes. */
@@ -110,8 +126,9 @@ class SignalRepository @Inject constructor(
         signalDao.observeAll(),
         savedSignalDao.observeSavedIds(),
         signalRecords,
-        expiryClock
-    ) { entities, savedIds, records, _ ->
+        expiryClock,
+        _rsiFilterConfig
+    ) { entities, savedIds, records, _, rsiCfg ->
         val savedSet = savedIds.toSet()
         val now = Instant.now()
         val nowMillis = now.toEpochMilli()
@@ -138,10 +155,21 @@ class SignalRepository @Inject constructor(
 
         val astroNow = AstroTradingEngine.compute(now)
         val astroCfg = _astroFilterConfig.value
+        val candlesCache = mutableMapOf<String, Map<Timeframe, List<com.example.domain.signal.Candle>>>()
 
         livePairs.map { (entity, domain) ->
             val concurring = consensusByKey[domain.symbol to domain.direction] ?: 1
             val astroEval = AstroTradingEngine.evaluateFilterMatch(astroNow, domain.direction, astroCfg)
+            val candlesByTf = candlesCache.getOrPut(domain.symbol) {
+                candleAggregator.getCandles(domain.symbol, includeInProgress = false)
+            }
+            val sniperScore = extractSniperConfidenceScore(domain.reasons)
+            val rsiEval = RsiScannerFilter.evaluateFromMapForSignal(
+                candlesByTimeframe = candlesByTf,
+                signal = domain,
+                config = rsiCfg,
+                isSniper = sniperScore != null
+            )
             SignalUiItem(
                 signal = domain,
                 userStatus = entity.userStatus,
@@ -152,8 +180,13 @@ class SignalRepository @Inject constructor(
                     concurringSignalCount = concurring
                 ),
                 concurringCount = concurring,
-                sniperConfidenceScore = extractSniperConfidenceScore(domain.reasons),
-                astroAlignmentLabel = astroEval.badgeLabel
+                sniperConfidenceScore = sniperScore,
+                astroAlignmentLabel = astroEval.badgeLabel,
+                rsiValue = rsiEval.rsiValue,
+                rsiZone = rsiEval.zone,
+                rsiBadgeLabel = rsiEval.badgeLabel,
+                rsiBypassed = rsiEval.bypassed,
+                rsiBypassReason = rsiEval.bypassReason
             )
         }.sortedWith(
             compareByDescending<SignalUiItem> { it.winProbabilityPercent }
@@ -312,7 +345,9 @@ class SignalRepository @Inject constructor(
                 signalDao.deleteById(entity.id)
                 notificationManager.notifySignalEvent(
                     title = "Signal ${outcome.label}: ${entity.symbol}",
-                    body = "${entity.direction.name} ${entity.strategy.shortLabel} (${entity.timeframe.label}) reached ${RiskMath.formatPrice(ltp, entity.segment)}"
+                    body = "${entity.direction.name} ${entity.strategy.shortLabel} (${entity.timeframe.label}) reached ${RiskMath.formatPrice(ltp, entity.segment)}",
+                    cueEvent = AudioCueEvent.SIGNAL_OUTCOME,
+                    isOutcome = true
                 )
             }
         }
@@ -335,7 +370,9 @@ class SignalRepository @Inject constructor(
                 )
                 notificationManager.notifySignalEvent(
                     title = "Signal Target 2 Hit: ${rec.symbol}",
-                    body = "${rec.direction.name} ${rec.strategy.shortLabel} extended to T2 @ ${RiskMath.formatPrice(ltp, rec.segment)}"
+                    body = "${rec.direction.name} ${rec.strategy.shortLabel} extended to T2 @ ${RiskMath.formatPrice(ltp, rec.segment)}",
+                    cueEvent = AudioCueEvent.SIGNAL_OUTCOME,
+                    isOutcome = true
                 )
             }
         }
@@ -518,7 +555,8 @@ class SignalRepository @Inject constructor(
             now = now,
             instrumentType = instrument.type,
             astroFilterConfig = _astroFilterConfig.value,
-            calibrationConfig = _calibrationConfig.value
+            calibrationConfig = _calibrationConfig.value,
+            rsiFilterConfig = _rsiFilterConfig.value
         )
         val generated = signalEngine.evaluate(context)
         if (generated.isEmpty()) return
@@ -532,9 +570,13 @@ class SignalRepository @Inject constructor(
                 signalDao.replacePreviousActive(sig.symbol, sig.strategy, sig.id)
                 signalDao.upsert(sig.toEntity("ACTIVE"))
                 if (sig.id !in existingIds && sig.confidence.rank >= SignalConfidence.MEDIUM.rank) {
+                    val winProb = SignalProbabilityCalculator.estimate(sig)
                     notificationManager.notifySignalEvent(
-                        title = "New ${sig.direction.name} Signal: ${sig.symbol}",
-                        body = "${sig.strategy.shortLabel} (${sig.timeframe.label}) • Entry ${RiskMath.formatPrice(sig.entryPrice, sig.segment)} • T1 ${RiskMath.formatPrice(sig.target1, sig.segment)} • SL ${RiskMath.formatPrice(sig.stopLoss, sig.segment)}"
+                        title = "New ${sig.direction.name} Signal ($winProb% Win): ${sig.symbol}",
+                        body = "${sig.strategy.shortLabel} (${sig.timeframe.label}) • Entry ${RiskMath.formatPrice(sig.entryPrice, sig.segment)} • T1 ${RiskMath.formatPrice(sig.target1, sig.segment)} • SL ${RiskMath.formatPrice(sig.stopLoss, sig.segment)}",
+                        cueEvent = AudioCueEvent.HIGH_PROB_SIGNAL,
+                        winProbabilityPercent = winProb,
+                        isOutcome = false
                     )
                 }
             }

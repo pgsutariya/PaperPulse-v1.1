@@ -53,6 +53,7 @@ import com.example.domain.alerts.AlertRule
 import com.example.domain.alerts.ScannerFeedGateStatus
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderSide
+import com.example.domain.signal.RsiScannerFilterConfig
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.SegmentBadge
 import com.example.ui.theme.LocalTradingColors
@@ -76,7 +77,9 @@ data class AlertScannerUiState(
     val realDeltaSegments: Set<MarketSegment> = emptySet(),
     val availableSymbolsBySegment: Map<String, MarketSegment> = emptyMap(),
     val lastSkippedReason: String? = null,
-    val isScanning: Boolean = false
+    val isScanning: Boolean = false,
+    val rsiFilterConfig: RsiScannerFilterConfig = RsiScannerFilterConfig(),
+    val rsiFilteredCount: Int = 0
 )
 
 /**
@@ -98,6 +101,10 @@ fun AlertScannerTab(
     onDeleteRule: (ruleId: String) -> Unit,
     onClearHistory: () -> Unit,
     onCreateOrderFromEvent: (AlertEvent) -> Unit,
+    onToggleRsiFilter: (Boolean) -> Unit = {},
+    onSelectRsiBand: (Double, Double) -> Unit = { _, _ -> },
+    onOpenRsiSettings: () -> Unit = {},
+    onToggleRsiBypassAll: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalTradingColors.current
@@ -114,6 +121,18 @@ fun AlertScannerTab(
         ScannerFeedGateBanner(
             statuses = state.segmentGateStatuses,
             lastSkippedReason = state.lastSkippedReason
+        )
+
+        // RSI Overbought / Oversold Scanner Filter Toggle
+        RsiScannerFilterBar(
+            config = state.rsiFilterConfig,
+            filteredCount = state.rsiFilteredCount,
+            filteredLabel = "OB/OS bars skipped",
+            onToggleEnabled = onToggleRsiFilter,
+            onSelectBand = onSelectRsiBand,
+            onOpenSettings = onOpenRsiSettings,
+            onToggleBypassAll = onToggleRsiBypassAll,
+            testTagPrefix = "alert_scanner_rsi"
         )
 
         // Sub-view switcher (Scanner & Rules vs Alert History)

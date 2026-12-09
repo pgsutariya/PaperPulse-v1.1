@@ -121,6 +121,11 @@ fun FeedSettingsScreen(
         when (pendingNotifAction) {
             "trade" -> viewModel.toggleTradeNotifications(granted)
             "signal" -> viewModel.toggleSignalNotifications(granted)
+            "all" -> if (!granted) {
+                viewModel.updateNotificationPreferences(
+                    state.notificationPreferences.copy(allNotificationsEnabled = false)
+                )
+            }
         }
         pendingNotifAction = null
     }
@@ -605,63 +610,27 @@ fun FeedSettingsScreen(
                 }
             }
 
-            // 0b. Trade Activity & Signal Notifications
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, tradingColors.border)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        Text("NOTIFICATIONS", style = MaterialTheme.typography.labelLarge)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Trade Activity Alerts", style = MaterialTheme.typography.titleSmall)
-                            Text("Order fills, pending modifications, averaging, SL/TSL/Target exits & square-offs", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = state.config.notificationsEnabled,
-                            onCheckedChange = { want ->
-                                if (want && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    pendingNotifAction = "trade"
-                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    viewModel.toggleTradeNotifications(want)
-                                }
-                            },
-                            modifier = Modifier.testTag("trade_notifications_switch")
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Signal & Target/SL Alerts", style = MaterialTheme.typography.titleSmall)
-                            Text("New high-conviction signals, BTST/STBT alerts, and T1/T2/SL resolution updates", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = state.config.signalNotificationsEnabled,
-                            onCheckedChange = { want ->
-                                if (want && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    pendingNotifAction = "signal"
-                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    viewModel.toggleSignalNotifications(want)
-                                }
-                            },
-                            modifier = Modifier.testTag("signal_notifications_switch")
-                        )
+            // 0b. Comprehensive Notification Preferences (All, Setup, Data Dash, every category & ranges)
+            NotificationPreferencesCard(
+                preferences = state.notificationPreferences,
+                onUpdatePreferences = viewModel::updateNotificationPreferences,
+                onResetDefaults = viewModel::resetNotificationPreferences,
+                onRequestNotificationPermission = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pendingNotifAction = "all"
+                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 }
-            }
+            )
+
+            // 0c. Customizable Web Audio API Cues for Triggered Orders & High-Probability Signals
+            AudioCueSettingsCard(
+                settings = state.audioCueSettings,
+                engineStatus = state.audioEngineStatus,
+                onUpdateSettings = viewModel::updateAudioCueSettings,
+                onPreviewEvent = viewModel::previewAudioCue,
+                onResetDefaults = viewModel::resetAudioCueSettings
+            )
 
             // 1. Concurrent Per-Segment Feed Matrix
             Surface(

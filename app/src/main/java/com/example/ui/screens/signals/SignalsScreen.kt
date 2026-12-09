@@ -25,15 +25,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,6 +54,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,8 +111,14 @@ fun SignalsScreen(
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        viewModel.toggleSignalNotifications(granted)
+        if (!granted) {
+            viewModel.updateNotificationPreferences(
+                state.notificationPreferences.copy(allNotificationsEnabled = false)
+            )
+        }
     }
+    var showRsiSettingsSheet by remember { mutableStateOf(false) }
+    var showNotificationPrefsSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -152,21 +164,115 @@ fun SignalsScreen(
                         )
                     }
                 }
+                var showAudioCueSheet by remember { mutableStateOf(false) }
                 IconButton(
-                    onClick = {
-                        if (!state.signalNotificationsEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            viewModel.toggleSignalNotifications(!state.signalNotificationsEnabled)
-                        }
-                    },
-                    modifier = Modifier.testTag("signals_notif_toggle")
+                    onClick = { showAudioCueSheet = true },
+                    modifier = Modifier.testTag("signals_audio_cues_button")
                 ) {
                     Icon(
-                        imageVector = if (state.signalNotificationsEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
-                        contentDescription = if (state.signalNotificationsEnabled) "Disable signal notifications" else "Enable signal notifications",
-                        tint = if (state.signalNotificationsEnabled) tradingColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant
+                        imageVector = if (state.audioCueSettings.masterEnabled) {
+                            Icons.Rounded.GraphicEq
+                        } else {
+                            Icons.AutoMirrored.Rounded.VolumeOff
+                        },
+                        contentDescription = "Customize Web Audio Cues",
+                        tint = if (state.audioCueSettings.masterEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
+                }
+                if (showAudioCueSheet) {
+                    ModalBottomSheet(
+                        onDismissRequest = { showAudioCueSheet = false },
+                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 28.dp)
+                        ) {
+                            com.example.ui.screens.settings.AudioCueSettingsCard(
+                                settings = state.audioCueSettings,
+                                engineStatus = state.audioEngineStatus,
+                                onUpdateSettings = viewModel::updateAudioCueSettings,
+                                onPreviewEvent = viewModel::previewAudioCue,
+                                onResetDefaults = viewModel::resetAudioCueSettings
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = { showRsiSettingsSheet = true },
+                    modifier = Modifier.testTag("signals_toolbar_rsi_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "RSI Period, Thresholds & Bypass Settings",
+                        tint = when {
+                            state.rsiFilterConfig.enabled && state.rsiFilterConfig.bypassAll -> tradingColors.amber
+                            state.rsiFilterConfig.enabled -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+                IconButton(
+                    onClick = { showNotificationPrefsSheet = true },
+                    modifier = Modifier.testTag("signals_notif_toggle")
+                ) {
+                    val anyNotifOn = state.notificationPreferences.allNotificationsEnabled &&
+                        state.notificationPreferences.enabledCategoryCount > 0
+                    Icon(
+                        imageVector = if (anyNotifOn) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                        contentDescription = "Notification Preferences & Ranges",
+                        tint = if (anyNotifOn) tradingColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (showNotificationPrefsSheet) {
+                    ModalBottomSheet(
+                        onDismissRequest = { showNotificationPrefsSheet = false },
+                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 28.dp)
+                        ) {
+                            com.example.ui.screens.settings.NotificationPreferencesCard(
+                                preferences = state.notificationPreferences,
+                                onUpdatePreferences = viewModel::updateNotificationPreferences,
+                                onResetDefaults = viewModel::resetNotificationPreferences,
+                                onRequestNotificationPermission = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+                if (showRsiSettingsSheet) {
+                    ModalBottomSheet(
+                        onDismissRequest = { showRsiSettingsSheet = false },
+                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        RsiSettingsSheetContent(
+                            currentConfig = state.rsiFilterConfig,
+                            onApply = { updated ->
+                                viewModel.updateRsiScannerConfig(updated)
+                                showRsiSettingsSheet = false
+                            },
+                            onDismiss = { showRsiSettingsSheet = false }
+                        )
+                    }
                 }
                 IconButton(
                     onClick = viewModel::refreshSignals,
@@ -255,6 +361,9 @@ fun SignalsScreen(
                 selectedFilter = state.selectedPatternFilter,
                 feedSkippedReason = state.patternFeedSkippedReason,
                 isScanning = state.isScanningSetups,
+                quotesBySymbol = state.quotesBySymbol,
+                trackerState = state.patternTracker,
+                onSelectSubTab = viewModel::setPatternSetupsSubTab,
                 onSelectFilter = viewModel::setPatternFilter,
                 onScanClosedBars = viewModel::scanPatternSetups,
                 onPrepareOrder = { setup, useT2 ->
@@ -279,6 +388,10 @@ fun SignalsScreen(
                 onCreateOrderFromEvent = { event ->
                     onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(event))
                 },
+                onToggleRsiFilter = viewModel::toggleRsiScannerFilter,
+                onSelectRsiBand = viewModel::setRsiScannerBand,
+                onOpenRsiSettings = { showRsiSettingsSheet = true },
+                onToggleRsiBypassAll = viewModel::toggleRsiBypassAll,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -334,6 +447,20 @@ fun SignalsScreen(
             onSelectMinTurnScore = viewModel::setAstroMinTurningScore,
             onApplyAndRescan = viewModel::applyAstroFiltersAndRescan
         )
+
+        // RSI Overbought / Oversold Filter Toggle (Active & Quant & Growthvista signal scanner)
+        if (state.filters.tab == SignalsTab.ACTIVE || state.filters.tab == SignalsTab.QUANT_GROWTHVISTA) {
+            RsiScannerFilterBar(
+                config = state.rsiFilterConfig,
+                filteredCount = state.rsiFilteredOutCount,
+                filteredLabel = "OB/OS hidden",
+                onToggleEnabled = viewModel::toggleRsiScannerFilter,
+                onSelectBand = viewModel::setRsiScannerBand,
+                onOpenSettings = { showRsiSettingsSheet = true },
+                onToggleBypassAll = viewModel::toggleRsiBypassAll,
+                testTagPrefix = "signal_scanner_rsi"
+            )
+        }
 
         // Asset-Class Filter Row (All, Stock, Stock Options, Index, F&O, MCX, Crypto, Crypto F&O, BTST / STBT)
         Row(
@@ -521,7 +648,11 @@ fun SignalsScreen(
                 EmptyStatePanel(
                     icon = Icons.Rounded.Bolt,
                     title = if (state.filters.tab == SignalsTab.SAVED) "No Saved Signals" else "No Matching Active Signals",
-                    subtitle = "Signals auto-archive once SL or Target hits to reduce noise. Tap Refresh or switch filters to inspect more markets."
+                    subtitle = if (state.rsiFilterConfig.enabled && state.rsiFilteredOutCount > 0 && state.filters.tab != SignalsTab.SAVED) {
+                        "${state.rsiFilteredOutCount} overbought/oversold signal(s) hidden by RSI filter (${state.rsiFilterConfig.bandLabel}). Disable the RSI filter or adjust the band to view them."
+                    } else {
+                        "Signals auto-archive once SL or Target hits to reduce noise. Tap Refresh or switch filters to inspect more markets."
+                    }
                 )
             }
         } else {
@@ -535,6 +666,10 @@ fun SignalsScreen(
                 items(state.items, key = { it.signal.id }) { item ->
                     SignalCard(
                         item = item,
+                        liveInstrument = com.example.ui.components.resolveLiveInstrument(
+                            symbol = item.signal.symbol,
+                            quotesBySymbol = state.quotesBySymbol
+                        ),
                         onClick = { viewModel.selectSignal(item) },
                         onToggleSave = { viewModel.toggleSave(item) },
                         onCreateOrder = {
@@ -755,6 +890,7 @@ private fun SignalRecordCard(record: SignalRecord) {
 @Composable
 private fun SignalCard(
     item: SignalUiItem,
+    liveInstrument: com.example.domain.model.Instrument?,
     onClick: () -> Unit,
     onToggleSave: () -> Unit,
     onCreateOrder: () -> Unit
@@ -762,242 +898,146 @@ private fun SignalCard(
     val sig = item.signal
     val tradingColors = LocalTradingColors.current
     val isLong = sig.direction == SignalDirection.LONG
-    val dirColor = if (isLong) tradingColors.bullish else tradingColors.bearish
-    val dirBg = if (isLong) tradingColors.bullishContainer else tradingColors.bearishContainer
+    val entryVal = sig.entryPrice.toDouble()
+    val stopVal = sig.stopLoss.toDouble()
+    val target1Val = sig.target1.toDouble()
+    val liveLtp = liveInstrument?.ltp?.toDouble()
+    val referencePrice = liveLtp ?: entryVal
 
-    val (confBg, confFg) = when (sig.confidence) {
-        SignalConfidence.HIGH -> tradingColors.bullishContainer to tradingColors.bullish
-        SignalConfidence.MEDIUM -> tradingColors.amberContainer to tradingColors.amber
-        SignalConfidence.LOW -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
+    val progress = remember(entryVal, stopVal, target1Val, referencePrice, isLong) {
+        com.example.ui.components.SignalProgressMath.compute(
+            entry = entryVal,
+            stop = stopVal,
+            target = target1Val,
+            liveLtp = referencePrice,
+            isLong = isLong
+        )
     }
+
+    val genMs = sig.generatedAt.toEpochMilli()
+    val ageMins = ((System.currentTimeMillis() - genMs) / 60_000L).coerceAtLeast(0L)
+    val ageText = when {
+        ageMins < 1L -> "Just now"
+        ageMins < 60L -> "${ageMins}m ago"
+        ageMins < 1440L -> "${ageMins / 60L}h ${ageMins % 60L}m ago"
+        else -> "${ageMins / 1440L}d ago"
+    }
+    val istTime = MarketClock.formatIstShortTime(genMs)
+    val validTillText = remember(sig.id, sig.expiresAt, sig.segment, stopVal, isLong) {
+        com.example.ui.components.formatValidTillInstant(
+            expiresAtMillis = sig.expiresAt?.toEpochMilli(),
+            segment = sig.segment,
+            stopPrice = stopVal,
+            isLong = isLong
+        )
+    }
+
+    val subtitle = buildString {
+        append(liveInstrument?.displayName?.takeIf { it.isNotBlank() } ?: sig.segment.name)
+        append(" · ")
+        append("${sig.strategy.shortLabel} ${sig.timeframe.label}")
+    }
+    val thesisHeadline = sig.reasons.firstOrNull()?.takeIf { it.isNotBlank() }
+        ?: "${sig.strategy.shortLabel} (${sig.timeframe.label})"
+    val convictionPill = buildString {
+        append("${item.winProbabilityPercent}% Win")
+        if (item.concurringCount >= 2) append(" · ${item.concurringCount}x")
+    }
+    val baseExtraBadge = when {
+        item.sniperConfidenceScore != null -> "Sniper ${item.sniperConfidenceScore}"
+        sig.strategy == SignalStrategy.BTST_STBT -> if (isLong) "BTST" else "STBT"
+        else -> "${sig.confidence.label} Conf"
+    }
+    val extraBadge = item.rsiBadgeLabel?.let { "$baseExtraBadge · $it" } ?: baseExtraBadge
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .testTag("signal_card_${sig.symbol}_${sig.strategy.name.lowercase()}"),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, tradingColors.border)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = sig.symbol,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    SegmentBadge(sig.segment)
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (sig.strategy == SignalStrategy.BTST_STBT) tradingColors.violetContainer else MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = "${sig.strategy.shortLabel} • ${sig.timeframe.label}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (sig.strategy == SignalStrategy.BTST_STBT) tradingColors.violet else MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Surface(shape = RoundedCornerShape(6.dp), color = dirBg) {
-                        Text(
-                            text = if (sig.strategy == SignalStrategy.BTST_STBT) {
-                                if (isLong) "BTST" else "STBT"
-                            } else sig.direction.name,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = dirColor,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                        )
-                    }
-                    if (item.concurringCount >= 2) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = tradingColors.bullishContainer
-                        ) {
-                            Text(
-                                text = "${item.concurringCount}x CONF",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tradingColors.bullish,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                    item.sniperConfidenceScore?.let { sniperScore ->
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (sniperScore >= 75) tradingColors.bullishContainer else MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.testTag("signal_sniper_score_${sig.symbol}")
-                        ) {
-                            Text(
-                                text = "SNIPER $sniperScore",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (sniperScore >= 75) tradingColors.bullish else MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                    Surface(shape = RoundedCornerShape(6.dp), color = confBg) {
-                        Text(
-                            text = sig.confidence.name,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = confFg,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                        )
-                    }
+            // 1. Live Price Header + Bookmark
+            com.example.ui.components.SignalLivePriceHeader(
+                symbol = sig.symbol,
+                subtitle = subtitle,
+                liveLtpText = RiskMath.formatPrice(
+                    java.math.BigDecimal.valueOf(referencePrice),
+                    sig.segment
+                ),
+                dayChangePercent = liveInstrument?.changePercent?.toDouble(),
+                isLiveQuote = liveLtp != null,
+                direction = if (isLong) 1 else -1,
+                trailingContent = {
                     IconButton(
                         onClick = onToggleSave,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("signal_save_${sig.symbol}")
                     ) {
                         Icon(
                             imageVector = if (item.isSaved) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
                             contentDescription = if (item.isSaved) "Remove Saved Signal" else "Save Signal",
                             tint = if (item.isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-            }
-
-            // Signal generated timestamp in IST + relative age
-            val genMs = sig.generatedAt.toEpochMilli()
-            val ageMins = ((System.currentTimeMillis() - genMs) / 60_000L).coerceAtLeast(0L)
-            val ageText = when {
-                ageMins < 1L -> "Just now"
-                ageMins < 60L -> "${ageMins}m ago"
-                ageMins < 1440L -> "${ageMins / 60L}h ${ageMins % 60L}m ago"
-                else -> "${ageMins / 1440L}d ago"
-            }
-            val istTime = com.example.domain.engine.MarketClock.formatIstShortTime(genMs)
-            Text(
-                text = "Signal Time: $istTime IST • $ageText",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Entry / SL / T1 / T2 / R:R grid
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                PriceMetricCell("ENTRY", RiskMath.formatPrice(sig.entryPrice, sig.segment), MaterialTheme.colorScheme.onSurface)
-                PriceMetricCell("STOP LOSS", RiskMath.formatPrice(sig.stopLoss, sig.segment), tradingColors.bearish)
-                PriceMetricCell("TARGET 1", RiskMath.formatPrice(sig.target1, sig.segment), tradingColors.bullish)
-                PriceMetricCell("TARGET 2", RiskMath.formatPrice(sig.target2, sig.segment), tradingColors.bullish)
-                PriceMetricCell("R:R", String.format(Locale.US, "1:%.1f", sig.riskRewardRatio), MaterialTheme.colorScheme.primary)
-            }
+            // 2. Soft Thesis Box + Direction / Win Prob / Max Return + Valid Till
+            com.example.ui.components.SignalThesisPanel(
+                headline = thesisHeadline,
+                direction = if (isLong) 1 else -1,
+                convictionLabel = convictionPill,
+                maxReturnPct = progress.maxReturnPct,
+                validTillText = validTillText,
+                extraBadgeText = extraBadge,
+                modifier = Modifier.testTag("signal_win_prob_${sig.symbol}")
+            )
 
-            // Winning Probability Strip
-            val winProb = item.winProbabilityPercent
-            val probColor = when {
-                winProb >= 65 -> tradingColors.bullish
-                winProb >= 55 -> tradingColors.amber
-                else -> tradingColors.bearish
-            }
-            val probBg = when {
-                winProb >= 65 -> tradingColors.bullishContainer
-                winProb >= 55 -> tradingColors.amberContainer
-                else -> tradingColors.bearishContainer
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("signal_win_prob_${sig.symbol}"),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Winning Probability",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Surface(shape = RoundedCornerShape(6.dp), color = probBg) {
-                        Text(
-                            text = "$winProb% Win",
-                            style = MonoPriceSmall,
-                            color = probColor,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                LinearProgressIndicator(
-                    progress = { (winProb / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = probColor,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                )
-            }
+            // 3. Center-Zero Stop — Entry — Target Live Progress Track
+            com.example.ui.components.StopEntryTargetProgressSection(
+                metrics = progress,
+                stopText = RiskMath.formatPrice(sig.stopLoss, sig.segment),
+                entryText = RiskMath.formatPrice(sig.entryPrice, sig.segment),
+                targetText = RiskMath.formatPrice(sig.target1, sig.segment),
+                secondaryTargetsNote = "T2 ${RiskMath.formatPrice(sig.target2, sig.segment)} · " +
+                    "R:R 1:${String.format(Locale.US, "%.1f", sig.riskRewardRatio)}"
+            )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                sig.reasons.take(3).forEach { reason ->
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer
-                    ) {
-                        Text(
-                            text = reason,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
+            // 4. Footer: IST Time + Age + Create Order button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val statusTag = if (item.userStatus == "ACCEPTED") "Accepted • " else ""
+                val statusTag = if (item.userStatus == "ACCEPTED") "Accepted · " else ""
                 Text(
-                    text = "${statusTag}${MarketClock.formatIstTime(sig.generatedAt.toEpochMilli())} IST",
+                    text = "${statusTag}$istTime IST · $ageText",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedButton(
                     onClick = onCreateOrder,
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("create_order_signal_${sig.symbol}")
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("create_order_signal_${sig.symbol}")
                 ) {
-                    Text("Create Order", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Create Order",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }

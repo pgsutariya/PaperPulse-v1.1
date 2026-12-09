@@ -38,6 +38,9 @@ class MarketScanService : Service() {
     @Inject
     lateinit var runner: ScheduledScanRunner
 
+    @Inject
+    lateinit var tradeNotificationManager: TradeNotificationManager
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var loop: Job? = null
 
@@ -105,6 +108,7 @@ class MarketScanService : Service() {
     }
 
     private fun updateNotification(status: String) {
+        if (!tradeNotificationManager.isScanStatusEnabled()) return
         runCatching {
             val manager = androidx.core.app.NotificationManagerCompat.from(this)
             if (notificationsAllowed()) {

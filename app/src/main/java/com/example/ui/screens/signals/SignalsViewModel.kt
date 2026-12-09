@@ -5,14 +5,23 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiConnectionStatus
 import com.example.data.ai.AiMarketRepository
 import com.example.data.alerts.AlertScannerService
+import com.example.data.notifications.WebAudioCueEngine
 import com.example.data.pattern.PatternSignalService
 import com.example.data.repository.TradingPreferencesRepository
+import com.example.data.scan.SetupTrackerRepository
+import com.example.data.score.OptionScoreService
 import com.example.data.signal.SignalRepository
 import com.example.data.signal.SignalUiItem
 import com.example.domain.alerts.AlertEvent
 import com.example.domain.alerts.AlertRule
+import com.example.domain.audio.AudioCueEvent
+import com.example.domain.audio.AudioCueSettings
+import com.example.domain.model.Instrument
 import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.PatternType
+import com.example.domain.score.ChainSetupScope
+import com.example.domain.score.SetupBoard
+import com.example.domain.score.SetupTier
 import com.example.domain.analysis.AstroCalendarEvent
 import com.example.domain.analysis.AstroCycleSnapshot
 import com.example.domain.analysis.AstroEventCalendarEngine
@@ -34,6 +43,7 @@ import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderSide
 import com.example.domain.model.ProductType
 import com.example.domain.model.ValidityType
+import com.example.domain.notifications.NotificationPreferences
 import com.example.domain.orderflow.AmdFrvpDeltaEngine
 import com.example.domain.orderflow.AmdPocAnalysis
 import com.example.domain.orderflow.AmdSetupStage
@@ -41,6 +51,8 @@ import com.example.domain.orderflow.OrderflowTapeRepository
 import com.example.domain.signal.AiSignalSecondOpinion
 import com.example.domain.signal.AiUiState
 import com.example.domain.signal.InstrumentSignalPerformance
+import com.example.domain.signal.RsiScannerFilterConfig
+import com.example.domain.signal.RsiZone
 import com.example.domain.signal.SignalAccuracyStats
 import com.example.domain.signal.SignalAssetCategory
 import com.example.domain.signal.SignalConfidence
@@ -107,6 +119,8 @@ data class SignalsUiState(
     val filters: SignalsFilterState = SignalsFilterState(),
     val historySubTab: HistorySubTab = HistorySubTab.BACKTESTER,
     val astroFilterConfig: AstroTrendFilterConfig = AstroTrendFilterConfig(),
+    val rsiFilterConfig: RsiScannerFilterConfig = RsiScannerFilterConfig(),
+    val rsiFilteredOutCount: Int = 0,
     val items: List<SignalUiItem> = emptyList(),
     val historyRecords: List<SignalRecord> = emptyList(),
     val instrumentPerformance: List<InstrumentSignalPerformance> = emptyList(),
@@ -123,6 +137,7 @@ data class SignalsUiState(
     val volatilityDashboard: VolatilityDashboardUiState = VolatilityDashboardUiState(),
     val strategyBacktester: StrategyBacktesterUiState = StrategyBacktesterUiState(),
     val signalNotificationsEnabled: Boolean = true,
+    val notificationPreferences: NotificationPreferences = NotificationPreferences.DEFAULT,
     val selectedItem: SignalUiItem? = null,
     val selectedAiState: AiUiState<AiSignalSecondOpinion> = AiUiState.Idle,
     val aiConnectionStatus: AiConnectionStatus = AiConnectionStatus(),
@@ -132,6 +147,10 @@ data class SignalsUiState(
     val selectedPatternFilter: PatternType? = null,
     val patternFeedSkippedReason: String? = null,
     val isScanningSetups: Boolean = false,
+    val patternTracker: PatternSetupsTrackerUiState = PatternSetupsTrackerUiState(),
+    val quotesBySymbol: Map<String, Instrument> = emptyMap(),
+    val audioCueSettings: AudioCueSettings = AudioCueSettings.DEFAULT,
+    val audioEngineStatus: String = "Web Audio API Ready",
     val alertScanner: AlertScannerUiState = AlertScannerUiState(),
     val amdPocTab: AmdPocSignalsTabState = AmdPocSignalsTabState()
 )
@@ -143,7 +162,10 @@ class SignalsViewModel @Inject constructor(
     private val prefsRepository: TradingPreferencesRepository,
     private val patternSignalService: PatternSignalService,
     private val alertScannerService: AlertScannerService,
-    private val orderflowTapeRepository: OrderflowTapeRepository
+    private val orderflowTapeRepository: OrderflowTapeRepository,
+    private val setupTrackerRepository: SetupTrackerRepository,
+    private val optionScoreService: OptionScoreService,
+    private val webAudioCueEngine: WebAudioCueEngine
 ) : ViewModel() {
 
     private val _filters = MutableStateFlow(SignalsFilterState())
@@ -155,6 +177,7 @@ class SignalsViewModel @Inject constructor(
     private val _analyticsPrefs = MutableStateFlow(AnalyticsPrefs())
     private val _analyticsSnapshots = MutableStateFlow(AnalyticsSnapshots())
     private val _selectedPatternFilter = MutableStateFlow<PatternType?>(null)
+    private val _patternSubTab = MutableStateFlow(PatternSetupsSubTab.SIGNALS)
     private val _isScanningSetups = MutableStateFlow(false)
     private val _isScanningAlerts = MutableStateFlow(false)
     private val _amdPocPrefs = MutableStateFlow(AmdPocPrefs())
@@ -200,9 +223,22 @@ class SignalsViewModel @Inject constructor(
         _isRefreshing,
         _aiStates,
         prefsRepository.configFlow,
-        aiMarketRepository.connectionStatus
-    ) { selectedId, refreshing, aiStates, config, aiStatus ->
-        MetaBits(selectedId, refreshing, aiStates, config.signalNotificationsEnabled, aiStatus)
+        aiMarketRepository.connectionStatus,
+        prefsRepository.audioCueSettingsFlow,
+        webAudioCueEngine.engineStatus,
+        prefsRepository.notificationPreferencesFlow
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        MetaBits(
+            selectedId = values[0] as String?,
+            refreshing = values[1] as Boolean,
+            aiStates = values[2] as Map<String, AiUiState<AiSignalSecondOpinion>>,
+            signalNotificationsEnabled = (values[3] as com.example.domain.model.TradingConfig).signalNotificationsEnabled,
+            aiStatus = values[4] as AiConnectionStatus,
+            audioCueSettings = values[5] as AudioCueSettings,
+            audioEngineStatus = values[6] as String,
+            notificationPreferences = values[7] as NotificationPreferences
+        )
     }
 
     private val historyFlow = combine(
@@ -214,8 +250,16 @@ class SignalsViewModel @Inject constructor(
     private val filterAndAstroFlow = combine(
         _filters,
         signalRepository.astroFilterConfig,
-        _astroCalendarPrefs
-    ) { filters, astroCfg, calPrefs -> Triple(filters, astroCfg, calPrefs) }
+        _astroCalendarPrefs,
+        prefsRepository.rsiScannerFilterFlow
+    ) { filters, astroCfg, calPrefs, rsiCfg ->
+        FilterAndAstroBundle(
+            filters = filters,
+            astroConfig = astroCfg,
+            calendarPrefs = calPrefs,
+            rsiFilterConfig = rsiCfg
+        )
+    }
 
     private val analyticsFlow = combine(
         _analyticsPrefs,
@@ -238,17 +282,41 @@ class SignalsViewModel @Inject constructor(
         )
     }
 
+    private val patternTrackerFlow = combine(
+        setupTrackerRepository.openSetups,
+        setupTrackerRepository.closedSetups,
+        optionScoreService.scores,
+        _patternSubTab
+    ) { open, closed, scores, subTab ->
+        // Strictly exclude purely option-chain setups (which live exclusively in Data Dash).
+        val patternOpen = SetupBoard.openOrdered(open.filter { !ChainSetupScope.isChainSetup(it) })
+        val patternClosed = SetupBoard.journalOrdered(closed.filter { !ChainSetupScope.isChainSetup(it) })
+        val tierRows = SetupBoard.tierRows(patternOpen, patternClosed)
+            .filter { it.tier != SetupTier.SNIPER }
+        PatternSetupsTrackerUiState(
+            selectedSubTab = subTab,
+            open = patternOpen,
+            journal = patternClosed,
+            tierRows = tierRows,
+            summary = SetupBoard.summary(patternOpen, patternClosed),
+            performance = computePatternSetupsPerformance(patternClosed),
+            chainScoresByUnderlying = scores.associateBy { it.underlying.uppercase(java.util.Locale.US) }
+        )
+    }
+
     private val patternSetupsFlow = combine(
         patternSignalService.signals,
         _selectedPatternFilter,
         patternSignalService.lastSkippedReason,
-        _isScanningSetups
-    ) { setups, filter, skippedReason, scanning ->
+        _isScanningSetups,
+        patternTrackerFlow
+    ) { setups, filter, skippedReason, scanning, tracker ->
         PatternSetupsBundle(
             setups = setups,
             selectedFilter = filter,
             skippedReason = skippedReason,
-            isScanning = scanning
+            isScanning = scanning,
+            tracker = tracker
         )
     }
 
@@ -257,8 +325,20 @@ class SignalsViewModel @Inject constructor(
         alertScannerService.events,
         alertScannerService.lastSkippedReason,
         _isScanningAlerts,
-        signalRepository.instrumentsFlow
-    ) { rules, events, skipped, scanning, instruments ->
+        signalRepository.instrumentsFlow,
+        prefsRepository.rsiScannerFilterFlow,
+        alertScannerService.rsiFilteredCount
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val rules = values[0] as List<AlertRule>
+        @Suppress("UNCHECKED_CAST")
+        val events = values[1] as List<AlertEvent>
+        val skipped = values[2] as String?
+        val scanning = values[3] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val instruments = values[4] as List<Instrument>
+        val rsiCfg = values[5] as RsiScannerFilterConfig
+        val rsiFiltered = values[6] as Int
         AlertScannerUiState(
             rules = rules,
             events = events,
@@ -268,7 +348,9 @@ class SignalsViewModel @Inject constructor(
                 .toSet(),
             availableSymbolsBySegment = instruments.associate { it.symbol.uppercase() to it.segment },
             lastSkippedReason = skipped,
-            isScanning = scanning
+            isScanning = scanning,
+            rsiFilterConfig = rsiCfg,
+            rsiFilteredCount = rsiFiltered
         )
     }
 
@@ -301,7 +383,8 @@ class SignalsViewModel @Inject constructor(
         analyticsFlow,
         patternSetupsFlow,
         alertScannerFlow,
-        amdPocFlow
+        amdPocFlow,
+        signalRepository.instrumentsFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val active = values[0] as List<SignalUiItem>
@@ -310,15 +393,21 @@ class SignalsViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val historyTriple = values[2] as Triple<List<SignalRecord>, SignalAccuracyStats, HistorySubTab>
         @Suppress("UNCHECKED_CAST")
-        val filterTriple = values[3] as Triple<SignalsFilterState, AstroTrendFilterConfig, AstroCalendarPrefs>
+        val filterBundle = values[3] as FilterAndAstroBundle
         val meta = values[4] as MetaBits
         val analytics = values[5] as AnalyticsCombined
         val setupsBundle = values[6] as PatternSetupsBundle
         val alertScannerState = values[7] as AlertScannerUiState
         val amdPocState = values[8] as AmdPocSignalsTabState
+        @Suppress("UNCHECKED_CAST")
+        val liveInstruments = values[9] as List<Instrument>
+        val quotesMap = liveInstruments.associateBy { it.symbol.uppercase(java.util.Locale.US) }
 
         val (records, stats, historySubTab) = historyTriple
-        val (filters, astroCfg, calPrefs) = filterTriple
+        val filters = filterBundle.filters
+        val astroCfg = filterBundle.astroConfig
+        val calPrefs = filterBundle.calendarPrefs
+        val rsiCfg = filterBundle.rsiFilterConfig
         val astroSnap = AstroTradingEngine.compute()
         val quantGrowthvistaStrategies = setOf(
             SignalStrategy.GROWTHVISTA_CONFLUENCE,
@@ -334,7 +423,7 @@ class SignalsViewModel @Inject constructor(
             SignalsTab.SAVED -> saved
             SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
         }
-        val filteredSignals = source.filter { item ->
+        val preRsiSignals = source.filter { item ->
             val sig = item.signal
             val astroOk = if (astroCfg.enabled) {
                 AstroTradingEngine.evaluateFilterMatch(astroSnap, sig.direction, astroCfg).passes
@@ -353,6 +442,20 @@ class SignalsViewModel @Inject constructor(
                 (filters.direction == null || sig.direction == filters.direction) &&
                 (filters.segment == null || sig.segment == filters.segment) &&
                 (filters.confidence == null || sig.confidence == filters.confidence)
+        }
+        val rsiFilteredOutCount = if (filters.tab != SignalsTab.SAVED) {
+            preRsiSignals.count {
+                (it.rsiZone == RsiZone.OVERBOUGHT || it.rsiZone == RsiZone.OVERSOLD) && !it.rsiBypassed
+            }
+        } else {
+            0
+        }
+        val filteredSignals = if (rsiCfg.enabled && !rsiCfg.bypassAll && filters.tab != SignalsTab.SAVED) {
+            preRsiSignals.filter {
+                (it.rsiZone != RsiZone.OVERBOUGHT && it.rsiZone != RsiZone.OVERSOLD) || it.rsiBypassed
+            }
+        } else {
+            preRsiSignals
         }
         val filteredRecords = records.filter { rec ->
             matchesAssetCategory(rec.symbol, rec.segment, rec.instrumentType, rec.strategy, filters.assetCategory) &&
@@ -453,6 +556,8 @@ class SignalsViewModel @Inject constructor(
             filters = filters,
             historySubTab = historySubTab,
             astroFilterConfig = astroCfg,
+            rsiFilterConfig = rsiCfg,
+            rsiFilteredOutCount = rsiFilteredOutCount,
             items = filteredSignals,
             historyRecords = filteredRecords,
             instrumentPerformance = instPerf,
@@ -469,6 +574,7 @@ class SignalsViewModel @Inject constructor(
             volatilityDashboard = volDashboardState,
             strategyBacktester = backtesterState,
             signalNotificationsEnabled = meta.signalNotificationsEnabled,
+            notificationPreferences = meta.notificationPreferences,
             selectedItem = selected,
             selectedAiState = selectedAi,
             aiConnectionStatus = meta.aiStatus,
@@ -478,6 +584,10 @@ class SignalsViewModel @Inject constructor(
             selectedPatternFilter = setupsBundle.selectedFilter,
             patternFeedSkippedReason = setupsBundle.skippedReason,
             isScanningSetups = setupsBundle.isScanning,
+            patternTracker = setupsBundle.tracker,
+            quotesBySymbol = quotesMap,
+            audioCueSettings = meta.audioCueSettings,
+            audioEngineStatus = meta.audioEngineStatus,
             alertScanner = alertScannerState,
             amdPocTab = amdPocState
         )
@@ -497,6 +607,30 @@ class SignalsViewModel @Inject constructor(
             SignalsTab.AMD_POC ->
                 if (_amdPocItems.value.isEmpty()) scanAmdPocSetups(forceHistoryFetch = true)
             else -> Unit
+        }
+    }
+
+    fun setPatternSetupsSubTab(subTab: PatternSetupsSubTab) {
+        _patternSubTab.value = subTab
+    }
+
+    fun updateAudioCueSettings(updated: AudioCueSettings) {
+        viewModelScope.launch {
+            prefsRepository.updateAudioCueSettings(updated)
+        }
+    }
+
+    fun previewAudioCue(event: AudioCueEvent) {
+        val current = uiState.value.audioCueSettings
+        webAudioCueEngine.previewProfile(
+            profile = current.profileFor(event),
+            masterVolume = current.masterVolume
+        )
+    }
+
+    fun resetAudioCueSettings() {
+        viewModelScope.launch {
+            prefsRepository.resetAudioCueSettings()
         }
     }
 
@@ -843,6 +977,48 @@ class SignalsViewModel @Inject constructor(
         signalRepository.updateAstroFilterConfig(next)
     }
 
+    fun toggleRsiScannerFilter(enabled: Boolean) {
+        val current = uiState.value.rsiFilterConfig
+        updateRsiScannerConfig(current.copy(enabled = enabled))
+    }
+
+    fun toggleRsiBypassAll(bypassAll: Boolean) {
+        val current = uiState.value.rsiFilterConfig
+        updateRsiScannerConfig(current.copy(bypassAll = bypassAll))
+    }
+
+    fun setRsiScannerBand(oversold: Double, overbought: Double) {
+        val current = uiState.value.rsiFilterConfig
+        updateRsiScannerConfig(
+            current.copy(
+                enabled = true,
+                oversoldThreshold = oversold,
+                overboughtThreshold = overbought
+            )
+        )
+    }
+
+    fun updateRsiScannerConfig(updated: RsiScannerFilterConfig) {
+        val previous = uiState.value.rsiFilterConfig
+        val next = updated.sanitized()
+        signalRepository.updateRsiFilterConfig(next)
+        alertScannerService.updateRsiFilterConfig(next)
+        viewModelScope.launch {
+            prefsRepository.updateRsiScannerFilter(next)
+            val relaxed = !next.enabled ||
+                next.bypassAll && !previous.bypassAll ||
+                next.period != previous.period ||
+                next.oversoldThreshold < previous.oversoldThreshold ||
+                next.overboughtThreshold > previous.overboughtThreshold ||
+                (next.bypassHighConfidence && !previous.bypassHighConfidence) ||
+                (next.bypassMeanReversionStrategies && !previous.bypassMeanReversionStrategies) ||
+                (next.bypassSymbols - previous.bypassSymbols).isNotEmpty()
+            if (relaxed) {
+                refreshSignals()
+            }
+        }
+    }
+
     fun setAstroLunarFilter(lunar: LunarCycleFilter) {
         val cur = signalRepository.astroFilterConfig.value
         signalRepository.updateAstroFilterConfig(cur.copy(enabled = true, lunarCycleFilter = lunar))
@@ -937,6 +1113,18 @@ class SignalsViewModel @Inject constructor(
     fun toggleSignalNotifications(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepository.updateSignalNotificationsEnabled(enabled)
+        }
+    }
+
+    fun updateNotificationPreferences(preferences: NotificationPreferences) {
+        viewModelScope.launch {
+            prefsRepository.updateNotificationPreferences(preferences)
+        }
+    }
+
+    fun resetNotificationPreferences() {
+        viewModelScope.launch {
+            prefsRepository.resetNotificationPreferences()
         }
     }
 
@@ -1083,14 +1271,25 @@ class SignalsViewModel @Inject constructor(
         val refreshing: Boolean,
         val aiStates: Map<String, AiUiState<AiSignalSecondOpinion>>,
         val signalNotificationsEnabled: Boolean,
-        val aiStatus: AiConnectionStatus
+        val aiStatus: AiConnectionStatus,
+        val audioCueSettings: AudioCueSettings = AudioCueSettings.DEFAULT,
+        val audioEngineStatus: String = "Web Audio API Ready",
+        val notificationPreferences: NotificationPreferences = NotificationPreferences.DEFAULT
     )
 
     private data class PatternSetupsBundle(
         val setups: List<PatternSignal>,
         val selectedFilter: PatternType?,
         val skippedReason: String?,
-        val isScanning: Boolean
+        val isScanning: Boolean,
+        val tracker: PatternSetupsTrackerUiState
+    )
+
+    private data class FilterAndAstroBundle(
+        val filters: SignalsFilterState,
+        val astroConfig: AstroTrendFilterConfig,
+        val calendarPrefs: AstroCalendarPrefs,
+        val rsiFilterConfig: RsiScannerFilterConfig
     )
 
     private data class AmdPocPrefs(

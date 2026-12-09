@@ -79,12 +79,27 @@ class CompositeSignalEngine(
         } else {
             null
         }
+        val rsiConfig = context.rsiFilterConfig
         return evaluators
             .mapNotNull { evaluator ->
                 // One faulty evaluator (e.g. degenerate data) must never take down the whole scan.
                 runCatching { evaluator.evaluate(context) }.getOrNull()
             }
             .filter { signal -> isValidSignal(signal, context) }
+            .filter { signal ->
+                if (!rsiConfig.enabled) {
+                    true
+                } else {
+                    val isSniper = signal.strategy == SignalStrategy.PULLBACK_SNIPER ||
+                        signal.reasons.any { it.contains("Sniper", ignoreCase = true) }
+                    RsiScannerFilter.evaluateFromMapForSignal(
+                        candlesByTimeframe = context.candlesByTimeframe,
+                        signal = signal,
+                        config = rsiConfig,
+                        isSniper = isSniper
+                    ).passes
+                }
+            }
             .mapNotNull { signal ->
                 if (astroSnap == null) {
                     signal

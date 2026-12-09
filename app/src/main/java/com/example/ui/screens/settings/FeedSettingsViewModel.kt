@@ -14,15 +14,19 @@ import com.example.data.feed.live.FeedType
 import com.example.data.feed.live.LiveConnectionStatus
 import com.example.data.feed.live.SegmentFeedConfig
 import com.example.data.feed.live.SegmentFeedStatus
+import com.example.data.notifications.WebAudioCueEngine
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.repository.TradingRepository
+import com.example.domain.audio.AudioCueEvent
+import com.example.domain.audio.AudioCueSettings
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.AccountState
 import com.example.domain.model.CapitalTransaction
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.TradingConfig
+import com.example.domain.notifications.NotificationPreferences
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -55,7 +59,10 @@ data class FeedSettingsUiState(
     val accountState: AccountState = AccountState(BigDecimal("1000000"), BigDecimal("1000000"), BigDecimal.ZERO),
     val capitalTransactions: List<CapitalTransaction> = emptyList(),
     val angelDiagnosticLoading: Boolean = false,
-    val angelDiagnosticResult: String? = null
+    val angelDiagnosticResult: String? = null,
+    val audioCueSettings: AudioCueSettings = AudioCueSettings.DEFAULT,
+    val audioEngineStatus: String = "Web Audio API Ready",
+    val notificationPreferences: NotificationPreferences = NotificationPreferences.DEFAULT
 )
 
 @HiltViewModel
@@ -65,7 +72,8 @@ class FeedSettingsViewModel @Inject constructor(
     private val tradingRepository: TradingRepository,
     private val angelOnePriceFeed: AngelOnePriceFeed,
     private val aiConfigStore: SecureAiConfigStore,
-    private val aiMarketRepository: AiMarketRepository
+    private val aiMarketRepository: AiMarketRepository,
+    private val webAudioCueEngine: WebAudioCueEngine
 ) : ViewModel() {
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -109,8 +117,20 @@ class FeedSettingsViewModel @Inject constructor(
     private val configAndAiFlow = combine(
         prefsRepository.configFlow,
         aiConfigStore.config,
-        aiMarketRepository.connectionStatus
-    ) { cfg, aiCfg, aiStatus -> Triple(cfg, aiCfg, aiStatus) }
+        aiMarketRepository.connectionStatus,
+        prefsRepository.audioCueSettingsFlow,
+        webAudioCueEngine.engineStatus,
+        prefsRepository.notificationPreferencesFlow
+    ) { values ->
+        ConfigAndAudioSnapshot(
+            config = values[0] as TradingConfig,
+            aiConfig = values[1] as AiProviderConfig,
+            aiStatus = values[2] as AiConnectionStatus,
+            audioSettings = values[3] as AudioCueSettings,
+            audioStatus = values[4] as String,
+            notificationPreferences = values[5] as NotificationPreferences
+        )
+    }
 
     val uiState: StateFlow<FeedSettingsUiState> = combine(
         configAndAiFlow,
@@ -118,12 +138,12 @@ class FeedSettingsViewModel @Inject constructor(
         safetyStateFlow,
         marketDataRepository.instruments,
         _angelDiagnosticState
-    ) { (config, aiCfg, aiStatus), live, safety, instruments, diag ->
+    ) { cfgAudio, live, safety, instruments, diag ->
         FeedSettingsUiState(
-            config = config,
+            config = cfgAudio.config,
             brokerSettings = live.settings,
-            aiConfig = aiCfg,
-            aiConnectionStatus = aiStatus,
+            aiConfig = cfgAudio.aiConfig,
+            aiConnectionStatus = cfgAudio.aiStatus,
             segmentConfigs = live.segConfigs,
             feedStatuses = live.feedMap,
             liveConnectionStatus = live.connStatus,
@@ -135,7 +155,10 @@ class FeedSettingsViewModel @Inject constructor(
             accountState = safety.account,
             capitalTransactions = safety.capitalTransactions,
             angelDiagnosticLoading = diag.first,
-            angelDiagnosticResult = diag.second
+            angelDiagnosticResult = diag.second,
+            audioCueSettings = cfgAudio.audioSettings,
+            audioEngineStatus = cfgAudio.audioStatus,
+            notificationPreferences = cfgAudio.notificationPreferences
         )
     }.stateIn(
         scope = viewModelScope,
@@ -275,6 +298,40 @@ class FeedSettingsViewModel @Inject constructor(
         viewModelScope.launch {
             prefsRepository.updateSignalNotificationsEnabled(enabled)
             _messages.emit(if (enabled) "Signal alerts enabled" else "Signal alerts muted")
+        }
+    }
+
+    fun updateNotificationPreferences(updated: NotificationPreferences) {
+        viewModelScope.launch {
+            prefsRepository.updateNotificationPreferences(updated)
+        }
+    }
+
+    fun resetNotificationPreferences() {
+        viewModelScope.launch {
+            prefsRepository.resetNotificationPreferences()
+            _messages.emit("Notification preferences reset to defaults")
+        }
+    }
+
+    fun updateAudioCueSettings(updated: AudioCueSettings) {
+        viewModelScope.launch {
+            prefsRepository.updateAudioCueSettings(updated)
+        }
+    }
+
+    fun previewAudioCue(event: AudioCueEvent) {
+        val current = uiState.value.audioCueSettings
+        webAudioCueEngine.previewProfile(
+            profile = current.profileFor(event),
+            masterVolume = current.masterVolume
+        )
+    }
+
+    fun resetAudioCueSettings() {
+        viewModelScope.launch {
+            prefsRepository.resetAudioCueSettings()
+            _messages.emit("Audio cues reset to default Web Audio API presets")
         }
     }
 
@@ -460,5 +517,14 @@ class FeedSettingsViewModel @Inject constructor(
         val bannerMsg: String,
         val account: AccountState,
         val capitalTransactions: List<CapitalTransaction>
+    )
+
+    private data class ConfigAndAudioSnapshot(
+        val config: TradingConfig,
+        val aiConfig: AiProviderConfig,
+        val aiStatus: AiConnectionStatus,
+        val audioSettings: AudioCueSettings,
+        val audioStatus: String,
+        val notificationPreferences: NotificationPreferences
     )
 }

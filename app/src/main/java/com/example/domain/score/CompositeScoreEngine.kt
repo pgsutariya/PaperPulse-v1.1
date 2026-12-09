@@ -337,6 +337,25 @@ object CompositeScoreEngine {
     private fun fmtSigned(v: Double): String = String.format(java.util.Locale.US, "%+.2f", v)
 
     /**
+     * Parses a persisted [CompositeScore.breakdown] string (e.g. "pcr +0.75 · walls +0.60")
+     * back into factor votes so stored option-chain reads keep factor-level confluence.
+     */
+    fun parseBreakdown(breakdown: String): Map<String, Double> {
+        if (breakdown.isBlank()) return emptyMap()
+        val parsed = LinkedHashMap<String, Double>()
+        for (segment in breakdown.split("·")) {
+            val parts = segment.trim().split(Regex("\\s+"))
+            if (parts.size < 2) continue
+            val key = parts[0].trim().lowercase(java.util.Locale.US)
+            val value = parts[1].trim().toDoubleOrNull() ?: continue
+            if (key in WEIGHTS && value.isFinite()) {
+                parsed[key] = clamp(value)
+            }
+        }
+        return parsed
+    }
+
+    /**
      * Flat view of one strike, so the engine stays testable without constructing full broker
      * quote objects. [fromSnapshot] adapts a live chain into it.
      */
