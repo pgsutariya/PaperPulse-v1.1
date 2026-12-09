@@ -10,6 +10,7 @@ import com.example.data.feed.live.BrokerFeedSettings
 import com.example.data.feed.live.FeedType
 import com.example.data.feed.live.LiveConnectionStatus
 import com.example.data.feed.live.SecureBrokerCredentialsStore
+import com.example.data.feed.live.SegmentBadgeMode
 import com.example.data.feed.live.SegmentFeedConfig
 import com.example.data.feed.live.SegmentFeedStatus
 import com.example.data.local.PaperPulseDatabase
@@ -26,6 +27,7 @@ import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderPlacementRequest
 import com.example.domain.model.OrderSide
+import com.example.domain.model.OrderStatus
 import com.example.domain.model.OrderType
 import com.example.domain.model.PriceTick
 import com.example.domain.model.ProductType
@@ -64,6 +66,7 @@ class PositionReconciliationAndMarketHoursTest {
     private lateinit var db: PaperPulseDatabase
     private lateinit var testScope: CoroutineScope
     private lateinit var suspendedSegmentsFlow: MutableStateFlow<Set<MarketSegment>>
+    private lateinit var segmentStatusFlow: MutableStateFlow<Map<MarketSegment, SegmentFeedStatus>>
     private lateinit var executionEngine: ExecutionEngine
     private lateinit var tradingRepository: TradingRepository
 
@@ -80,6 +83,7 @@ class PositionReconciliationAndMarketHoursTest {
         val prefs = TradingPreferencesRepository(context)
         prefs.updateSlippageBps(0)
         suspendedSegmentsFlow = MutableStateFlow(emptySet())
+        segmentStatusFlow = MutableStateFlow(emptyMap())
 
         val fakeMarketRepo = object : MarketDataRepository {
             override val instruments: Flow<List<Instrument>> =
@@ -94,7 +98,7 @@ class PositionReconciliationAndMarketHoursTest {
                 MutableStateFlow(LiveConnectionStatus.CONNECTED)
             override val liveStatusMessage: StateFlow<String> = MutableStateFlow("Test")
             override val segmentStatuses: StateFlow<Map<MarketSegment, SegmentFeedStatus>> =
-                MutableStateFlow(emptyMap())
+                segmentStatusFlow
             override val riskControlsSuspended: StateFlow<Boolean> = MutableStateFlow(false)
             override val suspendedSegments: StateFlow<Set<MarketSegment>> = suspendedSegmentsFlow
             override val suspendedBannerMessage: StateFlow<String> = MutableStateFlow("")
@@ -263,6 +267,104 @@ class PositionReconciliationAndMarketHoursTest {
         assertTrue("Newest MCX contract must be retained", tokens.containsKey("NATGASMINI23DEC26FUT"))
         assertEquals(Triple("NATGASMINI23DEC26FUT", 5, "445566"), tokens["NATGASMINI23DEC26FUT"])
         assertEquals(151, tokens.size)
+    }
+
+    @Test
+    fun `heartbeat does not fill a pending entry while the exchange is closed`() = runTest {
+        // Seed RELIANCE LTP is 1284.50, so a BUY LIMIT at 1300 is already fillable on price alone
+        // (shouldFillPendingEntry fills a BUY LIMIT when ltp <= limit). The only thing that should
+        // hold it back is that no exchange is open to produce that price.
+        val placed = tradingRepository.placeOrder(
+            OrderPlacementRequest(
+                symbol = "RELIANCE",
+                side = OrderSide.BUY,
+                orderType = OrderType.LIMIT,
+                productType = ProductType.CARRY_FORWARD,
+                quantity = 5,
+                limitPrice = BigDecimal("1300.00"),
+                validityType = ValidityType.GTT,
+                gttDays = 7
+            )
+        )
+        assertTrue(placed.isSuccess)
+        assertEquals(1, db.orderDao().getByStatus(OrderStatus.PENDING).size)
+
+        // Saturday: NSE shut. The heartbeat runs every second regardless, so this is the call that
+        // used to fill the order at Friday's close two days before the market reopened.
+        executionEngine.evaluateTimeEvents(istMillis(2026, 11, 21, 12, 0))
+        assertEquals(
+            "A shut exchange must not fill a pending entry from the stored LTP",
+            1,
+            db.orderDao().getByStatus(OrderStatus.PENDING).size
+        )
+        assertTrue(db.positionDao().getAllOnce().isEmpty())
+
+        // Wednesday 12:00 IST: NSE open, same stored LTP, and now it fills.
+        executionEngine.evaluateTimeEvents(istMillis(2026, 11, 18, 12, 0))
+        assertTrue(db.orderDao().getByStatus(OrderStatus.PENDING).isEmpty())
+        assertEquals(1, db.positionDao().getAllOnce().size)
+    }
+
+    @Test
+    fun `heartbeat still fills out of hours while the segment is on the simulated feed`() = runTest {
+        // The simulator keeps generating fresh prices after the close on purpose, so paper trading
+        // in the evening has to keep working. Its prices are synthetic but they are not stale.
+        val placed = tradingRepository.placeOrder(
+            OrderPlacementRequest(
+                symbol = "RELIANCE",
+                side = OrderSide.BUY,
+                orderType = OrderType.LIMIT,
+                productType = ProductType.CARRY_FORWARD,
+                quantity = 5,
+                limitPrice = BigDecimal("1300.00"),
+                validityType = ValidityType.GTT,
+                gttDays = 7
+            )
+        )
+        assertTrue(placed.isSuccess)
+
+        segmentStatusFlow.value = mapOf(
+            MarketSegment.NSE to SegmentFeedStatus(
+                segment = MarketSegment.NSE,
+                badge = SegmentBadgeMode.SIMULATED,
+                lastTickMillis = istMillis(2026, 11, 21, 12, 0),
+                detail = "Simulated 1s feed",
+                activeFeedType = FeedType.SIMULATED,
+                connectionStatus = LiveConnectionStatus.CONNECTED,
+                isEnabled = true
+            )
+        )
+
+        executionEngine.evaluateTimeEvents(istMillis(2026, 11, 21, 12, 0))
+        assertTrue(
+            "A simulated segment stays fillable out of hours",
+            db.orderDao().getByStatus(OrderStatus.PENDING).isEmpty()
+        )
+        assertEquals(1, db.positionDao().getAllOnce().size)
+    }
+
+    @Test
+    fun `a suspended segment is not fillable even while its exchange is open`() = runTest {
+        val placed = tradingRepository.placeOrder(
+            OrderPlacementRequest(
+                symbol = "RELIANCE",
+                side = OrderSide.BUY,
+                orderType = OrderType.LIMIT,
+                productType = ProductType.CARRY_FORWARD,
+                quantity = 5,
+                limitPrice = BigDecimal("1300.00"),
+                validityType = ValidityType.GTT,
+                gttDays = 7
+            )
+        )
+        assertTrue(placed.isSuccess)
+
+        suspendedSegmentsFlow.value = setOf(MarketSegment.NSE)
+        executionEngine.evaluateTimeEvents(istMillis(2026, 11, 18, 12, 0))
+        assertFalse(
+            "Feed-lost suspension still outranks an open exchange",
+            db.orderDao().getByStatus(OrderStatus.PENDING).isEmpty()
+        )
     }
 
     private fun istMillis(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =

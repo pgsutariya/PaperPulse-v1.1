@@ -1,5 +1,7 @@
 package com.example.domain.scan
 
+import com.example.data.scan.ScheduledScanRunner
+import com.example.data.score.OptionScoreService
 import com.example.domain.model.MarketSegment
 import com.example.domain.pattern.InstrumentRiskProfile
 import com.example.domain.pattern.MicroSLCalculator
@@ -236,5 +238,75 @@ class ScheduledScanPhase1Test {
             fx.riskDistance < equityFloor
         )
         assertTrue("the stop still sits below the entry", fx.stopLoss < fx.entryPrice)
+    }
+
+    // --- Stored chain-score freshness -------------------------------------------------------
+
+    private fun storedScore(
+        underlying: String,
+        ageMinutes: Long,
+        nowMillis: Long,
+        breakdown: String = "pcr +0.80 · walls +0.70 · oi_flow +0.60"
+    ): OptionScoreService.StoredScore = OptionScoreService.StoredScore(
+        underlying = underlying,
+        expiry = "26DEC2026",
+        score = 62,
+        label = "Bullish",
+        strength = 71,
+        pcr = 1.24,
+        support = 24_800.0,
+        resistance = 25_400.0,
+        maxPain = 25_000.0,
+        spot = 25_100.0,
+        daysToExpiry = 4,
+        strikeStep = 50.0,
+        expectedMove = 240.0,
+        breakdown = breakdown,
+        missingFactors = emptyList(),
+        updatedAtMillis = nowMillis - ageMinutes * 60_000L
+    )
+
+    @Test
+    fun `stored chain scores past the staleness cutoff are dropped before anything arms off them`() {
+        val now = istMillis(2026, 12, 9, 12, 0)
+        val fresh = ScheduledScanRunner.freshOnly(
+            scores = listOf(
+                storedScore("NIFTY", ageMinutes = 2, nowMillis = now),
+                storedScore("BANKNIFTY", ageMinutes = 19, nowMillis = now),
+                // 21 minutes is past StoredScore.isStale's four-cycle default, and a rotated-out
+                // stock sits here for most of the day: the tail needs ~22 cycles to come round.
+                storedScore("RELIANCE", ageMinutes = 21, nowMillis = now),
+                // Friday's row read on Monday, which is what an unpruned table hands back.
+                storedScore("TCS", ageMinutes = 3L * 24L * 60L, nowMillis = now)
+            ),
+            nowMillis = now
+        )
+
+        assertEquals(setOf("NIFTY", "BANKNIFTY"), fresh.keys)
+        assertFalse("a rotated-out stock must not keep arming tiers", fresh.containsKey("RELIANCE"))
+        assertFalse("Friday's chain must not arm a setup on Monday", fresh.containsKey("TCS"))
+    }
+
+    @Test
+    fun `a surviving stored score keeps its factor votes so tier gates can read the panel`() {
+        val now = istMillis(2026, 12, 9, 12, 0)
+        val fresh = ScheduledScanRunner.freshOnly(listOf(storedScore("NIFTY", 1, now)), now)
+        val read = fresh.getValue("NIFTY")
+
+        // Votes are reconstructed from the persisted breakdown; without them every factor-level
+        // gate (ChainSniper's three-opinionated-factors rule, for one) declines on stored rows.
+        assertEquals(3, read.votes.size)
+        assertEquals(0.80, read.votes.getValue("pcr"), 1e-9)
+        assertEquals(0.60, read.votes.getValue("oi_flow"), 1e-9)
+    }
+
+    @Test
+    fun `a stored score whose breakdown cannot be parsed survives with no votes rather than bad ones`() {
+        val now = istMillis(2026, 12, 9, 12, 0)
+        val fresh = ScheduledScanRunner.freshOnly(
+            listOf(storedScore("NIFTY", 1, now, breakdown = "")),
+            now
+        )
+        assertTrue(fresh.getValue("NIFTY").votes.isEmpty())
     }
 }

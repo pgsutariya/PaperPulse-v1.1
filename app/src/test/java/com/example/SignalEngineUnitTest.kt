@@ -371,4 +371,44 @@ class SignalEngineUnitTest {
         assertEquals(2, stored[Timeframe.M1]?.size)
         assertEquals(1, stored[Timeframe.D1]?.size)
     }
+
+    @Test
+    fun `sealing elapsed bars closes the session's last candle without opening a phantom one`() {
+        val aggregator = CandleAggregator()
+        aggregator.registerSegment("RELIANCE", MarketSegment.NSE)
+
+        // 15:15-15:30 IST on Wednesday 18 Nov 2026 - the final 15m bar of an NSE session.
+        val lastBarOpen = ZonedDateTime.of(2026, 11, 18, 15, 15, 0, 0, ZoneId.of("Asia/Kolkata"))
+            .toInstant().toEpochMilli()
+        aggregator.onTick(PriceTick("RELIANCE", BigDecimal("1284.50"), lastBarOpen + 10_000L))
+        aggregator.onTick(PriceTick("RELIANCE", BigDecimal("1291.00"), lastBarOpen + 400_000L))
+
+        // Nothing has closed it: onTick only finalizes when a tick lands in a later bucket.
+        assertTrue(aggregator.getCandles("RELIANCE")[Timeframe.M15].orEmpty().isEmpty())
+
+        // 15:31 IST, one minute after the close.
+        val afterClose = lastBarOpen + 16L * 60_000L
+        val sealed = aggregator.sealElapsedBars("RELIANCE", afterClose)
+
+        assertTrue(
+            "the 15m bar must be among those sealed",
+            sealed.any { it.timeframe == Timeframe.M15 }
+        )
+        val closedM15 = aggregator.getCandles("RELIANCE")[Timeframe.M15].orEmpty()
+        assertEquals(1, closedM15.size)
+        assertEquals(1284.50, closedM15.single().open, 0.01)
+        assertEquals(1291.00, closedM15.single().close, 0.01)
+
+        // No new bar was opened for the post-close bucket: bucketStart is a plain modulo grid with
+        // no notion of a session, so aggregating that tick would have started a phantom 15:30 bar.
+        assertTrue(
+            "sealing must not open a bar after the close",
+            aggregator.getCandles("RELIANCE", includeInProgress = true)[Timeframe.M15]
+                .orEmpty().size == 1
+        )
+
+        // Sealing again is a no-op rather than a duplicate close.
+        assertTrue(aggregator.sealElapsedBars("RELIANCE", afterClose + 60_000L).isEmpty())
+        assertEquals(1, aggregator.getCandles("RELIANCE")[Timeframe.M15].orEmpty().size)
+    }
 }

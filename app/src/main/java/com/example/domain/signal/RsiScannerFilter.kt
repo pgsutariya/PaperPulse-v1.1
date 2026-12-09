@@ -105,6 +105,20 @@ data class RsiFilterEvaluation(
     val bypassReason: String? = null
 ) {
     val isExtreme: Boolean get() = zone == RsiZone.OVERBOUGHT || zone == RsiZone.OVERSOLD
+
+    companion object {
+        /**
+         * The reading for "RSI was not consulted": no value, no badge, and [passes] true so a
+         * caller that skipped the work never filters anything out because of it. Returned both
+         * when there are too few candles and when the filter is switched off.
+         */
+        val UNAVAILABLE = RsiFilterEvaluation(
+            rsiValue = null,
+            zone = RsiZone.UNAVAILABLE,
+            passes = true,
+            badgeLabel = null
+        )
+    }
 }
 
 /**
@@ -129,21 +143,11 @@ object RsiScannerFilter {
     ): RsiFilterEvaluation {
         val clean = config.sanitized()
         if (closes.size <= clean.period) {
-            return RsiFilterEvaluation(
-                rsiValue = null,
-                zone = RsiZone.UNAVAILABLE,
-                passes = true,
-                badgeLabel = null
-            )
+            return RsiFilterEvaluation.UNAVAILABLE
         }
         val rsi = TechnicalIndicators.rsi(closes, clean.period).lastOrNull()
         if (rsi == null || !rsi.isFinite()) {
-            return RsiFilterEvaluation(
-                rsiValue = null,
-                zone = RsiZone.UNAVAILABLE,
-                passes = true,
-                badgeLabel = null
-            )
+            return RsiFilterEvaluation.UNAVAILABLE
         }
         val zone = when {
             rsi >= clean.overboughtThreshold -> RsiZone.OVERBOUGHT

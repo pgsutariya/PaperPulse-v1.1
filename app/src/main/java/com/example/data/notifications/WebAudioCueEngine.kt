@@ -17,8 +17,10 @@ import com.example.domain.audio.AudioCueSettings
 import com.example.domain.audio.AudioWaveform
 import com.example.domain.audio.WebAudioCueScriptBuilder
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -231,11 +233,24 @@ class WebAudioCueEngine @Inject constructor(
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
 
-                track.write(pcm, 0, pcm.size)
-                track.play()
-                Thread.sleep(totalMs.toLong() + 60L)
-                track.stop()
-                track.release()
+                // try/finally, not a trailing release(): runCatching swallows whatever write(),
+                // play() or the wait throws, so without this an AudioTrack — a native resource —
+                // would leak silently on every failure. delay() rather than Thread.sleep() because
+                // this runs on Dispatchers.Default, which is sized to the CPU count and shared
+                // with the scan loop and the chart recompute; blocking one of those threads for
+                // the length of a cue puts that work behind the sound.
+                try {
+                    track.write(pcm, 0, pcm.size)
+                    track.play()
+                    delay(totalMs.toLong() + 60L)
+                    track.stop()
+                } finally {
+                    track.release()
+                }
+            }.onFailure {
+                // runCatching catches CancellationException too; swallowing it would leave this
+                // coroutine completing normally after its scope was cancelled.
+                if (it is CancellationException) throw it
             }
         }
     }

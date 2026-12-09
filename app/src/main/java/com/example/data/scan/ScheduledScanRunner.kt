@@ -105,9 +105,7 @@ class ScheduledScanRunner @Inject constructor(
         val eligible = signals.filter { it.segment in openSegments }
         if (eligible.isEmpty()) return 0
 
-        val storedScores = runCatching {
-            optionScoreService.scores.first().associate { it.underlying to it.chainRead() }
-        }.getOrDefault(emptyMap())
+        val storedScores = freshStoredScores(nowMillis)
         val calendar = runCatching { economicCalendar.events.first() }.getOrDefault(emptyList())
         val allStoredBySymbol = runCatching {
             patternSignalService.signals.first().groupBy { it.symbol.uppercase(Locale.US) }
@@ -184,11 +182,9 @@ class ScheduledScanRunner @Inject constructor(
         }
 
         // Fall back to previously stored chain scores when a rotating symbol was not refreshed
-        // during this cycle, so setups keep their latest option-chain context.
-        val storedScores = runCatching {
-            optionScoreService.scores.first().associate { it.underlying to it.chainRead() }
-        }.getOrDefault(emptyMap())
-        val effectiveScores = storedScores + chainScores
+        // during this cycle, so setups keep their latest option-chain context -- but only while
+        // that context is still worth something. See [freshStoredScores].
+        val effectiveScores = freshStoredScores(nowMillis) + chainScores
 
         // The calendar is refreshed here rather than on its own timer: this is the only place that
         // already runs on a market-hours clock. The repository enforces its own six-hour minimum
@@ -406,6 +402,23 @@ class ScheduledScanRunner @Inject constructor(
     }
 
     /**
+     * Persisted chain reads that are still recent enough to reason from, keyed by underlying.
+     *
+     * The score table is never pruned — [OptionScoreService.prune] only drops risk-reversal
+     * samples — so reading it whole hands back every underlying ever scored, including Friday's
+     * rows on Monday morning. That matters more than it used to: these scores now arm the five
+     * Data Dash tiers, so an unfiltered read would propose setups off day-old walls and a day-old
+     * spot, and fire a notification for each one.
+     *
+     * [OptionScoreService.StoredScore.isStale] already defines the cutoff — four scan cycles,
+     * twenty minutes — and its own KDoc promises "a stale reading cannot pass for a live one".
+     * This is the call that keeps that promise.
+     */
+    private suspend fun freshStoredScores(nowMillis: Long): Map<String, CompositeScore> =
+        runCatching { freshOnly(optionScoreService.scores.first(), nowMillis) }
+            .getOrDefault(emptyMap())
+
+    /**
      * The chain score for a scanned symbol, matched by its option-chain underlying.
      *
      * A symbol and its underlying are usually the same string, but not always — an index trades as
@@ -555,6 +568,20 @@ class ScheduledScanRunner @Inject constructor(
                 .sortedByDescending { it.signalTimestampMillis }
                 .distinctBy { Triple(it.timeframe, it.patternType, it.side) }
         }
+
+        /**
+         * The chain reads in [scores] still recent enough to act on, keyed by underlying.
+         *
+         * Split out from [freshStoredScores] so the cutoff can be tested without a database: the
+         * rule is the whole point, and getting it wrong is silent — a dropped row simply means no
+         * setup, and a kept one means a setup armed off prices that have moved on.
+         */
+        internal fun freshOnly(
+            scores: List<OptionScoreService.StoredScore>,
+            nowMillis: Long
+        ): Map<String, CompositeScore> = scores
+            .filterNot { it.isStale(nowMillis) }
+            .associate { it.underlying to it.chainRead() }
 
         internal fun activeWindowMillis(timeframe: Timeframe): Long =
             if (timeframe.isIntraday) {
