@@ -90,6 +90,29 @@ class SignalIndicatorsTest {
     }
 
     @Test
+    fun `each accessor works as the very first call on a cold cache`() {
+        // This is the regression test for a crash CI caught and these tests did not. Every
+        // closes-derived accessor used to call the cached `closes` from inside its own
+        // computeIfAbsent lambda, which re-enters the map; ConcurrentHashMap throws
+        // IllegalStateException when it notices, but only when the two keys land in the same bin.
+        // So it depended on hash layout and on which evaluator asked first — the suite happened to
+        // warm `closes` up before anything else, and an evaluator in another test did not.
+        //
+        // Each accessor gets its own cache here so that each one is genuinely the first call.
+        fun cold() = SignalIndicators(mapOf(Timeframe.M5 to bars))
+        assertEquals(240, cold().closes(Timeframe.M5).size)
+        assertEquals(240, cold().sma(Timeframe.M5, 20).size)
+        assertEquals(240, cold().ema(Timeframe.M5, 50).size)
+        assertEquals(240, cold().rsi(Timeframe.M5, 14).size)
+        assertEquals(240, cold().atr(Timeframe.M5, 14).size)
+        assertEquals(240, cold().macd(Timeframe.M5).size)
+        assertEquals(240, cold().heikinAshi(Timeframe.M5).size)
+        assertEquals(240, cold().bollingerBands(Timeframe.M5, 20, 2.0).size)
+        assertEquals(240, cold().stochastic(Timeframe.M5, 14, 3).size)
+        assertEquals(240, cold().williamsR(Timeframe.M5, 14).size)
+    }
+
+    @Test
     fun `parameters and timeframes are part of the identity`() {
         val fresh = SignalIndicators(
             mapOf(Timeframe.M5 to bars, Timeframe.M15 to candles(120, seed = 250.0))

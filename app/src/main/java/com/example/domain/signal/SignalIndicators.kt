@@ -43,11 +43,17 @@ class SignalIndicators(private val candlesByTimeframe: Map<Timeframe, List<Candl
     /**
      * Computes [compute] once per [key].
      *
-     * `computeIfAbsent` is atomic, which matters only because a context could in principle be read
-     * from more than one thread. It also forbids re-entering the same map while computing, so
-     * nothing below may call back into this cache — each [compute] goes straight to
-     * [TechnicalIndicators], which does its own internal work (macd builds its own EMAs) without
-     * coming back here.
+     * `computeIfAbsent` is atomic, which matters because a context could in principle be read from
+     * more than one thread. It also forbids re-entering the same map while the mapping function
+     * runs, and throws `IllegalStateException` when it detects that — so **no [compute] below may
+     * touch this cache**. That is why every accessor resolves its source series into a local before
+     * calling [memo] rather than inside the lambda: `closes` is itself cached, so computing
+     * `ema(tf, 50)` on a cold cache used to re-enter the map and blow up, and only when the two
+     * keys happened to land in the same bin — a crash that depended on hash layout and on which
+     * evaluator asked first.
+     *
+     * Beyond that, each [compute] goes straight to [TechnicalIndicators], which does its own
+     * internal work (macd builds its own EMAs) without coming back here.
      */
     @Suppress("UNCHECKED_CAST")
     private fun <T : Any> memo(key: Key, compute: () -> T): T =
@@ -60,63 +66,71 @@ class SignalIndicators(private val candlesByTimeframe: Map<Timeframe, List<Candl
     fun closes(timeframe: Timeframe): List<Double> =
         memo(Key(Kind.CLOSES, timeframe)) { candles(timeframe).map { it.close } }
 
-    fun sma(timeframe: Timeframe, period: Int): List<Double?> =
-        memo(Key(Kind.SMA, timeframe, period)) {
-            TechnicalIndicators.sma(closes(timeframe), period)
-        }
+    fun sma(timeframe: Timeframe, period: Int): List<Double?> {
+        val source = closes(timeframe)
+        return memo(Key(Kind.SMA, timeframe, period)) { TechnicalIndicators.sma(source, period) }
+    }
 
-    fun ema(timeframe: Timeframe, period: Int): List<Double?> =
-        memo(Key(Kind.EMA, timeframe, period)) {
-            TechnicalIndicators.ema(closes(timeframe), period)
-        }
+    fun ema(timeframe: Timeframe, period: Int): List<Double?> {
+        val source = closes(timeframe)
+        return memo(Key(Kind.EMA, timeframe, period)) { TechnicalIndicators.ema(source, period) }
+    }
 
-    fun rsi(timeframe: Timeframe, period: Int = 14): List<Double?> =
-        memo(Key(Kind.RSI, timeframe, period)) {
-            TechnicalIndicators.rsi(closes(timeframe), period)
-        }
+    fun rsi(timeframe: Timeframe, period: Int = 14): List<Double?> {
+        val source = closes(timeframe)
+        return memo(Key(Kind.RSI, timeframe, period)) { TechnicalIndicators.rsi(source, period) }
+    }
 
-    fun atr(timeframe: Timeframe, period: Int = 14): List<Double?> =
-        memo(Key(Kind.ATR, timeframe, period)) {
-            TechnicalIndicators.atr(candles(timeframe), period)
-        }
+    fun atr(timeframe: Timeframe, period: Int = 14): List<Double?> {
+        val source = candles(timeframe)
+        return memo(Key(Kind.ATR, timeframe, period)) { TechnicalIndicators.atr(source, period) }
+    }
 
     fun macd(
         timeframe: Timeframe,
         fastPeriod: Int = 12,
         slowPeriod: Int = 26,
         signalPeriod: Int = 9
-    ): List<MacdPoint?> =
-        memo(Key(Kind.MACD, timeframe, fastPeriod, slowPeriod, signalPeriod)) {
-            TechnicalIndicators.macd(closes(timeframe), fastPeriod, slowPeriod, signalPeriod)
+    ): List<MacdPoint?> {
+        val source = closes(timeframe)
+        return memo(Key(Kind.MACD, timeframe, fastPeriod, slowPeriod, signalPeriod)) {
+            TechnicalIndicators.macd(source, fastPeriod, slowPeriod, signalPeriod)
         }
+    }
 
-    fun heikinAshi(timeframe: Timeframe): List<HeikinAshiCandle> =
-        memo(Key(Kind.HEIKIN_ASHI, timeframe)) {
-            TechnicalIndicators.heikinAshi(candles(timeframe))
-        }
+    fun heikinAshi(timeframe: Timeframe): List<HeikinAshiCandle> {
+        val source = candles(timeframe)
+        return memo(Key(Kind.HEIKIN_ASHI, timeframe)) { TechnicalIndicators.heikinAshi(source) }
+    }
 
     fun bollingerBands(
         timeframe: Timeframe,
         period: Int = 20,
         stdDevMult: Double = 2.0
-    ): List<BollingerBandPoint?> =
-        memo(Key(Kind.BOLLINGER, timeframe, period, multiplier = stdDevMult)) {
-            TechnicalIndicators.bollingerBands(closes(timeframe), period, stdDevMult)
+    ): List<BollingerBandPoint?> {
+        val source = closes(timeframe)
+        return memo(Key(Kind.BOLLINGER, timeframe, period, multiplier = stdDevMult)) {
+            TechnicalIndicators.bollingerBands(source, period, stdDevMult)
         }
+    }
 
     fun stochastic(
         timeframe: Timeframe,
         kPeriod: Int = 14,
         dPeriod: Int = 3
-    ): List<StochPoint?> =
-        memo(Key(Kind.STOCHASTIC, timeframe, kPeriod, dPeriod)) {
-            TechnicalIndicators.stochastic(candles(timeframe), kPeriod, dPeriod)
+    ): List<StochPoint?> {
+        val source = candles(timeframe)
+        return memo(Key(Kind.STOCHASTIC, timeframe, kPeriod, dPeriod)) {
+            TechnicalIndicators.stochastic(source, kPeriod, dPeriod)
         }
+    }
 
-    fun williamsR(timeframe: Timeframe, period: Int = 14): List<Double?> =
-        memo(Key(Kind.WILLIAMS_R, timeframe, period)) {
-            TechnicalIndicators.williamsR(candles(timeframe), period)
+    fun williamsR(timeframe: Timeframe, period: Int = 14): List<Double?> {
+        val source = candles(timeframe)
+        return memo(Key(Kind.WILLIAMS_R, timeframe, period)) {
+            TechnicalIndicators.williamsR(source, period)
         }
+    }
 
     /** How many distinct series this cache has computed; for tests and diagnostics. */
     val computedSeriesCount: Int get() = cache.size
