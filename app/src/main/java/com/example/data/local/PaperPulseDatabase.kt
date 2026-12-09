@@ -34,7 +34,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         OptionScoreEntity::class,
         RiskReversalSampleEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -453,6 +453,29 @@ abstract class PaperPulseDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE option_scores ADD COLUMN strikeStep REAL NOT NULL DEFAULT 0.0")
                 db.execSQL("ALTER TABLE option_scores ADD COLUMN expectedMove REAL NOT NULL DEFAULT 0.0")
+            }
+        }
+
+        /**
+         * Indexes the columns the two per-second loops filter on.
+         *
+         * Nothing about the data changes here. The execution heartbeat reads
+         * `orders WHERE status = 'PENDING'` three times a second and `positions` by symbol on
+         * every tick, and the signal path reads `signals` and `signal_records` by symbol on every
+         * tick — all four were full table scans. `orders` and `signal_records` are append-only, so
+         * the cost of those scans grew with the install's trade history rather than staying flat.
+         *
+         * The index names and the SQL must match what Room generates for the `indices` on the
+         * entities, or Room's schema validation rejects the migrated database on open.
+         */
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_orders_status` ON `orders` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_orders_symbol_status` ON `orders` (`symbol`, `status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_orders_validityState` ON `orders` (`validityState`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_positions_symbol` ON `positions` (`symbol`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_signals_symbol` ON `signals` (`symbol`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_signal_records_symbol` ON `signal_records` (`symbol`)")
             }
         }
 

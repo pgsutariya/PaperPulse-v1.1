@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.domain.model.AccountState
 import com.example.domain.model.ExitReason
@@ -85,7 +86,17 @@ fun Instrument.toEntity(): InstrumentEntity = InstrumentEntity(
     lastTickDirection = lastTickDirection
 )
 
-@Entity(tableName = "orders")
+@Entity(
+    tableName = "orders",
+    // The execution heartbeat reads `status = 'PENDING'` several times a second and
+    // `symbol = ? AND status = 'PENDING'` on every tick. Unindexed, both scan the whole table,
+    // which grows for the life of the install, so the per-second cost rises with trade history.
+    indices = [
+        Index(value = ["status"]),
+        Index(value = ["symbol", "status"]),
+        Index(value = ["validityState"])
+    ]
+)
 data class OrderEntity(
     @PrimaryKey val id: String,
     val symbol: String,
@@ -215,7 +226,11 @@ fun Order.toEntity(): OrderEntity = OrderEntity(
     totalCharges = totalCharges
 )
 
-@Entity(tableName = "positions")
+@Entity(
+    tableName = "positions",
+    // Read by symbol on every tick, and once per protective leg when orders expire.
+    indices = [Index(value = ["symbol"])]
+)
 data class PositionEntity(
     @PrimaryKey val id: String,
     val symbol: String,
@@ -484,7 +499,12 @@ fun com.example.domain.signal.Candle.toEntity(
     volume = volume
 )
 
-@Entity(tableName = "signals")
+@Entity(
+    tableName = "signals",
+    // `getActiveForSymbol` runs on every tick for the ticking symbol, and `observeForSymbol`
+    // backs the per-instrument signal list.
+    indices = [Index(value = ["symbol"])]
+)
 data class SignalEntity(
     @PrimaryKey val id: String,
     val symbol: String,
@@ -604,7 +624,12 @@ fun com.example.domain.signal.TradeSignal.toSavedEntity(savedAtMillis: Long = Sy
     instrumentType = instrumentType
 )
 
-@Entity(tableName = "signal_records")
+@Entity(
+    tableName = "signal_records",
+    // `getT1HitForSymbol` runs on every tick, and this table is append-only: it is the one that
+    // grows fastest, so scanning it per tick gets slower the longer the app is used.
+    indices = [Index(value = ["symbol"])]
+)
 data class SignalRecordEntity(
     @PrimaryKey val id: String,
     val symbol: String,
