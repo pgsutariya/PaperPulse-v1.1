@@ -48,6 +48,7 @@ class TradingPreferencesRepository @Inject constructor(
         val SIGNAL_NOTIFICATIONS_ENABLED = booleanPreferencesKey("signal_notifications_enabled")
         val USE_FREE_PUBLIC_FEED = booleanPreferencesKey("use_free_public_feed")
         val CHART_ENGINE = stringPreferencesKey("chart_engine")
+        val CHART_LIBRARY = stringPreferencesKey("chart_library")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val STRATEGY_WORKBENCH = stringPreferencesKey("strategy_workbench")
         val CHART_INDICATOR_PRESET = stringPreferencesKey("chart_indicator_preset")
@@ -88,6 +89,19 @@ class TradingPreferencesRepository @Inject constructor(
 
     suspend fun updateChartEngine(engineName: String) {
         context.dataStore.edit { it[Keys.CHART_ENGINE] = engineName }
+    }
+
+    /**
+     * Name of the chart library that draws the web charts (ui.screens.chart.ChartLibrary). Kept as a
+     * string so the data layer does not depend on the UI enum; null means "never chosen". Not to
+     * be confused with [chartEngineFlow], the Chart screen's Canvas/TradingView toggle.
+     */
+    val chartLibraryFlow: Flow<String?> = context.dataStore.data.map { prefs ->
+        prefs[Keys.CHART_LIBRARY]
+    }
+
+    suspend fun updateChartLibrary(libraryName: String) {
+        context.dataStore.edit { it[Keys.CHART_LIBRARY] = libraryName }
     }
 
     /** Dark is the terminal default; the shell toggle persists the user's choice here. */

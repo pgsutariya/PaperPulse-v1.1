@@ -24,6 +24,16 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
+  // The chart page and every chart engine live in web/shared, which the web app serves as-is.
+  // Packaging that same directory as app assets means the app ships byte-for-byte what the web
+  // runs, with one copy to maintain. srcDir adds to src/main/assets rather than replacing it.
+  // The bundles in it are built by tools/chart-vendor (npm ci && npm run build).
+  sourceSets {
+    getByName("main") {
+      assets.srcDir("../web/shared")
+    }
+  }
+
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
   // and updating Android apps in AI Studio.
   signingConfigs {

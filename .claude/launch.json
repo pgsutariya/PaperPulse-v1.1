@@ -21,7 +21,7 @@
         "http.server",
         "4174",
         "--directory",
-        "app/src/main/assets"
+        "web/shared"
       ],
       "port": 4174
     }

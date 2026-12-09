@@ -401,6 +401,14 @@ object LightweightChartJsCommands {
     fun setWatermarkJs(text: String): String =
         "window.PaperPulse && window.PaperPulse.setWatermark(${quoteJsString(text)});"
 
+    /** The instrument on screen; the Candlekit library saves user drawings per symbol. */
+    fun setSymbolJs(symbol: String): String =
+        "window.PaperPulse && window.PaperPulse.setSymbol && window.PaperPulse.setSymbol(${quoteJsString(symbol)});"
+
+    /** The page URL for [library]; the engine rides in the fragment, see chart.html. */
+    fun pageUrl(library: ChartLibrary): String =
+        "file:///android_asset/chart.html#engine=${library.engineId}"
+
     fun addZoneBoxJs(spec: ChartZoneBoxSpec): String =
         "window.PaperPulse && window.PaperPulse.addZoneBox(${quoteJsString(spec.id)}, ${spec.high}, ${spec.low}, ${spec.startTimeSec}, ${spec.endTimeSec}, ${quoteJsString(spec.colorHex)}, ${quoteJsString(spec.label)});"
 

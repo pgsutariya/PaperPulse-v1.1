@@ -20,3 +20,6 @@ debug.keystore
 # Firebase config: kept out of git because every AI Studio export deletes it.
 # CI restores it from the GOOGLE_SERVICES_JSON secret (see .github/workflows/build-apk.yml).
 app/google-services.json
+
+# Chart vendor build: only package.json, the lockfile and the build script are committed.
+tools/chart-vendor/node_modules/

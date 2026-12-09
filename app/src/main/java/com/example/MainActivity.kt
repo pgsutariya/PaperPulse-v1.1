@@ -173,6 +173,8 @@ import com.example.ui.screens.settings.FeedSettingsScreen
 import com.example.ui.screens.signals.SignalsScreen
 import com.example.ui.screens.watchlist.WatchlistScreen
 import com.example.ui.theme.PaperPulseTheme
+import com.example.ui.screens.chart.ChartLibrary
+import com.example.ui.screens.chart.LocalChartLibrary
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
@@ -356,6 +358,8 @@ class MainActivity : ComponentActivity() {
             // rememberSaveable only kept it for the lifetime of a single launch.
             val isDarkTheme by preferencesRepository.darkThemeFlow
                 .collectAsStateWithLifecycle(initialValue = true)
+            val chartLibraryName by preferencesRepository.chartLibraryFlow
+                .collectAsStateWithLifecycle(initialValue = null)
             PaperPulseTheme(darkTheme = isDarkTheme) {
                 // Asked for once, at launch, because the setup alerts are the app's main output
                 // when it is not on screen. The permission was only ever requested from the
@@ -364,7 +368,11 @@ class MainActivity : ComponentActivity() {
                 // TradeNotificationManager.post() returns silently without it. Every background
                 // scan would find setups and none of them would ever reach the phone.
                 RequestNotificationPermissionOnce()
-                CompositionLocalProvider(LocalGlobalHotkeyGuard provides hotkeyGuard) {
+                CompositionLocalProvider(
+                    LocalGlobalHotkeyGuard provides hotkeyGuard,
+                    // Every web chart reads the library chosen in Settings from here.
+                    LocalChartLibrary provides ChartLibrary.fromStored(chartLibraryName)
+                ) {
                     PaperPulseApp(
                         isDarkTheme = isDarkTheme,
                         onToggleTheme = {

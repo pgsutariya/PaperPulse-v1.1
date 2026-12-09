@@ -12,7 +12,7 @@
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'none';
                  script-src 'self' file: 'unsafe-inline';
-                 style-src 'unsafe-inline';
+                 style-src 'self' file: 'unsafe-inline';
                  img-src data:;
                  connect-src 'none';
                  frame-src 'none';
@@ -55,6 +55,34 @@
       z-index: 5;
     }
     /* Tap + vertical-drag hit target aligned to the right-axis last-price label. */
+    /* Candlekit drawing toolbar, shown only in the lightweight-candlekit engine. It is part of the
+       page, so it works the same in the app's WebView and the web app's iframe. */
+    #draw-toolbar {
+      position: absolute;
+      left: 6px;
+      top: 6px;
+      z-index: 30;
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+    }
+    #draw-toolbar button {
+      width: 34px;
+      height: 30px;
+      border-radius: 6px;
+      border: 1px solid rgba(148,163,184,0.35);
+      background: rgba(15,23,42,0.82);
+      color: #E2E8F0;
+      font: 600 10px -apple-system, BlinkMacSystemFont, sans-serif;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    #draw-toolbar button.active {
+      background: #2563EB;
+      border-color: #2563EB;
+      color: #FFFFFF;
+    }
+    html.light #draw-toolbar button { background: rgba(255,255,255,0.9); color: #0F172A; border-color: rgba(71,85,105,0.35); }
     #last-price-hit {
       position: absolute;
       right: 0;
@@ -79,13 +107,30 @@
     <div id="chart-container"></div>
     <canvas id="zone-canvas"></canvas>
     <div id="last-price-hit" aria-label="Last price label"></div>
+    <div id="draw-toolbar" role="toolbar" aria-label="Drawing tools"></div>
   </div>
 
   <script>
     (function () {
       "use strict";
 
-      const bridge = window.PaperPulseBridge || null;
+      // Android injects PaperPulseBridge into the WebView. In the web app the page runs in an
+      // iframe instead, and the embedding page registers a bridge under the iframe's name in
+      // window.PaperPulseWebBridges, so several charts on one page each get their own.
+      function resolveBridge() {
+        if (window.PaperPulseBridge) return window.PaperPulseBridge;
+        try {
+          const parentWindow = window.parent;
+          if (parentWindow && parentWindow !== window && window.name &&
+              parentWindow.PaperPulseWebBridges && parentWindow.PaperPulseWebBridges[window.name]) {
+            return parentWindow.PaperPulseWebBridges[window.name];
+          }
+        } catch (_) {
+          // A cross-origin parent cannot be read; there is simply no bridge then.
+        }
+        return null;
+      }
+      const bridge = resolveBridge();
       const rootEl = document.getElementById("chart-root");
       const containerEl = document.getElementById("chart-container");
       const zoneCanvas = document.getElementById("zone-canvas");
@@ -326,6 +371,7 @@
         if (!chart) return;
         document.documentElement.style.backgroundColor = THEMES[themeName].background;
         document.body.style.backgroundColor = THEMES[themeName].background;
+        document.documentElement.classList.toggle("light", themeName === "light");
         chart.applyOptions(themeOptions());
         applyChartStyle();
         applyWatermark();
@@ -931,16 +977,250 @@
             }
             requestAnimationFrame(redrawOverlays);
           });
+        },
+
+        /** Which instrument is on screen; user drawings are saved and restored per symbol. */
+        setSymbol: function (symbol) {
+          const key = typeof symbol === "string" ? symbol : "";
+          if (key === symbolKey) return;
+          symbolKey = key;
+          restoreUserDrawings();
+        },
+
+        /** Arms a Candlekit drawing tool (e.g. "TrendLine"); a no-op on every other engine. */
+        startDrawingTool: function (tool) {
+          if (drawing) { drawing.engine.startTool(String(tool)); syncToolbar(); }
+        },
+
+        stopDrawingTool: function () {
+          if (drawing) { drawing.engine.stopTool(); syncToolbar(); }
+        },
+
+        clearUserDrawings: function () {
+          if (drawing) drawing.engine.removeAll();
         }
       };
+
+      // ---------------------------------------------------------------------------------------
+      // Engine selection. chart.html?engine=<id> picks who draws the chart; the default is
+      // Lightweight Charts, implemented above. The other engines are adapters in
+      // engines/adapters.js that answer the same window.PaperPulse commands, so the app and the
+      // web app drive every engine the same way. Only the chosen engine's bundle is loaded.
+      // ---------------------------------------------------------------------------------------
+      const ADAPTER_ENGINES = {
+        klinecharts: { scripts: ["engines/klinecharts.iife.js"] },
+        openalgo: { scripts: ["engines/openalgo-charts.standalone.js"] },
+        echarts: { scripts: ["engines/echarts.custom.iife.js"] },
+        uplot: { scripts: ["engines/uplot.iife.min.js"], styles: ["engines/uplot.min.css"] }
+      };
+      // ?engine= from the web app's iframe, #engine= from the Android WebView (a fragment never
+      // affects which asset file loads; a query string on file:///android_asset is not reliable).
+      const requestedEngine = (
+        new URLSearchParams(location.search).get("engine") ||
+        new URLSearchParams(location.hash.replace(/^#/, "")).get("engine") ||
+        "lightweight"
+      ).toLowerCase();
+      const engineId = ADAPTER_ENGINES[requestedEngine] || requestedEngine === "lightweight-candlekit"
+        ? requestedEngine
+        : "lightweight";
+      let adapterReady = false;
+      let drawing = null;
+      let symbolKey = "";
+
+      function loadScript(src) {
+        return new Promise(function (resolve, reject) {
+          const el = document.createElement("script");
+          el.src = src;
+          el.onload = resolve;
+          el.onerror = function () { reject(new Error("Could not load " + src)); };
+          document.head.appendChild(el);
+        });
+      }
+
+      function loadStyle(href) {
+        const el = document.createElement("link");
+        el.rel = "stylesheet";
+        el.href = href;
+        document.head.appendChild(el);
+      }
+
+      function bootAdapter(id) {
+        const spec = ADAPTER_ENGINES[id];
+        zoneCanvas.style.display = "none";
+        lastPriceHitEl.style.display = "none";
+        let adapter = null;
+        const queued = [];
+        const facade = {};
+        Object.keys(window.PaperPulse).forEach(function (name) {
+          facade[name] = function () {
+            const args = Array.prototype.slice.call(arguments);
+            if (adapter) callAdapter(adapter, name, args);
+            else queued.push([name, args]);
+          };
+        });
+        window.PaperPulse = facade;
+        (spec.styles || []).forEach(loadStyle);
+        spec.scripts.concat(["engines/adapters.js"])
+          .reduce(function (p, src) { return p.then(function () { return loadScript(src); }); }, Promise.resolve())
+          .then(function () {
+            adapter = window.PaperPulseEngines.create(id, containerEl, { emit: safeBridge });
+            adapterReady = true;
+            queued.forEach(function (q) { callAdapter(adapter, q[0], q[1]); });
+            queued.length = 0;
+            safeBridge("onChartReady");
+          })
+          .catch(function (e) { reportFailure(e && e.message ? e.message : e); });
+      }
+
+      function callAdapter(adapter, name, args) {
+        const fn = adapter[name];
+        if (typeof fn === "function") runCommand(function () { fn.apply(adapter, args); });
+      }
+
+      // --- Candlekit: interactive drawing on top of Lightweight Charts -------------------------
+      const DRAW_TOOLS = [
+        ["TrendLine", "Trend"], ["Ray", "Ray"], ["HorizontalLine", "H-Line"], ["Rectangle", "Rect"],
+        ["FibRetracement", "Fib"], ["ParallelChannel", "Chan"], ["Arrow", "Arrow"]
+      ];
+
+      function storageKeyFor(key) { return "paperpulse.drawings." + (key || "_"); }
+
+      function persistUserDrawings() {
+        if (!drawing) return;
+        try { localStorage.setItem(storageKeyFor(symbolKey), drawing.engine.export()); } catch (_) {}
+        const n = drawing.engine.getDrawings().length;
+        safeBridge("onUserDrawingsChanged", symbolKey, n);
+      }
+
+      function restoreUserDrawings() {
+        if (!drawing) return;
+        restoring = true;
+        try {
+          drawing.engine.removeAll();
+          const saved = localStorage.getItem(storageKeyFor(symbolKey));
+          if (saved) drawing.engine.import(saved);
+        } catch (e) {
+          console.warn("PaperPulse could not restore drawings:", e && e.message ? e.message : e);
+        } finally {
+          restoring = false;
+        }
+      }
+      let restoring = false;
+
+      function syncToolbar() {
+        if (!drawing) return;
+        const active = drawing.engine.getActiveTool();
+        Array.prototype.forEach.call(document.querySelectorAll("#draw-toolbar button[data-tool]"), function (b) {
+          b.classList.toggle("active", b.getAttribute("data-tool") === active);
+        });
+        const lock = document.querySelector("#draw-toolbar button[data-action=lock]");
+        if (lock) lock.classList.toggle("active", drawing.engine.isLocked());
+      }
+
+      function buildToolbar() {
+        const bar = document.getElementById("draw-toolbar");
+        function button(label, title, attrs, onClick) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.textContent = label;
+          b.title = title;
+          Object.keys(attrs).forEach(function (k) { b.setAttribute(k, attrs[k]); });
+          b.addEventListener("click", function (e) { e.stopPropagation(); onClick(); syncToolbar(); });
+          bar.appendChild(b);
+        }
+        DRAW_TOOLS.forEach(function (t) {
+          button(t[1], t[0], { "data-tool": t[0] }, function () {
+            if (drawing.engine.getActiveTool() === t[0]) drawing.engine.stopTool();
+            else drawing.engine.startTool(t[0]);
+          });
+        });
+        button("Del", "Delete selected drawing", { "data-action": "delete" }, function () { drawing.engine.removeSelected(); });
+        button("Lock", "Lock drawings", { "data-action": "lock" }, function () { drawing.engine.setLocked(!drawing.engine.isLocked()); });
+        button("Clear", "Remove all drawings", { "data-action": "clear" }, function () { drawing.engine.removeAll(); });
+        bar.style.display = "flex";
+      }
+
+      /**
+       * Candlekit's drawing controller listens for mouse events only: a two-point drawing starts on
+       * one mousedown and commits on the next. Chromium usually follows a tap with compatibility
+       * mouse events, which is enough — but not when the chart has cancelled the touch, and then a
+       * finger could arm a tool and never draw. So while a tool is armed, a tap that produced no
+       * mouse event of its own gets one synthesised at the same point. Checking first is what keeps
+       * a tap from counting twice where the browser does send them.
+       */
+      function bridgeTapsToDrawingTools() {
+        const surface = chart.chartElement();
+        let down = null;
+        let lastTouchMouseDown = 0;
+        surface.addEventListener("mousedown", function (e) {
+          if (e.isTrusted && e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) {
+            lastTouchMouseDown = Date.now();
+          }
+        }, true);
+        surface.addEventListener("pointerdown", function (e) {
+          if (e.pointerType === "touch") down = { x: e.clientX, y: e.clientY, t: Date.now() };
+        }, true);
+        surface.addEventListener("pointerup", function (e) {
+          if (e.pointerType !== "touch" || !down || !drawing || !drawing.engine.getActiveTool()) { down = null; return; }
+          const tap = Math.hypot(e.clientX - down.x, e.clientY - down.y) < 10 && Date.now() - down.t < 500;
+          const at = { x: e.clientX, y: e.clientY };
+          const tapStartedAt = down.t;
+          down = null;
+          if (!tap) return;
+          setTimeout(function () {
+            if (lastTouchMouseDown >= tapStartedAt) return; // the browser already sent one
+            const target = document.elementFromPoint(at.x, at.y) || surface;
+            const init = { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y, button: 0, buttons: 1, view: window };
+            target.dispatchEvent(new MouseEvent("mousedown", init));
+            target.dispatchEvent(new MouseEvent("mouseup", Object.assign({}, init, { buttons: 0 })));
+          }, 80);
+        }, true);
+      }
+
+      function bootCandlekit() {
+        // Drawing tools are an addition: if they fail to load, the chart itself must carry on.
+        loadScript("engines/candlekit.iife.js").then(function () {
+          const CK = window.CandleKit;
+          const context = {
+            chart: chart,
+            series: candleSeries,
+            bus: new CK.EventBus(),
+            theme: themeName === "light" ? CK.lightTheme : CK.darkTheme,
+            getBars: function () {
+              return candleList.map(function (c) {
+                return { ts: c.time * 1000, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0 };
+              });
+            }
+          };
+          drawing = new CK.DrawingController({ storageKey: null });
+          drawing.init(context);
+          // The ruler is Shift-drag, so it needs a keyboard: it works in the web app, not on touch.
+          try { new CK.MeasurementController({}).init(context); } catch (_) {}
+          drawing.engine.onChange(function () {
+            if (!restoring) persistUserDrawings();
+            syncToolbar();
+          });
+          bridgeTapsToDrawingTools();
+          buildToolbar();
+          restoreUserDrawings();
+          safeBridge("onDrawingToolsReady");
+        }).catch(function (e) {
+          console.warn("PaperPulse drawing tools unavailable:", e && e.message ? e.message : e);
+        });
+      }
 
       // An uncaught error before the chart exists means it never will; say so, so the app can
       // fall back instead of showing an empty WebView.
       window.addEventListener("error", function (e) {
-        if (!chart) reportFailure(e && e.message ? e.message : "script error");
+        if (!chart && !adapterReady) reportFailure(e && e.message ? e.message : "script error");
       });
 
-      initChart();
+      document.documentElement.setAttribute("data-engine", engineId);
+      if (ADAPTER_ENGINES[engineId]) {
+        bootAdapter(engineId);
+      } else if (initChart() && engineId === "lightweight-candlekit") {
+        bootCandlekit();
+      }
     })();
   </script>
 </body>

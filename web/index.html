@@ -95,6 +95,7 @@
       <button class="nav-tab" data-tab="orders" role="tab">Orders <span class="tab-pill" id="ordersBadge">0</span></button>
       <button class="nav-tab" data-tab="journal" role="tab">Journal &amp; Ledger</button>
       <button class="nav-tab" data-tab="strategy" role="tab">Strategy</button>
+      <button class="nav-tab" data-tab="settings" role="tab">Settings</button>
     </nav>
 
     <!-- Main Workspace -->
@@ -358,23 +359,37 @@
             <button class="pill" data-status="CANCELLED">Cancelled</button>
           </div>
           <div class="hint-text">Pending Limit &amp; SL orders can be modified anytime before execution.</div>
+          <input type="search" class="table-search" id="ordersSearch" placeholder="Search orders…" aria-label="Search orders" />
         </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>Time (IST)</th>
-                <th>Symbol</th>
-                <th>Side / Type</th>
-                <th class="num">Qty (Lots)</th>
-                <th class="num">Order / Fill Price</th>
-                <th class="num">Charges &amp; Taxes</th>
-                <th>Status</th>
+                <th class="sortable" data-sort-table="orders" data-sort-key="createdAt">Time (IST)</th>
+                <th class="sortable" data-sort-table="orders" data-sort-key="symbol">Symbol</th>
+                <th class="sortable" data-sort-table="orders" data-sort-key="side">Side / Type</th>
+                <th class="num sortable" data-sort-table="orders" data-sort-key="qty">Qty (Lots)</th>
+                <th class="num sortable" data-sort-table="orders" data-sort-key="price">Order / Fill Price</th>
+                <th class="num sortable" data-sort-table="orders" data-sort-key="charges">Charges &amp; Taxes</th>
+                <th class="sortable" data-sort-table="orders" data-sort-key="status">Status</th>
                 <th class="num">Action</th>
               </tr>
             </thead>
             <tbody id="ordersBody"></tbody>
           </table>
+        </div>
+      </section>
+
+      <!-- SETTINGS VIEW -->
+      <section class="tab-panel" id="panel-settings">
+        <div class="settings-card">
+          <h3 class="settings-title">Chart library</h3>
+          <p class="hint-text">
+            Draws the Chart tab. The Android app offers the same libraries from the same chart page
+            (<code>shared/chart.html</code>). If a library can't start, the Chart tab switches to the
+            built-in canvas for the rest of the session.
+          </p>
+          <div class="chart-library-options" id="chartLibraryOptions" role="radiogroup" aria-label="Chart library"></div>
         </div>
       </section>
 
@@ -392,17 +407,18 @@
 
         <!-- Closed Trades Table -->
         <div id="journalTradesPane">
+          <input type="search" class="table-search" id="journalSearch" placeholder="Search trades by symbol, side, reason or note…" aria-label="Search trades" />
           <div class="table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Closed At (IST)</th>
-                  <th>Symbol</th>
-                  <th>Side &amp; Qty (Lots)</th>
+                  <th class="sortable" data-sort-table="journal" data-sort-key="closedAt">Closed At (IST)</th>
+                  <th class="sortable" data-sort-table="journal" data-sort-key="symbol">Symbol</th>
+                  <th class="sortable" data-sort-table="journal" data-sort-key="qty">Side &amp; Qty (Lots)</th>
                   <th class="num">Entry → Exit</th>
-                  <th class="num">Gross P&amp;L</th>
-                  <th class="num">Brokerage &amp; Taxes (Click for Breakdown)</th>
-                  <th class="num">Net P&amp;L</th>
+                  <th class="num sortable" data-sort-table="journal" data-sort-key="grossPnl">Gross P&amp;L</th>
+                  <th class="num sortable" data-sort-table="journal" data-sort-key="charges">Brokerage &amp; Taxes (Click for Breakdown)</th>
+                  <th class="num sortable" data-sort-table="journal" data-sort-key="netPnl">Net P&amp;L</th>
                   <th>Note</th>
                 </tr>
               </thead>
@@ -1060,6 +1076,8 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <!-- TanStack Table v9 (MIT), bundled by tools/chart-vendor: sorting and search for Orders and Journal. -->
+  <script src="./vendor/tanstack-table-core.iife.js"></script>
   <script src="./strategy.js"></script>
   <script src="./app.js"></script>
 </body>

@@ -110,6 +110,7 @@ fun FeedSettingsScreen(
     viewModel: FeedSettingsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val chartLibrary by viewModel.chartLibrary.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val tradingColors = LocalTradingColors.current
     val context = LocalContext.current
@@ -621,6 +622,12 @@ fun FeedSettingsScreen(
                         notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 }
+            )
+
+            // 0b2. Which library draws the charts (shared with the web app)
+            ChartLibrarySettingsCard(
+                selected = chartLibrary,
+                onSelect = viewModel::updateChartLibrary
             )
 
             // 0c. Customizable Web Audio API Cues for Triggered Orders & High-Probability Signals

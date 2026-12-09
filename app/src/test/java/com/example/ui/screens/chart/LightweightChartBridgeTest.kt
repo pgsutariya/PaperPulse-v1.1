@@ -111,12 +111,8 @@ class LightweightChartBridgeTest {
 
     @Test
     fun `chart html asset exists and defines required PaperPulse API and last-price hit target`() {
-        val candidates = listOf(
-            File("src/main/assets/chart.html"),
-            File("app/src/main/assets/chart.html")
-        )
-        val htmlFile = candidates.firstOrNull { it.exists() }
-        assertTrue("app/src/main/assets/chart.html must exist", htmlFile != null)
+        val htmlFile = asset("chart.html")
+        assertTrue("web/shared/chart.html must exist", htmlFile != null)
         val html = htmlFile!!.readText()
 
         // Relative script load
@@ -144,8 +140,9 @@ class LightweightChartBridgeTest {
         assertFalse(html.contains("local.properties"))
     }
 
+    /** The chart page lives in web/shared, packaged as app assets; tests run from app/ or the root. */
     private fun asset(name: String): File? =
-        listOf(File("src/main/assets/$name"), File("app/src/main/assets/$name")).firstOrNull { it.exists() }
+        listOf(File("../web/shared/$name"), File("web/shared/$name")).firstOrNull { it.exists() }
 
     @Test
     fun `chart html exposes every command the Kotlin side sends and reports ready or failed`() {

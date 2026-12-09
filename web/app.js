@@ -218,6 +218,7 @@
           signalNotificationsEnabled: parsed.signalNotificationsEnabled !== false,
           broker: parsed.broker || { provider: "PUBLIC_FREE", apiKey: "", accessToken: "", connectedAt: null },
           theme: parsed.theme || "dark",
+          chartLibrary: typeof parsed.chartLibrary === "string" ? parsed.chartLibrary : "native",
           traderRules: Object.assign({}, DEFAULT_TRADER_RULES, parsed.traderRules || {}),
           taxLots: Array.isArray(parsed.taxLots) ? parsed.taxLots : [],
           rebalanceTargets: parsed.rebalanceTargets && typeof parsed.rebalanceTargets === "object"
@@ -241,6 +242,7 @@
       signalNotificationsEnabled: true,
       broker: { provider: "PUBLIC_FREE", apiKey: "", accessToken: "", connectedAt: null },
       theme: "dark",
+      chartLibrary: "native",
       traderRules: Object.assign({}, DEFAULT_TRADER_RULES),
       taxLots: [],
       rebalanceTargets: {},
@@ -1656,9 +1658,305 @@
   // =========================================================================
   // 9. TRADINGVIEW-STYLE INTERACTIVE CANVAS CHART
   // =========================================================================
+  // ---------------------------------------------------------------------------------------------
+  // Chart library. The built-in canvas below stays the default; every other library is drawn by
+  // the shared chart page (shared/chart.html, the same page the Android app runs) in an iframe,
+  // driven through its window.PaperPulse API. The page reports back through
+  // window.PaperPulseWebBridges[<iframe name>].
+  // ---------------------------------------------------------------------------------------------
+  const CHART_LIBRARIES = [
+    { id: "native", label: "Built-in canvas", summary: "The web app's own chart, with Range measure, the zoom buttons and click-to-trade.", license: "PaperPulse" },
+    { id: "lightweight", label: "TradingView Lightweight Charts", summary: "Fast and clean, with tap-to-trade and labelled position and order lines.", license: "Apache-2.0 · TradingView" },
+    { id: "lightweight-candlekit", label: "Lightweight Charts + Candlekit", summary: "Adds a drawing toolbar: trendlines, rays, Fibonacci, channels, rectangles, plus Shift-drag to measure. Saved per symbol.", license: "MIT · Candlekit 0.2.1 (early-stage)" },
+    { id: "klinecharts", label: "KLineCharts", summary: "Separate volume pane with an OHLC and indicator legend.", license: "Apache-2.0 · KLineCharts 10.1.1" },
+    { id: "openalgo", label: "OpenAlgo Charts", summary: "Its own canvas engine with a volume pane. Zone boxes are not drawn.", license: "Apache-2.0 · openalgo-charts 2.7.5" },
+    { id: "echarts", label: "Apache ECharts", summary: "General-purpose charting with a volume grid and labelled levels.", license: "Apache-2.0 · ECharts 6.1.0" },
+    { id: "uplot", label: "uPlot", summary: "The smallest and fastest. Drag to zoom, double-click to reset.", license: "MIT · uPlot 1.6.32" }
+  ];
+  const CHART_FRAME_NAME = "pp_web_chart";
+  let chartEngineFailed = null; // a library that failed to start this session; the canvas covers for it
+  let chartEngineSignature = "";
+
+  function activeChartLibrary() {
+    const id = state.chartLibrary || "native";
+    if (id === "native" || id === chartEngineFailed) return "native";
+    return CHART_LIBRARIES.some((l) => l.id === id) ? id : "native";
+  }
+
+  const webChartBridge = {
+    onChartReady() {
+      chartEngineSignature = "";
+      if (currentTab === "chart") drawChart();
+    },
+    onChartFailed(reason) {
+      chartEngineFailed = state.chartLibrary;
+      showToast(`Chart library unavailable (${reason}). Using the built-in canvas.`, "warn");
+      renderSettings();
+      if (currentTab === "chart") drawChart();
+    },
+    onCrosshairMove(time, open, high, low, close, volume, hovering) {
+      const legend = document.getElementById("chartLegend");
+      if (!legend || !Number.isFinite(close)) return;
+      const when = hovering ? `${fmtIstDateTime(time * 1000)} IST` : `${currentChartSymbol} (${currentTf})`;
+      legend.textContent = `${when}  |  O ${open.toFixed(2)}  H ${high.toFixed(2)}  L ${low.toFixed(2)}  C ${close.toFixed(2)}` +
+        (chartClickTradeMode ? "  |  Click a price level to place an order" : "");
+    },
+    onChartClick(x, y, price) {
+      if (!chartClickTradeMode || chartMeasureMode || !Number.isFinite(price) || price <= 0) return;
+      openClickOrderOverlay(price, x, y);
+    }
+  };
+  window.PaperPulseWebBridges = window.PaperPulseWebBridges || {};
+  window.PaperPulseWebBridges[CHART_FRAME_NAME] = webChartBridge;
+
+  /** Draws the chart with a library through the shared page; returns once data has been sent. */
+  function renderChartWithEngine(engineId) {
+    const canvas = document.getElementById("candleCanvas");
+    const container = document.getElementById("chartCanvasContainer");
+    if (!canvas || !container) return;
+    let frame = document.getElementById("chartEngineFrame");
+    if (frame && frame.dataset.engine !== engineId) {
+      frame.remove();
+      frame = null;
+    }
+    if (!frame) {
+      frame = document.createElement("iframe");
+      frame.id = "chartEngineFrame";
+      // The name must be set before the page loads: it is how the page finds its bridge.
+      frame.name = CHART_FRAME_NAME;
+      frame.dataset.engine = engineId;
+      frame.title = "Price chart";
+      frame.className = "chart-engine-frame";
+      frame.src = "./shared/chart.html?engine=" + encodeURIComponent(engineId);
+      chartEngineSignature = "";
+      container.insertBefore(frame, canvas);
+    }
+    canvas.style.display = "none";
+    frame.style.display = "block";
+
+    const P = frame.contentWindow && frame.contentWindow.PaperPulse;
+    if (!P) return; // still loading; onChartReady redraws
+    const inst = market.get(currentChartSymbol);
+    const all = getCandles(currentChartSymbol, currentTf);
+    if (!inst || all.length === 0) return;
+
+    const last = all[all.length - 1];
+    const isLight = document.documentElement.getAttribute("data-theme") === "light";
+    const showEma = document.getElementById("toggleEma")?.checked;
+    const showVwap = document.getElementById("toggleVwap")?.checked;
+    const positions = state.positions.filter((p) => p.symbol === currentChartSymbol);
+    const pending = state.orders.filter((o) => o.symbol === currentChartSymbol && o.status === "PENDING");
+
+    // Only send when something drawn has changed: drawChart runs on every tick.
+    const head = [engineId, currentChartSymbol, currentTf].join("|");
+    const signature = [
+      head, all.length, last.time, last.open, last.high, last.low, last.close, isLight, showEma, showVwap,
+      JSON.stringify(positions.map((p) => [p.side, p.qty, p.avgEntry, p.stopLoss, p.target])),
+      JSON.stringify(pending.map((o) => [o.side, o.qty, o.orderType, o.limitPrice, o.triggerPrice])),
+      clickOrderDraft && clickOrderDraft.symbol === currentChartSymbol ? clickOrderDraft.price : ""
+    ].join("|");
+    if (signature === chartEngineSignature) return;
+    const newView = !chartEngineSignature.startsWith(head + "|");
+    chartEngineSignature = signature;
+
+    const sec = (c) => Math.floor(c.time / 1000);
+    P.setSymbol(currentChartSymbol);
+    P.setTheme(isLight ? "light" : "dark");
+    P.setTimeZone("Asia/Kolkata");
+    P.setWatermark(`${currentChartSymbol} · ${currentTf}`);
+    P.setCandles(JSON.stringify(all.map((c) => ({
+      time: sec(c), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0
+    }))));
+    P.setVolume(JSON.stringify(all.map((c) => ({
+      time: sec(c), value: c.volume || 0, color: c.close >= c.open ? "rgba(38,166,154,0.45)" : "rgba(239,83,80,0.45)"
+    }))));
+    P.setSeriesVisibility(JSON.stringify({ sma20: false, volume: true, renko: false }));
+
+    const lines = [];
+    const addSeries = (id, values, color, width) => lines.push({
+      id, color, width, style: 0,
+      points: all.map((c, i) => ({ time: sec(c), value: Number.isFinite(values[i]) ? values[i] : null }))
+    });
+    if (showEma) {
+      addSeries("ema9", calcEmaSeries(all, 9), "#38bdf8", 1);
+      addSeries("ema21", calcEmaSeries(all, 21), "#f59e0b", 1);
+      addSeries("ema50", calcEmaSeries(all, 50), "#a855f7", 1);
+    }
+    if (showVwap) addSeries("vwap", calcVwapSeries(all), "#ec4899", 2);
+    P.setLineOverlays(JSON.stringify(lines));
+
+    // The same levels the canvas draws: open positions with their stop and target, pending orders,
+    // and the draft level while the click-to-trade popover is open.
+    P.clearOverlays();
+    positions.forEach((pos, i) => {
+      const pnl = getPositionPnl(pos);
+      P.addPriceLine(`pos_${i}`, pos.avgEntry, pos.side === "BUY" ? "#16a34a" : "#dc2626",
+        `POS ${pos.side} ${pos.qty} • ${pnl >= 0 ? "+" : ""}${fmtInr(pnl)}`, 0, 2);
+      if (Number.isFinite(pos.stopLoss) && pos.stopLoss > 0) P.addPriceLine(`pos_sl_${i}`, pos.stopLoss, "#ef4444", "POS SL", 2, 1);
+      if (Number.isFinite(pos.target) && pos.target > 0) P.addPriceLine(`pos_tgt_${i}`, pos.target, "#10b981", "POS TGT", 2, 1);
+    });
+    pending.forEach((ord, i) => {
+      const price = Number(ord.limitPrice) || Number(ord.triggerPrice);
+      if (!Number.isFinite(price) || price <= 0) return;
+      P.addPriceLine(`ord_${i}`, price, ord.side === "BUY" ? "#0284c7" : "#d97706",
+        `PENDING ${ord.side} ${ord.orderType} ${ord.qty}`, 2, 2);
+    });
+    if (clickOrderDraft && clickOrderDraft.symbol === currentChartSymbol) {
+      P.addPriceLine("draft", clickOrderDraft.price, "#38bdf8", "ORDER LEVEL", 2, 2);
+    }
+    P.setMarkers("[]");
+    if (newView) P.fitContent();
+
+    renderChartActiveLinesBar(positions, pending, inst);
+  }
+
+  function renderSettings() {
+    const host = document.getElementById("chartLibraryOptions");
+    if (!host) return;
+    const selected = state.chartLibrary || "native";
+    host.innerHTML = CHART_LIBRARIES.map((lib) => `
+      <label class="chart-library-option">
+        <input type="radio" name="chartLibrary" value="${esc(lib.id)}" ${lib.id === selected ? "checked" : ""} />
+        <span>
+          <div class="cl-label">${esc(lib.label)}</div>
+          <div class="cl-summary">${esc(lib.summary)}</div>
+          <div class="cl-license">${esc(lib.license)}</div>
+          ${lib.id === chartEngineFailed ? `<div class="cl-failed">Couldn't start this session — the built-in canvas is standing in.</div>` : ""}
+        </span>
+      </label>
+    `).join("");
+  }
+
+  function bindSettings() {
+    const host = document.getElementById("chartLibraryOptions");
+    if (!host) return;
+    host.addEventListener("change", (e) => {
+      const input = e.target.closest("input[name=chartLibrary]");
+      if (!input) return;
+      state.chartLibrary = input.value;
+      if (chartEngineFailed === input.value) chartEngineFailed = null; // a deliberate re-pick gets another try
+      chartEngineSignature = "";
+      saveState();
+      renderSettings();
+      const lib = CHART_LIBRARIES.find((l) => l.id === input.value);
+      showToast(`Chart now drawn with ${lib ? lib.label : input.value}`, "info");
+    });
+    renderSettings();
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Sorting and search for the Orders and Journal tables, on TanStack Table v9 (headless). It
+  // owns the row model — which rows, in what order — while the existing row templates still
+  // produce the markup, so every cell, badge and button renders exactly as before. If the bundle
+  // failed to load, the tables simply render unsorted, as they always did.
+  // ---------------------------------------------------------------------------------------------
+  const tableViews = {
+    orders: { sorting: [{ id: "createdAt", desc: true }], filter: "" },
+    journal: { sorting: [{ id: "closedAt", desc: true }], filter: "" }
+  };
+  let tanstackFeatures = null;
+
+  const TABLE_COLUMNS = {
+    orders: [
+      { id: "createdAt", accessorFn: (o) => Number(o.createdAt) || 0, sortingFn: "basic", enableGlobalFilter: false },
+      { id: "symbol", accessorFn: (o) => o.symbol || "", sortingFn: "alphanumeric" },
+      { id: "side", accessorFn: (o) => `${o.side || ""} ${o.orderType || ""}`, sortingFn: "alphanumeric" },
+      { id: "qty", accessorFn: (o) => Number(o.qty) || 0, sortingFn: "basic", enableGlobalFilter: false },
+      { id: "price", accessorFn: (o) => Number(o.fillPrice ?? o.limitPrice ?? o.triggerPrice) || 0, sortingFn: "basic", enableGlobalFilter: false },
+      { id: "charges", accessorFn: (o) => (o.charges && Number(o.charges.total)) || 0, sortingFn: "basic", enableGlobalFilter: false },
+      { id: "status", accessorFn: (o) => o.status || "", sortingFn: "alphanumeric" },
+      { id: "product", accessorFn: (o) => (o.product === "INTRADAY" ? "MIS" : "NRML"), enableSorting: false }
+    ],
+    journal: [
+      { id: "closedAt", accessorFn: (t) => Number(t.closedAt) || 0, sortingFn: "basic", enableGlobalFilter: false },
+      { id: "symbol", accessorFn: (t) => t.symbol || "", sortingFn: "alphanumeric" },
+      { id: "qty", accessorFn: (t) => Number(t.qty) || 0, sortingFn: "basic", enableGlobalFilter: false },
+      { id: "side", accessorFn: (t) => t.side || "", enableSorting: false },
+      { id: "grossPnl", accessorFn: (t) => Number(t.grossPnl) || 0, sortingFn: "basic", enableGlobalFilter: false },
+      { id: "charges", accessorFn: (t) => (t.charges && Number(t.charges.total)) || 0, sortingFn: "basic", enableGlobalFilter: false },
+      { id: "netPnl", accessorFn: (t) => Number(t.netPnl) || 0, sortingFn: "basic", enableGlobalFilter: false },
+      { id: "reason", accessorFn: (t) => t.reason || "", enableSorting: false },
+      { id: "note", accessorFn: (t) => t.note || "", enableSorting: false }
+    ]
+  };
+
+  function tableRows(key, data) {
+    const T = window.TanStackTable;
+    if (!T || !Array.isArray(data)) return data;
+    try {
+      if (!tanstackFeatures) {
+        tanstackFeatures = T.tableFeatures({
+          coreReactivityFeature: T.storeReactivityBindings(),
+          rowSortingFeature: T.rowSortingFeature,
+          sortedRowModel: T.createSortedRowModel(),
+          sortFns: { alphanumeric: T.sortFn_alphanumeric, basic: T.sortFn_basic },
+          columnFilteringFeature: T.columnFilteringFeature,
+          globalFilteringFeature: T.globalFilteringFeature,
+          filteredRowModel: T.createFilteredRowModel(),
+          filterFns: { includesString: T.filterFn_includesString }
+        });
+      }
+      const view = tableViews[key];
+      const table = T.constructTable({
+        features: tanstackFeatures,
+        columns: TABLE_COLUMNS[key],
+        data,
+        getRowId: (row, i) => String(row.id ?? i),
+        globalFilterFn: "includesString"
+      });
+      table.setSorting(view.sorting);
+      table.setGlobalFilter(view.filter);
+      return table.getRowModel().rows.map((r) => r.original);
+    } catch (e) {
+      console.warn("Table sorting unavailable:", e && e.message ? e.message : e);
+      return data;
+    }
+  }
+
+  function syncSortHeaders(key) {
+    const sort = tableViews[key].sorting[0];
+    document.querySelectorAll(`th[data-sort-table="${key}"]`).forEach((th) => {
+      const active = sort && sort.id === th.dataset.sortKey;
+      th.classList.toggle("sort-asc", Boolean(active && !sort.desc));
+      th.classList.toggle("sort-desc", Boolean(active && sort.desc));
+      th.setAttribute("aria-sort", active ? (sort.desc ? "descending" : "ascending") : "none");
+    });
+  }
+
+  function bindTableControls() {
+    document.addEventListener("click", (e) => {
+      const th = e.target.closest("th[data-sort-table]");
+      if (!th) return;
+      const key = th.dataset.sortTable;
+      const id = th.dataset.sortKey;
+      const current = tableViews[key].sorting[0];
+      // Newest/largest first on a first click; then ascending; then back to the default order.
+      if (!current || current.id !== id) tableViews[key].sorting = [{ id, desc: true }];
+      else if (current.desc) tableViews[key].sorting = [{ id, desc: false }];
+      else tableViews[key].sorting = key === "orders" ? [{ id: "createdAt", desc: true }] : [{ id: "closedAt", desc: true }];
+      if (key === "orders") renderOrders(); else renderJournal();
+    });
+    [["ordersSearch", "orders"], ["journalSearch", "journal"]].forEach(([inputId, key]) => {
+      const input = document.getElementById(inputId);
+      if (!input) return;
+      input.addEventListener("input", () => {
+        tableViews[key].filter = input.value.trim();
+        if (key === "orders") renderOrders(); else renderJournal();
+      });
+    });
+  }
+
   function drawChart() {
     const canvas = document.getElementById("candleCanvas");
     if (!canvas) return;
+    const chartLibrary = activeChartLibrary();
+    if (chartLibrary !== "native") {
+      renderChartWithEngine(chartLibrary);
+      return;
+    }
+    const engineFrame = document.getElementById("chartEngineFrame");
+    if (engineFrame) engineFrame.style.display = "none";
+    canvas.style.display = "";
     const container = canvas.parentElement;
     const dpr = window.devicePixelRatio || 1;
     const w = container.clientWidth;
@@ -2588,10 +2886,13 @@
 
   function renderOrders() {
     const tbody = document.getElementById("ordersBody");
-    const rows = state.orders.filter((o) => currentOrderFilter === "ALL" || o.status === currentOrderFilter);
+    const statusRows = state.orders.filter((o) => currentOrderFilter === "ALL" || o.status === currentOrderFilter);
+    const rows = tableRows("orders", statusRows);
+    syncSortHeaders("orders");
 
     if (rows.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No orders found in this filter.</td></tr>`;
+      const searching = tableViews.orders.filter;
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">${searching ? "No orders match the search." : "No orders found in this filter."}</td></tr>`;
       return;
     }
 
@@ -2648,10 +2949,15 @@
     `;
 
     const tbody = document.getElementById("journalBody");
+    // The summary above covers every trade; only the table is sorted and searched.
+    const shownTrades = tableRows("journal", trades);
+    syncSortHeaders("journal");
     if (trades.length === 0) {
       tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No closed trades recorded yet.</td></tr>`;
+    } else if (shownTrades.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No trades match the search.</td></tr>`;
     } else {
-      tbody.innerHTML = trades.map((t) => {
+      tbody.innerHTML = shownTrades.map((t) => {
         const inst = market.get(t.symbol) || { currency: "₹", lotSize: t.lotSize || 1 };
         const c = t.charges || { brokerage: 0, stt: 0, exchangeTxn: 0, sebi: 0, stampDuty: 0, gst: 0, total: 0 };
         return `
@@ -4276,10 +4582,13 @@
           setTimeout(drawChart, 30);
         }
         if (currentTab === "strategy") renderStrategy();
+        if (currentTab === "settings") renderSettings();
       });
     });
 
     bindStrategyWorkbench();
+    bindSettings();
+    bindTableControls();
 
     // Topbar buttons
     document.getElementById("refreshLiveBtn").addEventListener("click", () => {
