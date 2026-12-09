@@ -40,14 +40,14 @@ class DoubleConfirmationEvaluator : StrategyEvaluator {
             val ltfCandles = context.candlesByTimeframe[ltf] ?: continue
             if (ltfCandles.size < 40) continue
 
-            val closes = ltfCandles.map { it.close }
-            val ema9 = TechnicalIndicators.ema(closes, 9)
-            val ema21 = TechnicalIndicators.ema(closes, 21)
-            val ema50 = TechnicalIndicators.ema(closes, 50)
-            val rsi = TechnicalIndicators.rsi(closes, 14)
-            val macd = TechnicalIndicators.macd(closes)
+            val ema9 = context.indicators.ema(ltf, 9)
+            val ema21 = context.indicators.ema(ltf, 21)
+            val ema50 = context.indicators.ema(ltf, 50)
+            val rsi = context.indicators.rsi(ltf, 14)
+            val macd = context.indicators.macd(ltf)
+            // Rolling 60-bar VWAP, not a series over the whole timeframe, so it stays a direct call.
             val vwap = TechnicalIndicators.vwap(ltfCandles.takeLast(60))
-            val atr = TechnicalIndicators.atr(ltfCandles, 14)
+            val atr = context.indicators.atr(ltf, 14)
 
             val lastIdx = ltfCandles.lastIndex
             val last = ltfCandles[lastIdx]
@@ -67,11 +67,11 @@ class DoubleConfirmationEvaluator : StrategyEvaluator {
             // Layer 1: Higher-Timeframe Confirmation (or macro EMA21/50 fallback)
             val htfCandles = context.candlesByTimeframe[htf]
             val htfDirection: Int = if (htfCandles != null && htfCandles.size >= 30) {
-                val hCloses = htfCandles.map { it.close }
-                val hE21 = TechnicalIndicators.ema(hCloses, 21).lastOrNull()
-                val hE50 = TechnicalIndicators.ema(hCloses, 50).lastOrNull() ?: TechnicalIndicators.ema(hCloses, 34).lastOrNull()
-                val hRsi = TechnicalIndicators.rsi(hCloses, 14).lastOrNull()
-                val hClose = hCloses.last()
+                val hE21 = context.indicators.ema(htf, 21).lastOrNull()
+                val hE50 = context.indicators.ema(htf, 50).lastOrNull()
+                    ?: context.indicators.ema(htf, 34).lastOrNull()
+                val hRsi = context.indicators.rsi(htf, 14).lastOrNull()
+                val hClose = htfCandles.last().close
                 when {
                     hE21 != null && hE50 != null && hClose > hE21 && hE21 > hE50 && (hRsi ?: 55.0) >= 50.0 -> 1
                     hE21 != null && hE50 != null && hClose < hE21 && hE21 < hE50 && (hRsi ?: 45.0) <= 50.0 -> -1
@@ -173,12 +173,12 @@ class StockOptionsMomentumEvaluator : StrategyEvaluator {
             val candles = context.candlesByTimeframe[tf] ?: continue
             if (candles.size < 25) continue
 
-            val closes = candles.map { it.close }
-            val ema9 = TechnicalIndicators.ema(closes, 9)
-            val ema21 = TechnicalIndicators.ema(closes, 21)
-            val rsi = TechnicalIndicators.rsi(closes, 14)
+            val ema9 = context.indicators.ema(tf, 9)
+            val ema21 = context.indicators.ema(tf, 21)
+            val rsi = context.indicators.rsi(tf, 14)
+            // Rolling 50-bar VWAP, not a series over the whole timeframe, so it stays a direct call.
             val vwap = TechnicalIndicators.vwap(candles.takeLast(50))
-            val atr = TechnicalIndicators.atr(candles, 14)
+            val atr = context.indicators.atr(tf, 14)
 
             val lastIdx = candles.lastIndex
             val curr = candles[lastIdx]
@@ -267,7 +267,7 @@ class DataDrivenQuantEvaluator : StrategyEvaluator {
             if (snap.statisticalEdgeScore < 64) continue
 
             val last = candles.last()
-            val atrVal = (TechnicalIndicators.atr(candles, 14).lastOrNull() ?: (last.high - last.low))
+            val atrVal = (context.indicators.atr(tf, 14).lastOrNull() ?: (last.high - last.low))
                 .coerceAtLeast(last.close * 0.002)
 
             val isLong = snap.biasDirection > 0
@@ -330,12 +330,12 @@ class AstroCycleEvaluator : StrategyEvaluator {
             val candles = context.candlesByTimeframe[tf] ?: continue
             if (candles.size < 30) continue
 
-            val closes = candles.map { it.close }
-            val ema9 = TechnicalIndicators.ema(closes, 9)
-            val ema21 = TechnicalIndicators.ema(closes, 21)
-            val rsi = TechnicalIndicators.rsi(closes, 14)
+            val ema9 = context.indicators.ema(tf, 9)
+            val ema21 = context.indicators.ema(tf, 21)
+            val rsi = context.indicators.rsi(tf, 14)
+            // Rolling 50-bar VWAP, not a series over the whole timeframe, so it stays a direct call.
             val vwap = TechnicalIndicators.vwap(candles.takeLast(50))
-            val atr = TechnicalIndicators.atr(candles, 14)
+            val atr = context.indicators.atr(tf, 14)
 
             val lastIdx = candles.lastIndex
             val curr = candles[lastIdx]

@@ -5,7 +5,6 @@ import com.example.domain.signal.SignalContext
 import com.example.domain.signal.SignalDirection
 import com.example.domain.signal.SignalStrategy
 import com.example.domain.signal.StrategyEvaluator
-import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.signal.Timeframe
 import com.example.domain.signal.TradeSignal
 import java.math.BigDecimal
@@ -30,11 +29,10 @@ class Ema50RsiMacdEvaluator : StrategyEvaluator {
         val candles = context.candlesByTimeframe[tf] ?: return null
         if (candles.size < 55) return null
 
-        val closes = candles.map { it.close }
-        val ema50 = TechnicalIndicators.ema(closes, 50)
-        val rsi14 = TechnicalIndicators.rsi(closes, 14)
-        val macd = TechnicalIndicators.macd(closes, 12, 26, 9)
-        val atr14 = TechnicalIndicators.atr(candles, 14)
+        val ema50 = context.indicators.ema(tf, 50)
+        val rsi14 = context.indicators.rsi(tf, 14)
+        val macd = context.indicators.macd(tf, 12, 26, 9)
+        val atr14 = context.indicators.atr(tf, 14)
 
         val idx = candles.lastIndex
         val last = candles[idx]

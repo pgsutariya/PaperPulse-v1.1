@@ -42,9 +42,8 @@ class IntradayOrbVwapEvaluator : StrategyEvaluator {
             val orbHigh = orbWindow.maxOf { it.high }
             val orbLow = orbWindow.minOf { it.low }
 
-            val closes = candles.map { it.close }
-            val rsi = TechnicalIndicators.rsi(closes, 14)
-            val atr = TechnicalIndicators.atr(candles, 14)
+            val rsi = context.indicators.rsi(tf, 14)
+            val atr = context.indicators.atr(tf, 14)
             val sessionVwap = TechnicalIndicators.vwap(activeSession)
 
             val last = candles.lastIndex

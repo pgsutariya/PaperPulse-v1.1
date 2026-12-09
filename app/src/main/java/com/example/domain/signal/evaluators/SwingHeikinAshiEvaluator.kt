@@ -22,11 +22,10 @@ class SwingHeikinAshiEvaluator : StrategyEvaluator {
             val candles = context.candlesByTimeframe[tf].orEmpty()
             if (candles.size < 54) continue
 
-            val closes = candles.map { it.close }
-            val ema50 = TechnicalIndicators.ema(closes, 50)
-            val rsi = TechnicalIndicators.rsi(closes, 14)
-            val atr = TechnicalIndicators.atr(candles, 14)
-            val ha = TechnicalIndicators.heikinAshi(candles)
+            val ema50 = context.indicators.ema(tf, 50)
+            val rsi = context.indicators.rsi(tf, 14)
+            val atr = context.indicators.atr(tf, 14)
+            val ha = context.indicators.heikinAshi(tf)
 
             val last = candles.lastIndex
             val e50Curr = ema50[last] ?: continue

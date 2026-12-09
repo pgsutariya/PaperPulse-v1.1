@@ -38,7 +38,7 @@ class AsrTradingEvaluator : StrategyEvaluator {
         val idx = candles.lastIndex
         val last = candles[idx]
         val prev = candles[idx - 1]
-        val atr = TechnicalIndicators.atr(candles, 14)[idx]?.takeIf { it > 0.0 }
+        val atr = context.indicators.atr(tf, 14)[idx]?.takeIf { it > 0.0 }
             ?: ((last.high - last.low).coerceAtLeast(last.close * 0.004))
 
         val lookback = candles.subList(maxOf(0, idx - 50), idx)

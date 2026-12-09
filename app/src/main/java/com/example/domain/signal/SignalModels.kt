@@ -262,7 +262,16 @@ data class SignalContext(
     val astroFilterConfig: AstroTrendFilterConfig = AstroTrendFilterConfig(),
     val calibrationConfig: StrategyCalibrationConfig = StrategyCalibrationConfig(),
     val rsiFilterConfig: RsiScannerFilterConfig = RsiScannerFilterConfig()
-)
+) {
+    /**
+     * Indicator series shared across the evaluators reading this context.
+     *
+     * Declared in the body rather than as a constructor parameter on purpose: it is derived state,
+     * so it stays out of the generated `equals`, `hashCode` and `copy`. A `copy()` therefore gets a
+     * fresh cache, which is what you want — the candles it copies may be different ones.
+     */
+    val indicators: SignalIndicators by lazy { SignalIndicators(candlesByTimeframe) }
+}
 
 interface StrategyEvaluator {
     val strategy: SignalStrategy

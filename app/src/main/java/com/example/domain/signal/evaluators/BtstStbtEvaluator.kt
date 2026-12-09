@@ -5,7 +5,6 @@ import com.example.domain.signal.SignalContext
 import com.example.domain.signal.SignalDirection
 import com.example.domain.signal.SignalStrategy
 import com.example.domain.signal.StrategyEvaluator
-import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.signal.Timeframe
 import com.example.domain.signal.TradeSignal
 import java.math.BigDecimal
@@ -34,12 +33,12 @@ class BtstStbtEvaluator : StrategyEvaluator {
         val candles = context.candlesByTimeframe[timeframe] ?: return null
         if (candles.size < 35) return null
 
-        val closes = candles.map { it.close }
-        val ema9 = TechnicalIndicators.ema(closes, 9)
-        val ema21 = TechnicalIndicators.ema(closes, 21)
-        val ema50 = TechnicalIndicators.ema(closes, minOf(50, closes.size - 1))
-        val rsi14 = TechnicalIndicators.rsi(closes, 14)
-        val atr14 = TechnicalIndicators.atr(candles, 14)
+        val closes = context.indicators.closes(timeframe)
+        val ema9 = context.indicators.ema(timeframe, 9)
+        val ema21 = context.indicators.ema(timeframe, 21)
+        val ema50 = context.indicators.ema(timeframe, minOf(50, closes.size - 1))
+        val rsi14 = context.indicators.rsi(timeframe, 14)
+        val atr14 = context.indicators.atr(timeframe, 14)
 
         val idx = candles.lastIndex
         val last = candles[idx]

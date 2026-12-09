@@ -21,12 +21,11 @@ class ReversalConfluenceEvaluator : StrategyEvaluator {
             val candles = context.candlesByTimeframe[tf].orEmpty()
             if (candles.size < 36) continue
 
-            val closes = candles.map { it.close }
-            val rsi = TechnicalIndicators.rsi(closes, 14)
-            val macd = TechnicalIndicators.macd(closes)
-            val williamsR = TechnicalIndicators.williamsR(candles, 14)
-            val bb = TechnicalIndicators.bollingerBands(closes, 20, 2.0)
-            val atr = TechnicalIndicators.atr(candles, 14)
+            val rsi = context.indicators.rsi(tf, 14)
+            val macd = context.indicators.macd(tf)
+            val williamsR = context.indicators.williamsR(tf, 14)
+            val bb = context.indicators.bollingerBands(tf, 20, 2.0)
+            val atr = context.indicators.atr(tf, 14)
             val volMa = TechnicalIndicators.sma(candles.map { it.volume }, 20)
 
             val last = candles.lastIndex

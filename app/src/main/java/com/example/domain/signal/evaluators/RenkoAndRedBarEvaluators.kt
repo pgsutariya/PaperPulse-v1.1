@@ -11,7 +11,6 @@ import com.example.domain.signal.SignalContext
 import com.example.domain.signal.SignalDirection
 import com.example.domain.signal.SignalStrategy
 import com.example.domain.signal.StrategyEvaluator
-import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.signal.Timeframe
 import com.example.domain.signal.TradeSignal
 import kotlin.math.abs
@@ -32,9 +31,8 @@ class AiRenkoSupertrendEvaluator(
             val candles = context.candlesByTimeframe[tf] ?: continue
             if (candles.size < 35) continue
 
-            val closes = candles.map { it.close }
-            val ema21 = TechnicalIndicators.ema(closes, 21)
-            val ema50 = TechnicalIndicators.ema(closes, 50)
+            val ema21 = context.indicators.ema(tf, 21)
+            val ema50 = context.indicators.ema(tf, 50)
             val activeConfig = if (config != AiRenkoConfig()) config else context.calibrationConfig.renkoConfig
             val snap = AiRenkoSupertrendEngine.compute(candles, ema21, ema50, activeConfig)
 
@@ -130,7 +128,7 @@ class RedBarBreakoutEvaluator : StrategyEvaluator {
             val snap = RedBarIndicatorEngine.compute(candles, tf, context.segment)
             val lastIdx = candles.lastIndex
             val lastCandle = candles[lastIdx]
-            val atr14 = TechnicalIndicators.atr(candles, 14).lastOrNull()
+            val atr14 = context.indicators.atr(tf, 14).lastOrNull()
                 ?: (lastCandle.high - lastCandle.low).coerceAtLeast(lastCandle.close * 0.002)
 
             // Priority 1: Fresh First Red Bar or 12:45 IST Breakout / Breakdown (within last 4 bars)
