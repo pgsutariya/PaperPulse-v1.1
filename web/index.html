@@ -1039,7 +1039,7 @@
 
         <section class="angel-login" id="angelLoginBox" aria-labelledby="angelLoginTitle">
           <h4 id="angelLoginTitle">Angel One live data for NSE &amp; BSE</h4>
-          <p class="hint-text">Charts, zones, MTFA and quotes for Indian stocks come straight from Angel One SmartAPI with your own account. The PIN and the 6-digit code are sent once to log in and never saved; the session ends at midnight IST.</p>
+          <p class="hint-text">Charts, zones, MTFA and quotes for Indian stocks come straight from Angel One SmartAPI with your own account. The PIN and the TOTP code (or secret, from which the code is worked out in this page) are used once to log in and never saved; the session ends at midnight IST, then log in again.</p>
           <div class="form-row">
             <div class="form-field">
               <label for="angelApiKey">SmartAPI key</label>
@@ -1056,8 +1056,8 @@
               <input type="password" id="angelPin" class="input mono" autocomplete="current-password" inputmode="numeric" />
             </div>
             <div class="form-field">
-              <label for="angelTotp">6-digit TOTP code</label>
-              <input type="text" id="angelTotp" class="input mono" autocomplete="one-time-code" inputmode="numeric" maxlength="6" />
+              <label for="angelTotp">6-digit TOTP code, or TOTP secret</label>
+              <input type="password" id="angelTotp" class="input mono" autocomplete="one-time-code" spellcheck="false" />
             </div>
           </div>
           <div class="angel-actions">

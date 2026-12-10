@@ -108,12 +108,40 @@
 
   const stripBearer = (t) => String(t || "").replace(/^Bearer\s+/i, "").trim();
 
+  /** RFC 6238 TOTP (SHA-1, 30 s, 6 digits) from a base32 secret, computed in the page. */
+  async function totpFromSecret(secret, now = Date.now()) {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    const clean = String(secret).replace(/[\s=-]/g, "").toUpperCase();
+    let bits = "";
+    for (const ch of clean) {
+      const v = alphabet.indexOf(ch);
+      if (v < 0) throw new Error("That is not a valid TOTP secret.");
+      bits += v.toString(2).padStart(5, "0");
+    }
+    const key = new Uint8Array(bits.match(/.{8}/g).map((b) => parseInt(b, 2)));
+    const counter = new Uint8Array(8);
+    let c = Math.floor(now / 30000);
+    for (let i = 7; i >= 0; i--) { counter[i] = c & 0xff; c = Math.floor(c / 256); }
+    const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+    const h = new Uint8Array(await crypto.subtle.sign("HMAC", k, counter));
+    const o = h[h.length - 1] & 0xf;
+    const code = (((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3]) % 1000000;
+    return String(code).padStart(6, "0");
+  }
+
   async function login({ apiKey, clientCode, pin, totp }) {
     apiKey = String(apiKey || "").trim();
     clientCode = String(clientCode || "").trim().toUpperCase();
-    if (!apiKey || !clientCode || !pin || !/^\d{6}$/.test(String(totp || "").trim())) {
-      throw new Error("Enter the API key, client code, PIN and the current 6-digit TOTP code.");
+    let code = String(totp || "").trim();
+    if (!apiKey || !clientCode || !pin || !code) {
+      throw new Error("Enter the API key, client code, PIN and the 6-digit TOTP code (or your TOTP secret).");
     }
+    // A TOTP secret is turned into the current code here and not kept.
+    if (!/^\d{6}$/.test(code)) {
+      if (code.replace(/[\s=-]/g, "").length < 16) throw new Error("The TOTP code is 6 digits; a TOTP secret is 16 or more letters and digits.");
+      code = await totpFromSecret(code);
+    }
+    totp = code;
     const res = await fetch(`${API}/rest/auth/angelbroking/user/v1/loginByPassword`, {
       method: "POST",
       headers: headers(apiKey),
@@ -332,6 +360,7 @@
     login,
     logout,
     fromPublisherRedirect,
+    totpFromSecret,
     connected,
     status,
     onChange: (fn) => listeners.add(fn),

@@ -4196,6 +4196,8 @@
     `;
   }
 
+  let angelLoginError = null;
+
   function renderAngelStatus() {
     if (!Angel) return;
     const st = Angel.status();
@@ -4209,8 +4211,8 @@
     if (st.connected) {
       el.textContent = `Connected${st.clientCode ? ` as ${st.clientCode}` : ""} until ${new Date(st.expiresAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })} IST`;
       el.classList.add("ok");
-    } else if (st.lastError) {
-      el.textContent = st.lastError;
+    } else if (angelLoginError || st.lastError) {
+      el.textContent = angelLoginError || st.lastError;
       el.classList.add("error");
     } else {
       el.textContent = "Not connected: Indian charts use the public relays.";
@@ -4237,6 +4239,7 @@
     btn.disabled = true;
     el.classList.remove("ok", "error");
     el.textContent = "Logging in…";
+    angelLoginError = null;
     try {
       await Angel.login({
         apiKey: document.getElementById("angelApiKey").value,
@@ -4249,8 +4252,8 @@
       saveState();
       showToast("Angel One connected: NSE and BSE data now come from your SmartAPI session.", "success");
     } catch (e) {
-      el.textContent = e && e.message ? e.message : String(e);
-      el.classList.add("error");
+      // Kept until the next attempt: onAngelSessionChanged() below re-renders the status line.
+      angelLoginError = e && e.message ? e.message : String(e);
     } finally {
       document.getElementById("angelPin").value = "";
       document.getElementById("angelTotp").value = "";
