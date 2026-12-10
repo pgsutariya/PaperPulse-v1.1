@@ -124,10 +124,12 @@
       const msg = body ? `${body.message || "Login failed"}${body.errorcode ? ` (${body.errorcode})` : ""}` : `Login failed (HTTP ${res.status})`;
       throw new Error(msg);
     }
+    const jwt = stripBearer(body.data.jwtToken);
+    if (!jwt) throw new Error("Angel One accepted the login but sent no session token. Try again.");
     session = {
       apiKey,
       clientCode,
-      jwt: stripBearer(body.data.jwtToken),
+      jwt,
       feedToken: body.data.feedToken || "",
       refreshToken: body.data.refreshToken || "",
       expiresAt: nextIstMidnight(),
