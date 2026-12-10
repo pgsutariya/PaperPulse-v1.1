@@ -100,6 +100,16 @@ sealed class AlertCondition {
     ) : AlertCondition()
 
     /**
+     * The closed candle's body reaches the proximal line of a demand or supply zone scoring at
+     * least [minScore] out of 7 before this touch, tested at most once before. Real exchange
+     * history only.
+     */
+    data class ZoneEntry(
+        val side: ZoneEntrySide = ZoneEntrySide.ANY,
+        val minScore: Double = 5.0
+    ) : AlertCondition()
+
+    /**
      * Simple declarative expression DSL supporting `AND` / `OR` clauses of indicator or price
      * comparisons, e.g. `RSI(14) > 70 AND CLOSE > EMA(20)` or `EMA(9) CROSSES_ABOVE EMA(21)`.
      */
@@ -114,7 +124,7 @@ sealed class AlertCondition {
             is IndicatorCross -> ind1.type.requiresRealDelta || ind2.type.requiresRealDelta
             is IndicatorThreshold -> ind.type.requiresRealDelta
             is Custom -> Regex("\\bDELTA\\b", RegexOption.IGNORE_CASE).containsMatchIn(expression)
-            is PriceCross, is PatternDetected -> false
+            is PriceCross, is PatternDetected, is ZoneEntry -> false
         }
 
     fun describe(): String = when (this) {
@@ -123,8 +133,16 @@ sealed class AlertCondition {
         is DeltaThreshold -> "Delta ${op.symbol} ${value.stripTrailingZeros().toPlainString()}"
         is PriceCross -> "Price ${direction.label} ${level.stripTrailingZeros().toPlainString()}"
         is PatternDetected -> "Pattern: ${patternType.displayName}"
+        is ZoneEntry -> "Price enters ${side.label} zone (score ≥ ${minScore.toBigDecimal().stripTrailingZeros().toPlainString()}/7)"
         is Custom -> expression.trim()
     }
+}
+
+/** Which zones a [AlertCondition.ZoneEntry] alert watches. */
+enum class ZoneEntrySide(val label: String) {
+    DEMAND("demand"),
+    SUPPLY("supply"),
+    ANY("a D/S")
 }
 
 /**
@@ -201,7 +219,9 @@ data class AlertEvaluationContext(
     val closedCandles: List<Candle>,
     val depthCapability: DepthCapability = DepthCapability.NONE,
     val hasRealDelta: Boolean = false,
-    val detectedPatterns: Set<PatternType> = emptySet()
+    val detectedPatterns: Set<PatternType> = emptySet(),
+    /** Whether [closedCandles] are real exchange history (zone alerts need it). */
+    val hasRealHistory: Boolean = true
 )
 
 /**

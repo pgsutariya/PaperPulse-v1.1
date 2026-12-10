@@ -235,3 +235,35 @@ test("scanCandles keeps the nearest zone within the distance limit", () => {
   assert.ok(near.distancePct > 1.5 && near.distancePct < 1.7);
   assert.equal(Z.scanCandles(bars(rows.concat(Array(14).fill([103, 103.5, 102.6, 103.1]))), "demand", 1), null);
 });
+
+// ---------------------------------------------------------------- signals (twins of ZoneSignalsTest.kt)
+{
+  const g = require("../../app/src/test/resources/zones/golden.json");
+  const toC = (a) => a.map((r) => ({ time: r[0], open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5] }));
+  const htf = toC(g.mtfaData.htf), itf = toC(g.mtfaData.itf), ltf = toC(g.mtfaData.ltf);
+  const retest = ltf.concat([{ time: ltf[ltf.length - 1].time + 900000, open: 1456, high: 1456.5, low: 1450, close: 1451, volume: 1000 }]);
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 0.005, `${a} ≈ ${b}`);
+
+  test("zone retest signal matches the Kotlin evaluator", () => {
+    const s = Z.zoneRetestSignal([{ tf: "15m", preset: "DIT", frames: { htf, itf, ltf: retest } }], 1451.2);
+    assert.ok(s);
+    assert.equal(s.direction, "LONG");
+    near(s.entry, 1451.42);
+    near(s.stop, 1448.99429);
+    near(s.t1, 1456.27142);
+    near(s.t2, 1458.69713);
+    assert.equal(s.confidence, "MEDIUM");
+    assert.equal(Z.zoneRetestSignal([{ tf: "15m", preset: "DIT", frames: { htf, itf, ltf: retest } }], 1470), null);
+    assert.equal(Z.zoneRetestSignal([{ tf: "15m", preset: "DIT", frames: { htf, itf, ltf } }], 1451.2), null);
+  });
+
+  test("MTFA setup signal matches the Kotlin evaluator", () => {
+    const s = Z.mtfaSetupSignal([{ preset: "DIT", frames: { htf, itf, ltf } }], 1452);
+    assert.ok(s);
+    assert.equal(s.direction, "LONG");
+    near(s.entry, 1451.42);
+    near(s.t1, 1456.27142);
+    assert.equal(s.rr, 2);
+    assert.equal(Z.mtfaSetupSignal([{ preset: "DIT", frames: { htf, itf, ltf } }], 1471.3), null);
+  });
+}

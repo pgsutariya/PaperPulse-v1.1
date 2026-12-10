@@ -23,6 +23,15 @@ Up to three zones on each side of the last price: the nearest fresh or once-test
 - A close beyond the distal line removes a zone.
 - Each test is a candle body reaching the proximal line; a zone tested twice is hidden.
 
+## Signals from zones
+
+Two strategies in Signals use the same zones:
+
+- **D/S Zone Retest**: the last closed 15-minute, 75-minute or daily candle is the first return to a zone that scored at least 5/7 while fresh, and multi-timeframe analysis on the matching preset (DIT, WIT, MIT) rates that side Strong or Moderate. Entry at the proximal line, stop beyond the distal line, targets at 2R and 3R.
+- **MTFA Setup**: a preset (HIT, DIT, WIT or MIT in the app; DIT, WIT, MIT on the web) rates a buy or short Strong.
+
+Both fire only while price is still between the stop and one risk unit past the entry, and only on real exchange history. In the web app, Indian stocks need an Angel One login (🔗 Broker); crypto works without one.
+
 ## Read more
 
 - [Drawing a zone](lesson:drawing-zones) explains the two lines.

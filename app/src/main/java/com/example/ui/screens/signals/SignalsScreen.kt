@@ -126,6 +126,8 @@ fun SignalsScreen(
 
     val orderedStrategies = remember {
         val featured = listOf(
+            SignalStrategy.DS_ZONE_RETEST,
+            SignalStrategy.MTFA_SETUP,
             SignalStrategy.AMD_POC_RETEST,
             SignalStrategy.GROWTHVISTA_CONFLUENCE,
             SignalStrategy.QUANT_DESK_ALPHA,
