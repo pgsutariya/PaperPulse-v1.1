@@ -28,14 +28,102 @@ object ZoneSignals {
      */
     fun latestRetests(candles: List<Candle>, maxPriorTests: Int = 1): List<ZoneRetestHit> {
         if (candles.size < 10) return emptyList()
-        val last = candles.lastIndex
-        return SupplyDemandZones.detect(candles, maxTests = maxPriorTests + 1)
-            .filter { it.lastTestIndex == last }
-            .map { z ->
-                val prior = (z.tests - 1).coerceAtLeast(0)
-                ZoneRetestHit(z, prior, SupplyDemandZones.freshnessPoints(prior) + z.score.legOut + z.score.base)
+        return latestRetestsFromZones(
+            zones = SupplyDemandZones.detect(candles, maxTests = maxPriorTests + 1),
+            lastIndex = candles.lastIndex,
+            maxPriorTests = maxPriorTests
+        )
+    }
+
+    internal fun latestRetestsFromZones(
+        zones: List<SupplyDemandZone>,
+        lastIndex: Int,
+        maxPriorTests: Int = 1
+    ): List<ZoneRetestHit> {
+        val maxTests = maxPriorTests + 1
+        val hits = ArrayList<ZoneRetestHit>()
+        for (i in zones.indices) {
+            val z = zones[i]
+            if (z.lastTestIndex != lastIndex || z.tests > maxTests) continue
+            val prior = (z.tests - 1).coerceAtLeast(0)
+            hits += ZoneRetestHit(z, prior, SupplyDemandZones.freshnessPoints(prior) + z.score.legOut + z.score.base)
+        }
+        if (hits.size > 1) {
+            hits.sortWith(compareByDescending<ZoneRetestHit> { it.scoreBefore }.thenByDescending { it.zone.startTimeMillis })
+        }
+        return hits
+    }
+
+    /**
+     * Reusable per-scan session caching resampled timeframes and [MtfaEngine.FrameAnalysis]
+     * (detected zones + trend) so overlapping MTFA presets (HIT/DIT/WIT/MIT) and back-to-back
+     * evaluators (D/S Zone Retest + MTFA Setup) compute each timeframe at most once.
+     */
+    internal class FrameSession(
+        val candlesByTimeframe: Map<Timeframe, List<Candle>>,
+        val segment: MarketSegment?,
+        val realHistory: Set<Timeframe>
+    ) {
+        private val frames = HashMap<Timeframe, List<Candle>?>()
+        private val analyses = HashMap<Timeframe, MtfaEngine.FrameAnalysis?>()
+
+        @Synchronized
+        fun frame(tf: Timeframe): List<Candle>? {
+            if (frames.containsKey(tf)) return frames[tf]
+            val resolved = resolveFrame(tf, candlesByTimeframe, segment) { it in realHistory }
+            frames[tf] = resolved
+            return resolved
+        }
+
+        @Synchronized
+        fun analysis(tf: Timeframe): MtfaEngine.FrameAnalysis? {
+            if (analyses.containsKey(tf)) return analyses[tf]
+            val list = frame(tf)
+            val a = list?.let { MtfaEngine.FrameAnalysis(it) }
+            analyses[tf] = a
+            return a
+        }
+
+        fun latestRetests(tf: Timeframe, maxPriorTests: Int = 1): List<ZoneRetestHit> {
+            val a = analysis(tf) ?: return emptyList()
+            if (a.candles.size < 10) return emptyList()
+            // FrameAnalysis.zones detects with maxTests = 2, which already includes all zones with
+            // tests <= maxPriorTests + 1 whenever maxPriorTests <= 1.
+            return if (maxPriorTests <= 1) {
+                latestRetestsFromZones(a.zones, a.candles.lastIndex, maxPriorTests)
+            } else {
+                latestRetests(a.candles, maxPriorTests)
             }
-            .sortedWith(compareByDescending<ZoneRetestHit> { it.scoreBefore }.thenByDescending { it.zone.startTimeMillis })
+        }
+    }
+
+    private const val SESSION_CACHE_SIZE = 4
+    private val recentSessions = ArrayDeque<FrameSession>(SESSION_CACHE_SIZE)
+
+    /**
+     * Returns a cached [FrameSession] when the exact same candle map reference, segment and
+     * real-history set are evaluated back-to-back (e.g. DsZoneRetestEvaluator -> MtfaSetupEvaluator
+     * inside CompositeSignalEngine).
+     */
+    internal fun sessionFor(
+        candlesByTimeframe: Map<Timeframe, List<Candle>>,
+        segment: MarketSegment?,
+        realHistory: Set<Timeframe>
+    ): FrameSession {
+        synchronized(recentSessions) {
+            for (s in recentSessions) {
+                if (s.candlesByTimeframe === candlesByTimeframe &&
+                    s.realHistory === realHistory &&
+                    s.segment == segment
+                ) {
+                    return s
+                }
+            }
+            val created = FrameSession(candlesByTimeframe, segment, realHistory)
+            if (recentSessions.size >= SESSION_CACHE_SIZE) recentSessions.removeFirst()
+            recentSessions.addLast(created)
+            return created
+        }
     }
 
     /**
@@ -51,11 +139,13 @@ object ZoneSignals {
         segment: MarketSegment?,
         isReal: (Timeframe) -> Boolean
     ): Triple<List<Candle>, List<Candle>, List<Candle>>? {
-        val frames = preset.frames.map { frame(it, candlesByTimeframe, segment, isReal) ?: return null }
-        return Triple(frames[0], frames[1], frames[2])
+        val htf = resolveFrame(preset.higher, candlesByTimeframe, segment, isReal) ?: return null
+        val itf = resolveFrame(preset.intermediate, candlesByTimeframe, segment, isReal) ?: return null
+        val ltf = resolveFrame(preset.lower, candlesByTimeframe, segment, isReal) ?: return null
+        return Triple(htf, itf, ltf)
     }
 
-    private fun frame(
+    private fun resolveFrame(
         tf: Timeframe,
         byTf: Map<Timeframe, List<Candle>>,
         segment: MarketSegment?,

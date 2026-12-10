@@ -60,8 +60,16 @@ object ZoneScanner {
     fun scanCandles(candles: List<Candle>, kind: SdZoneKind, maxDistancePct: Double = MAX_DISTANCE_PCT): SupplyDemandZone? {
         if (candles.size < 20) return null
         val close = candles.last().close
-        val zone = SupplyDemandZones.nearest(SupplyDemandZones.detect(candles, maxTests = 1), close, kind, maxTests = 1).firstOrNull()
-            ?: return null
+        return scanZones(SupplyDemandZones.detect(candles, maxTests = 1), close, kind, maxDistancePct)
+    }
+
+    private fun scanZones(
+        zones: List<SupplyDemandZone>,
+        close: Double,
+        kind: SdZoneKind,
+        maxDistancePct: Double = MAX_DISTANCE_PCT
+    ): SupplyDemandZone? {
+        val zone = SupplyDemandZones.nearestOne(zones, close, kind, maxTests = 1) ?: return null
         return zone.takeIf { SupplyDemandZones.distancePct(it, close) <= maxDistancePct }
     }
 
@@ -101,10 +109,12 @@ object ZoneScanner {
             lastDaily = maxOf(lastDaily, daily.last().timestamp.toEpochMilli())
             for ((key, tf) in FRAMES) {
                 val candles = if (tf == Timeframe.D1) daily else CandleResampler.resample(daily, tf, MarketSegment.NSE)
-                val close = candles.lastOrNull()?.close ?: continue
+                if (candles.size < 20) continue
+                val close = candles.last().close
+                val zones = SupplyDemandZones.detect(candles, maxTests = 1)
                 val slot = frames.getValue(key)
-                scanCandles(candles, SdZoneKind.DEMAND)?.let { slot.first += row(stock, it, close) }
-                scanCandles(candles, SdZoneKind.SUPPLY)?.let { slot.second += row(stock, it, close) }
+                scanZones(zones, close, SdZoneKind.DEMAND)?.let { slot.first += row(stock, it, close) }
+                scanZones(zones, close, SdZoneKind.SUPPLY)?.let { slot.second += row(stock, it, close) }
             }
         }
         return ZoneScanDocument(

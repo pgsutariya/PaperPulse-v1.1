@@ -134,19 +134,45 @@ object SupplyDemandZones {
         val n = candles.size
         val zones = ArrayList<SupplyDemandZone>()
         if (n < 3) return zones
-        val cls = candles.map(::classify)
+
+        // Compact byte classification (0 = BASE, 1 = UP, 2 = DOWN) avoids enum-list boxing.
+        val cls = ByteArray(n)
+        for (idx in 0 until n) {
+            val c = candles[idx]
+            val range = c.high - c.low
+            val body = abs(c.close - c.open)
+            cls[idx] = when {
+                !(range > 0.0) || body <= range * 0.5 -> 0
+                c.close > c.open -> 1
+                else -> 2
+            }
+        }
+
+        // O(N) suffix close extremes let us reject ~90% of historical broken zones in O(1)
+        // without scanning forward across every remaining candle.
+        val suffixMinClose = DoubleArray(n)
+        val suffixMaxClose = DoubleArray(n)
+        var runMin = Double.POSITIVE_INFINITY
+        var runMax = Double.NEGATIVE_INFINITY
+        for (idx in n - 1 downTo 0) {
+            val cl = candles[idx].close
+            if (cl < runMin) runMin = cl
+            if (cl > runMax) runMax = cl
+            suffixMinClose[idx] = runMin
+            suffixMaxClose[idx] = runMax
+        }
 
         for (i in 1 until n) {
             val legIn = i - 1
             val legInDir = cls[legIn]
-            if (legInDir == CandleClass.BASE) continue
+            if (legInDir == 0.toByte()) continue
 
             var k = i
-            while (k < n && cls[k] == CandleClass.BASE && k - i < MAX_BASE) k++
+            while (k < n && cls[k] == 0.toByte() && k - i < MAX_BASE) k++
             val baseCount = k - i
             if (k >= n) continue
             val legOutDir = cls[k]
-            if (legOutDir == CandleClass.BASE) continue
+            if (legOutDir == 0.toByte()) continue
 
             val pattern: ZonePattern
             val baseStart: Int
@@ -157,11 +183,14 @@ object SupplyDemandZones {
                 baseStart = legIn
                 baseEnd = legIn
             } else {
-                pattern = patternFor(legInDir, legOutDir)
+                pattern = patternFor(
+                    if (legInDir == 1.toByte()) CandleClass.UP else CandleClass.DOWN,
+                    if (legOutDir == 1.toByte()) CandleClass.UP else CandleClass.DOWN
+                )
                 baseStart = i
                 baseEnd = k - 1
             }
-            val demand = legOutDir == CandleClass.UP
+            val demand = legOutDir == 1.toByte()
 
             var m = k
             while (m < n && cls[m] == legOutDir) m++
@@ -208,26 +237,27 @@ object SupplyDemandZones {
             }
             if (!(if (demand) proximal > distal else proximal < distal)) continue
 
+            val after = legOutEnd + 1
+            if (after < n) {
+                if (if (demand) suffixMinClose[after] < distal else suffixMaxClose[after] > distal) continue
+            }
+
             var tests = 0
             var inside = false
-            var broken = false
             var lastTestIndex = -1
-            for (t in legOutEnd + 1 until n) {
+            for (t in after until n) {
                 val c = candles[t]
-                if (if (demand) c.close < distal else c.close > distal) {
-                    broken = true
-                    break
-                }
                 val touches = if (demand) bodyBottom(c) <= proximal else bodyTop(c) >= proximal
                 if (!inside && touches) {
                     tests++
+                    if (tests > maxTests) break
                     inside = true
                     lastTestIndex = t
                 } else if (inside && (if (demand) c.low > proximal else c.high < proximal)) {
                     inside = false
                 }
             }
-            if (broken || tests > maxTests) continue
+            if (tests > maxTests) continue
 
             zones += SupplyDemandZone(
                 kind = if (demand) SdZoneKind.DEMAND else SdZoneKind.SUPPLY,
@@ -262,6 +292,27 @@ object SupplyDemandZones {
     fun isInside(zone: SupplyDemandZone, price: Double): Boolean =
         if (zone.isDemand) price <= zone.proximal && price >= zone.distal
         else price >= zone.proximal && price <= zone.distal
+
+    /** Single nearest zone of [kind] on the right side of [price], without allocating or sorting. */
+    fun nearestOne(zones: List<SupplyDemandZone>, price: Double, kind: SdZoneKind, maxTests: Int = 1): SupplyDemandZone? {
+        var best: SupplyDemandZone? = null
+        var bestDist = Double.POSITIVE_INFINITY
+        var bestScore = Double.NEGATIVE_INFINITY
+        val demand = kind == SdZoneKind.DEMAND
+        for (i in zones.indices) {
+            val z = zones[i]
+            if (z.kind != kind || z.tests > maxTests) continue
+            if (if (demand) z.distal > price else z.distal < price) continue
+            val d = distancePct(z, price)
+            val s = z.score.total
+            if (best == null || d < bestDist || (d == bestDist && s > bestScore)) {
+                best = z
+                bestDist = d
+                bestScore = s
+            }
+        }
+        return best
+    }
 
     /** Zones of [kind] still on the right side of [price] (demand below, supply above), nearest first. */
     fun nearest(zones: List<SupplyDemandZone>, price: Double, kind: SdZoneKind, maxTests: Int = 1): List<SupplyDemandZone> =

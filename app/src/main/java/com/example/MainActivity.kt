@@ -349,12 +349,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val launchIntent = intent
+        // Configure Firebase App Check synchronously with the launch intent before setContent,
+        // ViewModels, or any Firebase operations can initialize FirebaseAppCheck.
+        configureAppCheck(this, intent)
         lifecycleScope.launch(Dispatchers.IO) {
-            // Configure Firebase App Check off the Main Thread so SharedPreferences.commit() and
-            // Firebase init never stall MainActivity's first SurfaceSyncGroup frame transaction.
-            configureAppCheck(this@MainActivity, launchIntent)
-            // Allow App Check provider and local database initialization to settle before cold AI ping.
+            // Defer the background AI connectivity warm-up off the Main Thread so initial frame
+            // rendering stays responsive while App Check is already configured above.
             delay(1200L)
             val repo = aiMarketRepository.get()
             val cfg = repo.activeConfig.value
@@ -452,8 +452,8 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.hasExtra("FIREBASE_APPCHECK_DEBUG_TOKEN")) {
+            configureAppCheck(this, intent)
             lifecycleScope.launch(Dispatchers.IO) {
-                configureAppCheck(this@MainActivity, intent)
                 val repo = aiMarketRepository.get()
                 val cfg = repo.activeConfig.value
                 val status = repo.connectionStatus.value.state

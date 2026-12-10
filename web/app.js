@@ -2115,7 +2115,7 @@
   const CHART_LIBRARIES = [
     { id: "native", label: "Built-in canvas", summary: "The web app's own chart, with Range measure, the zoom buttons and click-to-trade.", license: "PaperPulse" },
     { id: "lightweight", label: "TradingView Lightweight Charts", summary: "Fast TradingView chart with built-in Candlekit drawing tools (trendlines, rays, Fibonacci, channels, rectangles, plus Shift-drag ruler), tap-to-trade, and labelled position lines. Saved per symbol.", license: "Apache-2.0 · TradingView + MIT · Candlekit 0.2.1" },
-    { id: "klinecharts", label: "KLineCharts (Advanced)", summary: "Closest to TradingView Advanced Charts: on-chart indicator picker (EMA, BOLL, RSI, MACD, KDJ & more in separate sub-panes), interactive draggable drawing toolbar, and live OHLC + indicator legend.", license: "Apache-2.0 · KLineCharts 10.1.1" },
+    { id: "klinecharts", label: "KLineCharts (Advanced)", summary: "Closest to TradingView Advanced Charts: on-chart indicator picker (Volume Profile with POC/HVNs, EMA, BOLL, RSI, MACD, KDJ & more in separate sub-panes), draggable drawing tools with live thickness/color/opacity popup, and OHLC + indicator legend.", license: "Apache-2.0 · KLineCharts 10.1.1" },
     { id: "openalgo", label: "OpenAlgo Charts", summary: "Its own canvas engine with a volume pane. Zone boxes are not drawn.", license: "Apache-2.0 · openalgo-charts 2.7.5" },
     { id: "echarts", label: "Apache ECharts", summary: "General-purpose charting with a volume grid and labelled levels.", license: "Apache-2.0 · ECharts 6.1.0" },
     { id: "uplot", label: "uPlot", summary: "The smallest and fastest. Drag to zoom, double-click to reset.", license: "MIT · uPlot 1.6.32" }

@@ -30,8 +30,8 @@ enum class ChartLibrary(
     KLINECHARTS(
         engineId = "klinecharts",
         label = "KLineCharts (Advanced)",
-        summary = "Closest to TradingView Advanced Charts: on-chart indicator picker (EMA, BOLL, RSI, MACD, KDJ & more in separate sub-panes), " +
-            "interactive draggable drawing toolbar, and live OHLC + indicator legend.",
+        summary = "Closest to TradingView Advanced Charts: on-chart indicator picker (Volume Profile with POC/HVNs, EMA, BOLL, RSI, MACD, KDJ & more in separate sub-panes), " +
+            "draggable drawing tools with live thickness/color/opacity popup, and OHLC + indicator legend.",
         license = "Apache-2.0 · KLineCharts 10.1.1"
     ),
     OPENALGO(

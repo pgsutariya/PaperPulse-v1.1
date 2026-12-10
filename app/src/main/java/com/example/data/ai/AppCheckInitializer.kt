@@ -56,17 +56,15 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     "$DEBUG_STORE_PREFIX$persistenceKey",
                     Context.MODE_PRIVATE
                 )
-                val previousSecret = debugPrefs.getString(DEBUG_SECRET_KEY, null)
                 // Synchronous commit ensures the secret is persisted before DebugAppCheckProviderFactory initializes.
                 debugPrefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
-                if (previousSecret != debugToken) {
-                    appContext.getSharedPreferences(
-                        "$TOKEN_STORE_PREFIX$persistenceKey",
-                        Context.MODE_PRIVATE
-                    ).edit().clear().commit()
-                }
+                // Clear any previously cached App Check JWT so Firebase exchanges a fresh token for this secret.
+                appContext.getSharedPreferences(
+                    "$TOKEN_STORE_PREFIX$persistenceKey",
+                    Context.MODE_PRIVATE
+                ).edit().clear().commit()
                 Log.d(TAG, "App Check debug secret configured successfully.")
             } else {
                 Log.w(TAG, "No debug token found in Intent extra.")

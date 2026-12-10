@@ -722,14 +722,330 @@
           const y = Math.min(c[0].y, c[1].y);
           const w = Math.abs(c[1].x - c[0].x);
           const h = Math.abs(c[1].y - c[0].y);
+          const rs = (args.overlay && args.overlay.styles && args.overlay.styles.rect) || {};
           return [{
             type: "rect",
             attrs: { x: x, y: y, width: w, height: h },
-            styles: { style: "stroke_fill", color: "rgba(56,189,248,0.16)", borderColor: "#38BDF8", borderSize: 1.5 }
+            styles: {
+              style: "stroke_fill",
+              color: rs.color || "rgba(56,189,248,0.18)",
+              borderColor: rs.borderColor || "#38BDF8",
+              borderSize: Number.isFinite(rs.borderSize) ? rs.borderSize : 1.5,
+              borderStyle: rs.borderStyle || "solid",
+              borderDashedValue: rs.borderDashedValue || [5, 4]
+            }
           }];
         }
       });
+      // Non-interactive labelled horizontal line for Volume Profile POC / HVN / VAH / VAL on candle_pane.
+      K.registerOverlay({
+        name: "ppVpLine",
+        totalStep: 2,
+        needDefaultPointFigure: false,
+        needDefaultXAxisFigure: false,
+        needDefaultYAxisFigure: false,
+        createPointFigures: function (args) {
+          const c = args.coordinates;
+          if (!c || !c.length) return [];
+          const y = c[0].y;
+          const b = args.bounding;
+          const ext = (args.overlay && args.overlay.extendData) || {};
+          const color = ext.color || "#F59E0B";
+          const size = Number.isFinite(ext.size) ? ext.size : 1.5;
+          const dashed = !!ext.dashed;
+          const figs = [
+            {
+              type: "line",
+              ignoreEvent: true,
+              attrs: { coordinates: [{ x: 0, y: y }, { x: b.width, y: y }] },
+              styles: {
+                style: dashed ? "dashed" : "solid",
+                color: color,
+                size: size,
+                dashedValue: [5, 4]
+              }
+            }
+          ];
+          if (ext.label) {
+            figs.push({
+              type: "text",
+              ignoreEvent: true,
+              attrs: {
+                x: Math.max(6, b.width - 6),
+                y: y - 3,
+                text: ext.label,
+                align: "right",
+                baseline: "bottom"
+              },
+              styles: {
+                color: ext.textColor || "#0B1220",
+                backgroundColor: color,
+                borderRadius: 3,
+                paddingLeft: 4,
+                paddingRight: 4,
+                paddingTop: 1,
+                paddingBottom: 1,
+                size: 10
+              }
+            });
+          }
+          return figs;
+        }
+      });
       registry.klinecharts.zoneRegistered = true;
+    }
+
+    // --- Volume Profile computation (shared by VP sub-pane + candle_pane POC/HVN lines) ---
+    function computeVolumeProfile(bars, numBins) {
+      const binsCount = numBins || 24;
+      if (!bars || bars.length < 2) return null;
+      let minP = Infinity;
+      let maxP = -Infinity;
+      let totalRawVol = 0;
+      for (let i = 0; i < bars.length; i++) {
+        const b = bars[i];
+        if (!b || !Number.isFinite(b.low) || !Number.isFinite(b.high)) continue;
+        if (b.low < minP) minP = b.low;
+        if (b.high > maxP) maxP = b.high;
+        totalRawVol += Number.isFinite(b.volume) && b.volume > 0 ? b.volume : 0;
+      }
+      if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) return null;
+      const step = (maxP - minP) / binsCount;
+      const upVol = new Float64Array(binsCount);
+      const downVol = new Float64Array(binsCount);
+      const totalVol = new Float64Array(binsCount);
+      const useUnitVol = !(totalRawVol > 0);
+
+      for (let i = 0; i < bars.length; i++) {
+        const b = bars[i];
+        if (!b || !Number.isFinite(b.low) || !Number.isFinite(b.high)) continue;
+        const vol = useUnitVol ? 1 : (Number.isFinite(b.volume) && b.volume > 0 ? b.volume : 0);
+        if (!(vol > 0)) continue;
+        const isUp = b.close >= b.open;
+        const loIdx = Math.max(0, Math.min(binsCount - 1, Math.floor((b.low - minP) / step)));
+        const hiIdx = Math.max(0, Math.min(binsCount - 1, Math.floor((b.high - minP) / step)));
+        const span = Math.max(1, hiIdx - loIdx + 1);
+        const share = vol / span;
+        for (let k = loIdx; k <= hiIdx; k++) {
+          if (isUp) upVol[k] += share; else downVol[k] += share;
+          totalVol[k] += share;
+        }
+      }
+
+      let pocIdx = 0;
+      let maxVol = 0;
+      let grandTotal = 0;
+      for (let k = 0; k < binsCount; k++) {
+        grandTotal += totalVol[k];
+        if (totalVol[k] > maxVol) {
+          maxVol = totalVol[k];
+          pocIdx = k;
+        }
+      }
+      if (!(maxVol > 0) || !(grandTotal > 0)) return null;
+
+      // 70% Value Area expanding outward from POC.
+      let vaLowIdx = pocIdx;
+      let vaHighIdx = pocIdx;
+      let vaAcc = totalVol[pocIdx];
+      const vaTarget = grandTotal * 0.70;
+      while (vaAcc < vaTarget && (vaLowIdx > 0 || vaHighIdx < binsCount - 1)) {
+        const below = vaLowIdx > 0 ? totalVol[vaLowIdx - 1] : -1;
+        const above = vaHighIdx < binsCount - 1 ? totalVol[vaHighIdx + 1] : -1;
+        if (above >= below && vaHighIdx < binsCount - 1) {
+          vaHighIdx++;
+          vaAcc += totalVol[vaHighIdx];
+        } else if (vaLowIdx > 0) {
+          vaLowIdx--;
+          vaAcc += totalVol[vaLowIdx];
+        } else {
+          break;
+        }
+      }
+
+      // High-Volume Nodes (HVNs): local peaks (excluding POC) >= 65% of POC volume, spaced >= 2 bins apart.
+      const hvnCandidates = [];
+      for (let k = 0; k < binsCount; k++) {
+        if (k === pocIdx) continue;
+        const v = totalVol[k];
+        if (v < maxVol * 0.65) continue;
+        const prev = k > 0 ? totalVol[k - 1] : 0;
+        const next = k < binsCount - 1 ? totalVol[k + 1] : 0;
+        if (v >= prev && v >= next) {
+          hvnCandidates.push({ index: k, price: minP + (k + 0.5) * step, volume: v });
+        }
+      }
+      hvnCandidates.sort(function (a, b) { return b.volume - a.volume; });
+      const hvns = [];
+      for (let i = 0; i < hvnCandidates.length && hvns.length < 3; i++) {
+        const c = hvnCandidates[i];
+        if (Math.abs(c.index - pocIdx) < 2) continue;
+        const tooClose = hvns.some(function (h) { return Math.abs(h.index - c.index) < 2; });
+        if (!tooClose) hvns.push(c);
+      }
+
+      const hvnSet = new Set(hvns.map(function (h) { return h.index; }));
+      const bins = [];
+      for (let k = 0; k < binsCount; k++) {
+        bins.push({
+          index: k,
+          low: minP + k * step,
+          high: minP + (k + 1) * step,
+          mid: minP + (k + 0.5) * step,
+          up: upVol[k],
+          down: downVol[k],
+          total: totalVol[k],
+          isPoc: k === pocIdx,
+          isHvn: hvnSet.has(k),
+          inVa: k >= vaLowIdx && k <= vaHighIdx
+        });
+      }
+      return {
+        minPrice: minP,
+        maxPrice: maxP,
+        pocIdx: pocIdx,
+        pocPrice: minP + (pocIdx + 0.5) * step,
+        vahPrice: minP + (vaHighIdx + 1) * step,
+        valPrice: minP + vaLowIdx * step,
+        vaLowIdx: vaLowIdx,
+        vaHighIdx: vaHighIdx,
+        maxVol: maxVol,
+        totalVol: grandTotal,
+        hvns: hvns,
+        bins: bins
+      };
+    }
+
+    function fmtVpPrice(p) {
+      if (!Number.isFinite(p)) return "";
+      return p >= 1000 ? p.toFixed(1) : p.toFixed(2);
+    }
+
+    if (!registry.klinecharts.vpRegistered && typeof K.registerIndicator === "function") {
+      K.registerIndicator({
+        name: "VP",
+        shortName: "VP",
+        precision: 2,
+        series: "normal",
+        figures: [
+          { key: "poc", title: "POC: ", type: "line" },
+          { key: "vah", title: "VAH: ", type: "line" },
+          { key: "val", title: "VAL: ", type: "line" },
+          { key: "hvn", title: "HVN: ", type: "line" }
+        ],
+        calc: function (dataList) {
+          const prof = computeVolumeProfile(dataList, 24);
+          if (!prof) return dataList.map(function () { return {}; });
+          const topHvn = prof.hvns.length ? prof.hvns[0].price : undefined;
+          return dataList.map(function () {
+            return { poc: prof.pocPrice, vah: prof.vahPrice, val: prof.valPrice, hvn: topHvn };
+          });
+        },
+        draw: function (params) {
+          const ctx = params.ctx;
+          const cChart = params.chart;
+          const b = params.bounding;
+          if (!ctx || !b || b.width < 20 || b.height < 20) return true;
+          const allBars = typeof cChart.getDataList === "function" ? cChart.getDataList() : [];
+          if (!allBars || allBars.length < 2) return true;
+          let slice = allBars;
+          if (typeof cChart.getVisibleRange === "function") {
+            const vr = cChart.getVisibleRange();
+            if (vr && Number.isFinite(vr.from) && Number.isFinite(vr.to) && vr.to - vr.from >= 4) {
+              const from = Math.max(0, Math.floor(vr.from));
+              const to = Math.min(allBars.length, Math.ceil(vr.to) + 1);
+              if (to - from >= 4) slice = allBars.slice(from, to);
+            }
+          }
+          const prof = computeVolumeProfile(slice, 24);
+          if (!prof) return true;
+
+          const isLight = document.documentElement.classList.contains("light");
+          const padTop = 18; // leave breathing room for KLineCharts VP legend line
+          const padBottom = 6;
+          const padLeft = 6;
+          const labelAreaW = 92;
+          const usableH = Math.max(16, b.height - padTop - padBottom);
+          const usableW = Math.max(24, b.width - padLeft - labelAreaW);
+          const binH = usableH / prof.bins.length;
+          const barGap = binH > 4 ? 1 : 0;
+
+          // Value Area backdrop band
+          const vaTopY = b.top + padTop + (prof.bins.length - 1 - prof.vaHighIdx) * binH;
+          const vaBotY = b.top + padTop + (prof.bins.length - prof.vaLowIdx) * binH;
+          ctx.fillStyle = isLight ? "rgba(37,99,235,0.07)" : "rgba(56,189,248,0.08)";
+          ctx.fillRect(b.left + padLeft, vaTopY, usableW + labelAreaW - 4, Math.max(2, vaBotY - vaTopY));
+
+          // Horizontal Volume Profile histogram bars (highest price at top, lowest at bottom)
+          for (let k = 0; k < prof.bins.length; k++) {
+            const bin = prof.bins[k];
+            const ratio = bin.total / prof.maxVol;
+            if (!(ratio > 0)) continue;
+            const y = b.top + padTop + (prof.bins.length - 1 - k) * binH;
+            const h = Math.max(1.5, binH - barGap);
+            const totalW = Math.max(2, ratio * usableW);
+            const upW = totalW * (bin.up / bin.total);
+            const downW = Math.max(0, totalW - upW);
+
+            if (bin.isPoc) {
+              ctx.fillStyle = "rgba(245,158,11,0.92)";
+              ctx.fillRect(b.left + padLeft, y, totalW, h);
+            } else if (bin.isHvn) {
+              ctx.fillStyle = isLight ? "rgba(2,132,199,0.72)" : "rgba(56,189,248,0.72)";
+              ctx.fillRect(b.left + padLeft, y, upW, h);
+              ctx.fillStyle = isLight ? "rgba(14,116,144,0.68)" : "rgba(14,165,233,0.52)";
+              ctx.fillRect(b.left + padLeft + upW, y, downW, h);
+              ctx.strokeStyle = "#38BDF8";
+              ctx.lineWidth = 1;
+              ctx.strokeRect(b.left + padLeft + 0.5, y + 0.5, Math.max(1, totalW - 1), Math.max(1, h - 1));
+            } else {
+              const alpha = bin.inVa ? 0.62 : 0.30;
+              ctx.fillStyle = "rgba(16,185,129," + alpha + ")";
+              ctx.fillRect(b.left + padLeft, y, upW, h);
+              ctx.fillStyle = "rgba(244,63,94," + alpha + ")";
+              ctx.fillRect(b.left + padLeft + upW, y, downW, h);
+            }
+          }
+
+          // Helper to draw labelled horizontal level inside the VP sub-pane
+          function drawLevel(binIdx, color, tag, dashed) {
+            const y = b.top + padTop + (prof.bins.length - 1 - binIdx + 0.5) * binH;
+            ctx.save();
+            ctx.strokeStyle = color;
+            ctx.lineWidth = dashed ? 1 : 1.5;
+            if (dashed) ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(b.left + padLeft, y);
+            ctx.lineTo(b.left + b.width - 4, y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.font = "600 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
+            const tw = ctx.measureText(tag).width + 8;
+            const pillX = b.left + b.width - tw - 4;
+            const pillY = Math.max(b.top + padTop, Math.min(b.top + b.height - 14, y - 7));
+            ctx.fillStyle = color;
+            ctx.fillRect(pillX, pillY, tw, 13);
+            ctx.fillStyle = "#0B1220";
+            ctx.textBaseline = "middle";
+            ctx.fillText(tag, pillX + 4, pillY + 6.5);
+            ctx.restore();
+          }
+
+          // Draw VAH / VAL subtle dashed lines
+          drawLevel(prof.vaHighIdx, isLight ? "#64748B" : "#94A3B8", "VAH " + fmtVpPrice(prof.vahPrice), true);
+          if (prof.vaLowIdx !== prof.vaHighIdx) {
+            drawLevel(prof.vaLowIdx, isLight ? "#64748B" : "#94A3B8", "VAL " + fmtVpPrice(prof.valPrice), true);
+          }
+          // Draw top 2 HVNs
+          prof.hvns.slice(0, 2).forEach(function (h) {
+            drawLevel(h.index, "#38BDF8", "HVN " + fmtVpPrice(h.price), true);
+          });
+          // Draw POC last so it always sits cleanly on top
+          drawLevel(prof.pocIdx, "#F59E0B", "POC " + fmtVpPrice(prof.pocPrice), false);
+          return true;
+        }
+      });
+      registry.klinecharts.vpRegistered = true;
     }
 
     const chart = K.init(el, { timezone: s.tz, styles: "dark" });
@@ -758,6 +1074,7 @@
       { id: "SMA", label: "SMA" }
     ];
     const SUB_INDICATORS = [
+      { id: "VP", label: "Vol Profile (POC)" },
       { id: "VOL", label: "VOL" },
       { id: "RSI", label: "RSI" },
       { id: "MACD", label: "MACD" },
@@ -777,6 +1094,7 @@
     const INDICATOR_STORAGE_KEY = "paperpulse.kline.indicators.v1";
     const INDICATOR_PRESETS = [
       { label: "Day Trade", list: ["EMA", "BOLL", "VOL", "RSI", "MACD"] },
+      { label: "Vol Profile", list: ["EMA", "VP", "RSI"] },
       { label: "Trend", list: ["MA", "SAR", "VOL", "DMI"] },
       { label: "Momentum", list: ["EMA", "VOL", "RSI", "KDJ"] },
       { label: "Clean", list: [] }
@@ -804,9 +1122,40 @@
       } catch (_) {}
     }
 
-    function subPaneHeight() {
+    function subPaneHeight(name) {
       const h = el.clientHeight || window.innerHeight || 360;
+      if (name === "VP") return Math.max(88, Math.min(132, Math.floor(h * 0.28)));
       return Math.max(64, Math.min(96, Math.floor(h * 0.22)));
+    }
+
+    function syncVolumeProfileMainOverlays() {
+      try { chart.removeOverlay({ groupId: "kl_vp_overlay" }); } catch (_) {}
+      if (!activeIndicators.has("VP")) return;
+      const bars = s.candles.map(function (c) {
+        return { timestamp: c.time * 1000, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0 };
+      });
+      if (bars.length < 2) return;
+      const prof = computeVolumeProfile(bars, 24);
+      if (!prof) return;
+      const anchorTs = bars[bars.length - 1].timestamp;
+      function addVpLevel(price, color, size, dashed, label, textColor) {
+        try {
+          chart.createOverlay({
+            name: "ppVpLine",
+            groupId: "kl_vp_overlay",
+            paneId: "candle_pane",
+            lock: true,
+            points: [{ timestamp: anchorTs, value: price }],
+            extendData: { color: color, size: size, dashed: dashed, label: label, textColor: textColor || "#0B1220" }
+          });
+        } catch (_) {}
+      }
+      addVpLevel(prof.vahPrice, "#94A3B8", 1, true, "VAH " + fmtVpPrice(prof.vahPrice), "#0B1220");
+      addVpLevel(prof.valPrice, "#94A3B8", 1, true, "VAL " + fmtVpPrice(prof.valPrice), "#0B1220");
+      prof.hvns.slice(0, 2).forEach(function (h) {
+        addVpLevel(h.price, "#38BDF8", 1.25, true, "HVN " + fmtVpPrice(h.price), "#0B1220");
+      });
+      addVpLevel(prof.pocPrice, "#F59E0B", 2, false, "POC " + fmtVpPrice(prof.pocPrice), "#0B1220");
     }
 
     function enableIndicator(name) {
@@ -820,7 +1169,8 @@
           const id = chart.createIndicator({ name: name, paneId: paneId }, false);
           if (id) {
             activeIndicators.set(name, { id: id, paneId: paneId });
-            try { chart.setPaneOptions({ id: paneId, height: subPaneHeight(), minHeight: 54 }); } catch (_) {}
+            try { chart.setPaneOptions({ id: paneId, height: subPaneHeight(name), minHeight: name === "VP" ? 72 : 54 }); } catch (_) {}
+            if (name === "VP") syncVolumeProfileMainOverlays();
           }
         }
       } catch (e) {
@@ -835,6 +1185,7 @@
         try { chart.removeIndicator({ name: name, paneId: entry.paneId }); } catch (__) {}
       }
       activeIndicators.delete(name);
+      if (name === "VP") syncVolumeProfileMainOverlays();
     }
 
     function toggleIndicator(name, persist) {
@@ -853,7 +1204,7 @@
       syncControlsUi();
     }
 
-    // --- Interactive Draggable Drawing Toolbar & per-symbol persistence ---
+    // --- Interactive Draggable Drawing Toolbar, Floating Style Popup & per-symbol persistence ---
     const KL_DRAW_TOOLS = [
       ["segment", "Trend", "Trendline"],
       ["rayLine", "Ray", "Ray"],
@@ -867,6 +1218,47 @@
       ["brush", "Brush", "Freehand Brush"],
       ["simpleAnnotation", "Note", "Text Pin"]
     ];
+    const DRAW_STYLE_KEY = "paperpulse.kline.drawStyle.v1";
+    const DRAW_COLORS = ["#38BDF8", "#F59E0B", "#22C55E", "#EF4444", "#A855F7", "#EC4899", "#E2E8F0", "#FB923C"];
+    const DRAW_WIDTHS = [1, 1.5, 2, 3, 4];
+
+    function sanitizeDrawStyle(raw) {
+      const src = raw && typeof raw === "object" ? raw : {};
+      const color = typeof src.color === "string" && /^#[0-9a-fA-F]{6}$/.test(src.color) ? src.color : "#38BDF8";
+      const size = Number.isFinite(src.size) ? Math.max(1, Math.min(6, src.size)) : 1.5;
+      const opacity = Number.isFinite(src.opacity) ? Math.max(0.1, Math.min(1, src.opacity)) : 1;
+      const dashed = !!src.dashed;
+      return { color: color, size: size, opacity: opacity, dashed: dashed };
+    }
+
+    function loadDrawStyle() {
+      try {
+        const raw = localStorage.getItem(DRAW_STYLE_KEY);
+        if (raw) return sanitizeDrawStyle(JSON.parse(raw));
+      } catch (_) {}
+      return sanitizeDrawStyle(null);
+    }
+
+    let drawStyle = loadDrawStyle();
+    const overlayStyleMap = new Map();
+
+    function saveDrawStyle() {
+      try { localStorage.setItem(DRAW_STYLE_KEY, JSON.stringify(drawStyle)); } catch (_) {}
+    }
+
+    function overlayStylesFor(style) {
+      const st = sanitizeDrawStyle(style);
+      const stroke = rgba(st.color, st.opacity);
+      const fill = rgba(st.color, Math.max(0.05, Math.min(0.65, st.opacity * 0.24)));
+      const lineStyle = st.dashed ? "dashed" : "solid";
+      return {
+        point: { color: stroke, borderColor: stroke, activeColor: stroke, activeBorderColor: stroke },
+        line: { style: lineStyle, color: stroke, size: st.size, dashedValue: [5, 4] },
+        rect: { style: "stroke_fill", color: fill, borderColor: stroke, borderSize: st.size, borderStyle: lineStyle, borderDashedValue: [5, 4] },
+        polygon: { style: "fill", color: fill, borderColor: stroke, borderSize: st.size, borderStyle: lineStyle, borderDashedValue: [5, 4] },
+        text: { color: "#FFFFFF", backgroundColor: stroke, borderColor: stroke }
+      };
+    }
 
     let symbolKey = "";
     let activeDrawTool = null;
@@ -876,8 +1268,36 @@
     let drawMagnet = false;
     let drawBarOpen = (el.clientHeight || window.innerHeight || 360) >= 260;
     let indPanelOpen = false;
+    let stylePopupOpen = false;
     let restoringDrawings = false;
     let userDrawCount = 0;
+
+    function currentEditableStyle() {
+      if (selectedUserOverlayId && overlayStyleMap.has(selectedUserOverlayId)) {
+        return overlayStyleMap.get(selectedUserOverlayId);
+      }
+      return drawStyle;
+    }
+
+    function updateActiveDrawStyle(patch) {
+      const base = currentEditableStyle();
+      const next = sanitizeDrawStyle(Object.assign({}, base, patch));
+      drawStyle = next;
+      saveDrawStyle();
+      if (selectedUserOverlayId) {
+        overlayStyleMap.set(selectedUserOverlayId, next);
+        try {
+          chart.overrideOverlay({ id: selectedUserOverlayId, styles: overlayStylesFor(next) });
+        } catch (_) {}
+        persistUserDrawings();
+      } else if (activeDrawOverlayId) {
+        overlayStyleMap.set(activeDrawOverlayId, next);
+        try {
+          chart.overrideOverlay({ id: activeDrawOverlayId, styles: overlayStylesFor(next) });
+        } catch (_) {}
+      }
+      syncControlsUi();
+    }
 
     function drawStorageKey() {
       return "paperpulse.kline.drawings." + (symbolKey || "_");
@@ -897,7 +1317,8 @@
               }),
               extendData: o.extendData != null ? o.extendData : undefined,
               lock: !!o.lock,
-              mode: o.mode || "normal"
+              mode: o.mode || "normal",
+              style: overlayStyleMap.has(o.id) ? overlayStyleMap.get(o.id) : drawStyle
             };
           });
         userDrawCount = serialized.length;
@@ -906,16 +1327,21 @@
       } catch (_) {}
     }
 
-    function makeUserOverlayHandlers(toolName) {
+    function makeUserOverlayHandlers(toolName, styleSpec) {
+      const chosen = sanitizeDrawStyle(styleSpec || drawStyle);
       return {
         groupId: "user_draw",
         lock: drawingsLocked,
         mode: drawMagnet ? "weak_magnet" : "normal",
+        styles: overlayStylesFor(chosen),
         extendData: toolName === "simpleAnnotation" ? "Note" : undefined,
         onDrawEnd: function (ev) {
           activeDrawTool = null;
           activeDrawOverlayId = null;
-          if (ev && ev.overlay && ev.overlay.id) selectedUserOverlayId = ev.overlay.id;
+          if (ev && ev.overlay && ev.overlay.id) {
+            selectedUserOverlayId = ev.overlay.id;
+            overlayStyleMap.set(ev.overlay.id, chosen);
+          }
           persistUserDrawings();
           syncControlsUi();
         },
@@ -923,10 +1349,22 @@
           persistUserDrawings();
         },
         onSelected: function (ev) {
-          if (ev && ev.overlay && ev.overlay.id) selectedUserOverlayId = ev.overlay.id;
+          if (ev && ev.overlay && ev.overlay.id) {
+            selectedUserOverlayId = ev.overlay.id;
+            if (!overlayStyleMap.has(selectedUserOverlayId)) {
+              overlayStyleMap.set(selectedUserOverlayId, sanitizeDrawStyle(drawStyle));
+            }
+            indPanelOpen = false;
+            stylePopupOpen = true;
+            syncControlsUi();
+          }
         },
         onDeselected: function (ev) {
-          if (ev && ev.overlay && ev.overlay.id === selectedUserOverlayId) selectedUserOverlayId = null;
+          if (ev && ev.overlay && ev.overlay.id === selectedUserOverlayId) {
+            selectedUserOverlayId = null;
+            stylePopupOpen = false;
+            syncControlsUi();
+          }
         }
       };
     }
@@ -954,9 +1392,11 @@
       activeDrawTool = toolName;
       indPanelOpen = false;
       try {
-        const def = Object.assign({ name: toolName }, makeUserOverlayHandlers(toolName));
+        const chosen = sanitizeDrawStyle(drawStyle);
+        const def = Object.assign({ name: toolName }, makeUserOverlayHandlers(toolName, chosen));
         const id = chart.createOverlay(def);
         activeDrawOverlayId = Array.isArray(id) ? id[0] : id;
+        if (activeDrawOverlayId) overlayStyleMap.set(activeDrawOverlayId, chosen);
       } catch (e) {
         activeDrawTool = null;
         activeDrawOverlayId = null;
@@ -968,11 +1408,17 @@
     function deleteSelectedOrLastDrawing() {
       if (selectedUserOverlayId) {
         try { chart.removeOverlay({ id: selectedUserOverlayId }); } catch (_) {}
+        overlayStyleMap.delete(selectedUserOverlayId);
         selectedUserOverlayId = null;
+        stylePopupOpen = false;
       } else {
         try {
           const all = chart.getOverlays({ groupId: "user_draw" }) || [];
-          if (all.length) chart.removeOverlay({ id: all[all.length - 1].id });
+          if (all.length) {
+            const lastId = all[all.length - 1].id;
+            chart.removeOverlay({ id: lastId });
+            overlayStyleMap.delete(lastId);
+          }
         } catch (_) {}
       }
       persistUserDrawings();
@@ -989,6 +1435,8 @@
     function clearUserDrawings() {
       cancelActiveDrawTool();
       selectedUserOverlayId = null;
+      stylePopupOpen = false;
+      overlayStyleMap.clear();
       try { chart.removeOverlay({ groupId: "user_draw" }); } catch (_) {}
       persistUserDrawings();
       syncControlsUi();
@@ -998,6 +1446,7 @@
       restoringDrawings = true;
       try {
         chart.removeOverlay({ groupId: "user_draw" });
+        overlayStyleMap.clear();
         const raw = localStorage.getItem(drawStorageKey());
         if (!raw) {
           userDrawCount = 0;
@@ -1007,6 +1456,7 @@
         if (!Array.isArray(saved)) return;
         saved.forEach(function (item) {
           if (!item || !item.name || !Array.isArray(item.points) || !item.points.length) return;
+          const savedStyle = sanitizeDrawStyle(item.style || drawStyle);
           const def = Object.assign(
             {
               name: item.name,
@@ -1014,10 +1464,14 @@
               lock: !!item.lock || drawingsLocked,
               mode: item.mode || "normal"
             },
-            makeUserOverlayHandlers(item.name)
+            makeUserOverlayHandlers(item.name, savedStyle)
           );
           if (item.extendData !== undefined) def.extendData = item.extendData;
-          try { chart.createOverlay(def); } catch (_) {}
+          try {
+            const id = chart.createOverlay(def);
+            const resolvedId = Array.isArray(id) ? id[0] : id;
+            if (resolvedId) overlayStyleMap.set(resolvedId, savedStyle);
+          } catch (_) {}
         });
         userDrawCount = saved.length;
       } catch (_) {
@@ -1026,9 +1480,9 @@
       }
     }
 
-    // --- On-chart TradingView-style UI (Top-right controls + Indicator Picker + Left Drawing Bar) ---
+    // --- On-chart TradingView-style UI (Top-right controls + Indicator Picker + Left Drawing Bar + Floating Style Popup) ---
     const root = el.parentElement || document.body;
-    ["kl-topbar", "kl-ind-panel", "kl-draw-toolbar"].forEach(function (id) {
+    ["kl-topbar", "kl-ind-panel", "kl-draw-toolbar", "kl-draw-style-popup"].forEach(function (id) {
       const old = document.getElementById(id);
       if (old) old.remove();
     });
@@ -1043,6 +1497,7 @@
     indBtn.addEventListener("click", function (e) {
       e.stopPropagation();
       indPanelOpen = !indPanelOpen;
+      if (indPanelOpen) stylePopupOpen = false;
       syncControlsUi();
     });
 
@@ -1053,7 +1508,10 @@
     drawToggleBtn.addEventListener("click", function (e) {
       e.stopPropagation();
       drawBarOpen = !drawBarOpen;
-      if (!drawBarOpen) cancelActiveDrawTool();
+      if (!drawBarOpen) {
+        cancelActiveDrawTool();
+        stylePopupOpen = false;
+      }
       applyAppearance();
       syncControlsUi();
     });
@@ -1127,6 +1585,26 @@
     KL_DRAW_TOOLS.forEach(function (t) {
       addDrawBtn(t[1], t[2], { "data-tool": t[0] }, function () { startDrawTool(t[0]); });
     });
+
+    // Style customization trigger button with live color dot
+    const styleBtn = document.createElement("button");
+    styleBtn.type = "button";
+    styleBtn.setAttribute("data-action", "style");
+    styleBtn.title = "Customize line thickness, color, style & opacity";
+    const styleDot = document.createElement("span");
+    styleDot.className = "kl-style-dot";
+    const styleLbl = document.createElement("span");
+    styleLbl.textContent = "Sty";
+    styleBtn.appendChild(styleDot);
+    styleBtn.appendChild(styleLbl);
+    styleBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      stylePopupOpen = !stylePopupOpen;
+      if (stylePopupOpen) indPanelOpen = false;
+      syncControlsUi();
+    });
+    drawBar.appendChild(styleBtn);
+
     const magBtn = addDrawBtn("Mag", "Magnet snap to OHLC", { "data-action": "magnet" }, function () {
       drawMagnet = !drawMagnet;
     });
@@ -1135,6 +1613,134 @@
     addDrawBtn("Clear", "Remove all drawings", { "data-action": "clear" }, clearUserDrawings);
     drawBar.style.display = "flex";
     root.appendChild(drawBar);
+
+    // Floating drawing customization popup (color, thickness, dash style, opacity)
+    const stylePopup = document.createElement("div");
+    stylePopup.id = "kl-draw-style-popup";
+    stylePopup.setAttribute("role", "dialog");
+    stylePopup.setAttribute("aria-label", "Drawing Style Customization");
+    stylePopup.addEventListener("click", function (e) { e.stopPropagation(); });
+
+    const dspHdr = document.createElement("div");
+    dspHdr.className = "kl-dsp-hdr";
+    const dspTitleWrap = document.createElement("div");
+    dspTitleWrap.style.display = "flex";
+    dspTitleWrap.style.alignItems = "center";
+    dspTitleWrap.style.gap = "6px";
+    const dspTitle = document.createElement("span");
+    dspTitle.textContent = "Drawing Style";
+    const dspTarget = document.createElement("span");
+    dspTarget.className = "kl-dsp-target";
+    dspTitleWrap.appendChild(dspTitle);
+    dspTitleWrap.appendChild(dspTarget);
+    const dspClose = document.createElement("button");
+    dspClose.type = "button";
+    dspClose.className = "kl-ind-close";
+    dspClose.textContent = "×";
+    dspClose.title = "Close";
+    dspClose.addEventListener("click", function () { stylePopupOpen = false; syncControlsUi(); });
+    dspHdr.appendChild(dspTitleWrap);
+    dspHdr.appendChild(dspClose);
+    stylePopup.appendChild(dspHdr);
+
+    // Color swatches row
+    const colorRow = document.createElement("div");
+    colorRow.className = "kl-dsp-row";
+    const colorLbl = document.createElement("div");
+    colorLbl.className = "kl-dsp-lbl";
+    colorLbl.textContent = "Color";
+    const swatchesWrap = document.createElement("div");
+    swatchesWrap.className = "kl-dsp-swatches";
+    DRAW_COLORS.forEach(function (hex) {
+      const sw = document.createElement("button");
+      sw.type = "button";
+      sw.className = "kl-dsp-swatch";
+      sw.style.background = hex;
+      sw.setAttribute("data-color", hex);
+      sw.title = hex;
+      sw.addEventListener("click", function (e) {
+        e.stopPropagation();
+        updateActiveDrawStyle({ color: hex });
+      });
+      swatchesWrap.appendChild(sw);
+    });
+    colorRow.appendChild(colorLbl);
+    colorRow.appendChild(swatchesWrap);
+    stylePopup.appendChild(colorRow);
+
+    // Line thickness row
+    const widthRow = document.createElement("div");
+    widthRow.className = "kl-dsp-row";
+    const widthLbl = document.createElement("div");
+    widthLbl.className = "kl-dsp-lbl";
+    widthLbl.textContent = "Thickness";
+    const widthsWrap = document.createElement("div");
+    widthsWrap.className = "kl-dsp-chips";
+    DRAW_WIDTHS.forEach(function (w) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "kl-dsp-chip";
+      btn.textContent = w + "px";
+      btn.setAttribute("data-width", String(w));
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        updateActiveDrawStyle({ size: w });
+      });
+      widthsWrap.appendChild(btn);
+    });
+    widthRow.appendChild(widthLbl);
+    widthRow.appendChild(widthsWrap);
+    stylePopup.appendChild(widthRow);
+
+    // Line style (Solid / Dashed) row
+    const dashRow = document.createElement("div");
+    dashRow.className = "kl-dsp-row";
+    const dashLbl = document.createElement("div");
+    dashLbl.className = "kl-dsp-lbl";
+    dashLbl.textContent = "Line Style";
+    const dashWrap = document.createElement("div");
+    dashWrap.className = "kl-dsp-chips";
+    [["solid", "Solid", false], ["dashed", "Dashed", true]].forEach(function (item) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "kl-dsp-chip";
+      btn.textContent = item[1];
+      btn.setAttribute("data-dash", item[0]);
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        updateActiveDrawStyle({ dashed: item[2] });
+      });
+      dashWrap.appendChild(btn);
+    });
+    dashRow.appendChild(dashLbl);
+    dashRow.appendChild(dashWrap);
+    stylePopup.appendChild(dashRow);
+
+    // Opacity slider row
+    const opRow = document.createElement("div");
+    opRow.className = "kl-dsp-row";
+    const opLbl = document.createElement("div");
+    opLbl.className = "kl-dsp-lbl";
+    const opText = document.createElement("span");
+    opText.textContent = "Opacity";
+    const opVal = document.createElement("span");
+    opLbl.appendChild(opText);
+    opLbl.appendChild(opVal);
+    const opRange = document.createElement("input");
+    opRange.type = "range";
+    opRange.className = "kl-dsp-range";
+    opRange.min = "10";
+    opRange.max = "100";
+    opRange.step = "5";
+    opRange.addEventListener("input", function (e) {
+      e.stopPropagation();
+      const pct = Math.max(10, Math.min(100, Number(opRange.value) || 100));
+      updateActiveDrawStyle({ opacity: pct / 100 });
+    });
+    opRow.appendChild(opLbl);
+    opRow.appendChild(opRange);
+    stylePopup.appendChild(opRow);
+    root.appendChild(stylePopup);
 
     function syncControlsUi() {
       const count = activeIndicators.size;
@@ -1145,6 +1751,26 @@
       drawToggleBtn.textContent = activeDrawTool ? "✎ Drawing" : "✎ Draw";
       drawToggleBtn.classList.toggle("active", drawBarOpen || !!activeDrawTool);
       drawBar.classList.toggle("collapsed", !drawBarOpen);
+
+      const st = currentEditableStyle();
+      styleDot.style.background = st.color;
+      styleDot.style.opacity = String(st.opacity);
+      styleBtn.classList.toggle("active", stylePopupOpen);
+      stylePopup.classList.toggle("open", stylePopupOpen);
+      dspTarget.textContent = selectedUserOverlayId ? "Selected" : "Default";
+      Array.prototype.forEach.call(swatchesWrap.querySelectorAll("button[data-color]"), function (sw) {
+        sw.classList.toggle("active", sw.getAttribute("data-color").toLowerCase() === st.color.toLowerCase());
+      });
+      Array.prototype.forEach.call(widthsWrap.querySelectorAll("button[data-width]"), function (wb) {
+        wb.classList.toggle("active", Number(wb.getAttribute("data-width")) === st.size);
+      });
+      Array.prototype.forEach.call(dashWrap.querySelectorAll("button[data-dash]"), function (db) {
+        const want = db.getAttribute("data-dash") === "dashed";
+        db.classList.toggle("active", want === !!st.dashed);
+      });
+      const opPct = Math.round(st.opacity * 100);
+      opRange.value = String(opPct);
+      opVal.textContent = opPct + "%";
 
       Array.prototype.forEach.call(indPanel.querySelectorAll("button[data-ind]"), function (b) {
         b.classList.toggle("active", activeIndicators.has(b.getAttribute("data-ind")));
@@ -1241,6 +1867,7 @@
           styles: { text: { color: "#FFFFFF", backgroundColor: m.color, borderColor: m.color }, line: { color: m.color } }
         });
       });
+      if (activeIndicators.has("VP")) syncVolumeProfileMainOverlays();
     }
 
     function applyAppearance() {
@@ -1325,8 +1952,9 @@
       }
     });
     el.addEventListener("click", function (e) {
-      if (indPanelOpen) {
+      if (indPanelOpen || stylePopupOpen) {
         indPanelOpen = false;
+        stylePopupOpen = false;
         syncControlsUi();
         return;
       }

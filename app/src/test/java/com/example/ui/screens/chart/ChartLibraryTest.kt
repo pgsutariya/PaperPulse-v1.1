@@ -62,6 +62,8 @@ class ChartLibraryTest {
         assertTrue("Candlekit should boot inside default TradingView Lightweight Charts", chartHtml.contains("""engineId === "lightweight" || engineId === "lightweight-candlekit""""))
         assertTrue("KLineCharts should expose the on-chart indicator picker", adapters.contains("kl-ind-panel"))
         assertTrue("KLineCharts should expose the interactive drawing toolbar", adapters.contains("kl-draw-toolbar"))
+        assertTrue("KLineCharts should expose the floating drawing style customization popup", adapters.contains("kl-draw-style-popup") && chartHtml.contains("#kl-draw-style-popup"))
+        assertTrue("KLineCharts should register the Volume Profile (VP) sub-pane with POC & HVN", adapters.contains("computeVolumeProfile") && adapters.contains("""name: "VP""""))
     }
 
     @Test

@@ -57,47 +57,68 @@ class DsZoneRetestEvaluator : StrategyEvaluator {
 
     override fun evaluate(context: SignalContext): TradeSignal? {
         val ltp = context.currentLtp.toDouble()
-        if (!(ltp > 0.0)) return null
+        if (!(ltp > 0.0) || context.realHistory.isEmpty()) return null
+        val session = ZoneSignals.sessionFor(context.candlesByTimeframe, context.segment, context.realHistory)
+
         for ((tf, preset) in plans) {
-            val (htf, itf, ltf) = ZoneSignals.mtfaFrames(preset, context.candlesByTimeframe, context.segment) { it in context.realHistory }
-                ?: continue
-            val hit = ZoneSignals.latestRetests(ltf, maxPriorTests = 0).firstOrNull { it.scoreBefore >= MIN_SCORE } ?: continue
-            val zone = hit.zone
-            val side = if (zone.isDemand) MtfaSide.BUY else MtfaSide.SHORT
-            val report = MtfaEngine.run(preset, htf, itf, ltf, side)
-            if (report.verdict != MtfaVerdict.STRONG && report.verdict != MtfaVerdict.MODERATE) continue
+            // Check LTF availability and fresh retests BEFORE resampling HTF/ITF frames.
+            val ltfA = session.analysis(tf) ?: continue
+            if (ltfA.candles.size < 30) continue
+            val hits = session.latestRetests(tf, maxPriorTests = 0)
+            if (hits.isEmpty()) continue
 
-            val plan = SupplyDemandZones.tradePlan(zone, 2.0)
-            if (!stillTradeable(plan.isLong, ltp, plan.entry, plan.stop, plan.risk)) continue
-            val sign = if (plan.isLong) 1.0 else -1.0
-            val t1 = plan.entry + sign * 2.0 * plan.risk
-            val t2 = plan.entry + sign * 3.0 * plan.risk
+            var htfA: MtfaEngine.FrameAnalysis? = null
+            var itfA: MtfaEngine.FrameAnalysis? = null
+            var loadedHigher = false
 
-            val confidence = if (report.verdict == MtfaVerdict.STRONG && hit.scoreBefore >= 6.0) SignalConfidence.HIGH else SignalConfidence.MEDIUM
-            val score = SupplyDemandZones.formatScore(hit.scoreBefore)
-            return TradeSignal(
-                id = "DSZ_${context.symbol}_${tf.name}_${zone.startTimeMillis}_${if (plan.isLong) "L" else "S"}",
-                symbol = context.symbol,
-                segment = context.segment,
-                strategy = strategy,
-                direction = if (plan.isLong) SignalDirection.LONG else SignalDirection.SHORT,
-                timeframe = tf,
-                entryPrice = bd(plan.entry),
-                stopLoss = bd(plan.stop),
-                target1 = bd(t1),
-                target2 = bd(t2),
-                riskRewardRatio = 2.0,
-                confidence = confidence,
-                reasons = buildList {
-                    add("First retest of a fresh ${zone.pattern.label} ${zone.pattern.contextLabel} ${if (zone.isDemand) "demand" else "supply"} zone on ${MtfaEngine.frameLabel(tf)} ($score/7 when fresh)")
-                    add("Zone ${MtfaEngine.fmt(zone.bottom)}–${MtfaEngine.fmt(zone.top)}; stop beyond the distal line")
-                    add("MTFA ${preset.name} (${preset.framesLabel}): ${report.verdict.label}")
-                    report.steps.take(2).forEach { add("${it.title}: ${it.label}") }
-                },
-                generatedAt = context.now,
-                expiresAt = expiryFor(tf, context.now),
-                instrumentType = context.instrumentType
-            )
+            for (hit in hits) {
+                if (hit.scoreBefore < MIN_SCORE) break // hits are sorted by scoreBefore descending
+                val zone = hit.zone
+                val plan = SupplyDemandZones.tradePlan(zone, 2.0)
+                if (!stillTradeable(plan.isLong, ltp, plan.entry, plan.stop, plan.risk)) continue
+
+                if (!loadedHigher) {
+                    htfA = session.analysis(preset.higher)
+                    itfA = session.analysis(preset.intermediate)
+                    loadedHigher = true
+                }
+                val htf = htfA ?: break
+                val itf = itfA ?: break
+
+                val side = if (zone.isDemand) MtfaSide.BUY else MtfaSide.SHORT
+                val report = MtfaEngine.analyseSide(preset, htf, itf, ltfA, side)
+                if (report.verdict != MtfaVerdict.STRONG && report.verdict != MtfaVerdict.MODERATE) continue
+
+                val sign = if (plan.isLong) 1.0 else -1.0
+                val t1 = plan.entry + sign * 2.0 * plan.risk
+                val t2 = plan.entry + sign * 3.0 * plan.risk
+
+                val confidence = if (report.verdict == MtfaVerdict.STRONG && hit.scoreBefore >= 6.0) SignalConfidence.HIGH else SignalConfidence.MEDIUM
+                val score = SupplyDemandZones.formatScore(hit.scoreBefore)
+                return TradeSignal(
+                    id = "DSZ_${context.symbol}_${tf.name}_${zone.startTimeMillis}_${if (plan.isLong) "L" else "S"}",
+                    symbol = context.symbol,
+                    segment = context.segment,
+                    strategy = strategy,
+                    direction = if (plan.isLong) SignalDirection.LONG else SignalDirection.SHORT,
+                    timeframe = tf,
+                    entryPrice = bd(plan.entry),
+                    stopLoss = bd(plan.stop),
+                    target1 = bd(t1),
+                    target2 = bd(t2),
+                    riskRewardRatio = 2.0,
+                    confidence = confidence,
+                    reasons = buildList {
+                        add("First retest of a fresh ${zone.pattern.label} ${zone.pattern.contextLabel} ${if (zone.isDemand) "demand" else "supply"} zone on ${MtfaEngine.frameLabel(tf)} ($score/7 when fresh)")
+                        add("Zone ${MtfaEngine.fmt(zone.bottom)}–${MtfaEngine.fmt(zone.top)}; stop beyond the distal line")
+                        add("MTFA ${preset.name} (${preset.framesLabel}): ${report.verdict.label}")
+                        report.steps.take(2).forEach { add("${it.title}: ${it.label}") }
+                    },
+                    generatedAt = context.now,
+                    expiresAt = expiryFor(tf, context.now),
+                    instrumentType = context.instrumentType
+                )
+            }
         }
         return null
     }
@@ -122,17 +143,24 @@ class MtfaSetupEvaluator : StrategyEvaluator {
 
     override fun evaluate(context: SignalContext): TradeSignal? {
         val ltp = context.currentLtp.toDouble()
-        if (!(ltp > 0.0)) return null
+        if (!(ltp > 0.0) || context.realHistory.isEmpty()) return null
+        val session = ZoneSignals.sessionFor(context.candlesByTimeframe, context.segment, context.realHistory)
+
         var best: Pair<MtfaPreset, MtfaReport>? = null
         for (preset in presets) {
-            val (htf, itf, ltf) = ZoneSignals.mtfaFrames(preset, context.candlesByTimeframe, context.segment) { it in context.realHistory }
-                ?: continue
+            val htf = session.analysis(preset.higher) ?: continue
+            val itf = session.analysis(preset.intermediate) ?: continue
+            val ltf = session.analysis(preset.lower) ?: continue
             val report = MtfaEngine.run(preset, htf, itf, ltf, MtfaSide.BOTH)
-            if (report.verdict != MtfaVerdict.STRONG) continue
-            val levels = report.levels ?: continue
-            val long = report.side == MtfaSide.BUY
-            if (!stillTradeable(long, ltp, levels.entry, levels.stop, levels.risk)) continue
-            if (best == null || report.points > best.second.points) best = preset to report
+            val candidate = pickTradeableStrong(report, ltp) ?: continue
+            val prev = best?.second
+            if (prev == null ||
+                candidate.points > prev.points ||
+                (candidate.points == prev.points &&
+                    (candidate.levels?.rewardToRisk ?: 0.0) > (prev.levels?.rewardToRisk ?: 0.0))
+            ) {
+                best = preset to candidate
+            }
         }
         val (preset, report) = best ?: return null
         val levels = report.levels ?: return null
@@ -164,5 +192,15 @@ class MtfaSetupEvaluator : StrategyEvaluator {
             expiresAt = expiryFor(preset.lower, context.now),
             instrumentType = context.instrumentType
         )
+    }
+
+    private fun pickTradeableStrong(report: MtfaReport, ltp: Double): MtfaReport? {
+        fun eligible(r: MtfaReport?): MtfaReport? {
+            if (r == null || r.verdict != MtfaVerdict.STRONG) return null
+            val levels = r.levels ?: return null
+            val long = r.side == MtfaSide.BUY
+            return r.takeIf { stillTradeable(long, ltp, levels.entry, levels.stop, levels.risk) }
+        }
+        return eligible(report) ?: eligible(report.alternate)
     }
 }

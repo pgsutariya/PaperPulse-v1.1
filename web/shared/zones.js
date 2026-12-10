@@ -112,6 +112,17 @@
     const zones = [];
     if (n < 3) return zones;
     const cls = candles.map(classify);
+    const suffixMinClose = new Float64Array(n);
+    const suffixMaxClose = new Float64Array(n);
+    let runMin = Infinity;
+    let runMax = -Infinity;
+    for (let idx = n - 1; idx >= 0; idx--) {
+      const cl = candles[idx].close;
+      if (cl < runMin) runMin = cl;
+      if (cl > runMax) runMax = cl;
+      suffixMinClose[idx] = runMin;
+      suffixMaxClose[idx] = runMax;
+    }
 
     for (let i = 1; i < n; i++) {
       const legIn = i - 1;
@@ -187,27 +198,26 @@
       }
       if (!(demand ? proximal > distal : proximal < distal)) continue;
 
-      // Tests and breaks after the leg-out.
+      const after = legOutEnd + 1;
+      if (after < n && (demand ? suffixMinClose[after] < distal : suffixMaxClose[after] > distal)) continue;
+
+      // Tests after the leg-out (broken zones already rejected in O(1) above).
       let tests = 0;
       let inside = false;
-      let broken = false;
       let lastTestIndex = -1;
-      for (let t = legOutEnd + 1; t < n; t++) {
+      for (let t = after; t < n; t++) {
         const c = candles[t];
-        if (demand ? c.close < distal : c.close > distal) {
-          broken = true;
-          break;
-        }
         const touches = demand ? bodyBottom(c) <= proximal : bodyTop(c) >= proximal;
         if (!inside && touches) {
           tests++;
+          if (tests > maxTests) break;
           inside = true;
           lastTestIndex = t;
         } else if (inside && (demand ? c.low > proximal : c.high < proximal)) {
           inside = false;
         }
       }
-      if (broken || tests > maxTests) continue;
+      if (tests > maxTests) continue;
 
       const score = {
         freshness: freshnessPoints(tests),
@@ -497,9 +507,9 @@
 
   /**
    * One side of an MTFA read. data = { htf, itf, ltf } candle arrays for the preset's three
-   * frames; side "buy" or "short".
+   * frames; side "buy" or "short". Optional `cache` reuses zone/trend results across buy & short.
    */
-  function analyseSide(preset, data, side) {
+  function analyseSide(preset, data, side, cache) {
     const kind = side === "buy" ? "demand" : "supply";
     const opposite = side === "buy" ? "supply" : "demand";
     const steps = [];
@@ -514,23 +524,27 @@
     }
     const price = data.ltf[data.ltf.length - 1].close;
 
-    const htfZones = detectZones(data.htf);
+    const htfZones = (cache && cache.htfZones) || detectZones(data.htf);
+    if (cache) cache.htfZones = htfZones;
     const location = locate(htfZones, price, kind);
     steps.push({ title: `Location · ${hName}`, status: location.status, label: location.label, detail: location.detail });
 
-    const t = trendOf(data.itf);
+    const t = (cache && cache.itfTrend) || trendOf(data.itf);
+    if (cache) cache.itfTrend = t;
     const aligned = side === "buy" ? t.trend === "up" : t.trend === "down";
     const trendStatus = aligned ? "Pass" : t.trend === "sideways" ? "Caution" : "Fail";
     steps.push({ title: `Trend · ${iName}`, status: trendStatus, label: t.trend === "up" ? "Up" : t.trend === "down" ? "Down" : "Sideways", detail: t.basis + "." });
 
-    const ltfZones = detectZones(data.ltf);
+    const ltfZones = (cache && cache.ltfZones) || detectZones(data.ltf);
+    if (cache) cache.ltfZones = ltfZones;
     const candidates = nearestZones(ltfZones, price, kind, { maxTests: 1 });
     const zone = candidates[0];
     if (!zone) {
       steps.push({ title: `Entry zone · ${lName}`, status: "Fail", label: "None", detail: `No fresh or once-tested ${kind} zone on ${lName} on the right side of price.` });
       return noSetup(preset, side, `No ${kind} zone on ${lName} to enter from.`, steps, price);
     }
-    const itfZones = detectZones(data.itf);
+    const itfZones = (cache && cache.itfZones) || detectZones(data.itf);
+    if (cache) cache.itfZones = itfZones;
     const coinciding = overlapKind(zone, htfZones.concat(itfZones).filter((z) => z.kind === kind));
     steps.push({
       title: `Entry zone · ${lName}`,
@@ -626,9 +640,10 @@
   function runMtfa(presetId, data, side) {
     const preset = presetById(presetId);
     if (!preset) throw new Error(`Unknown MTFA preset ${presetId}`);
-    if (side === "buy" || side === "short") return Object.assign(analyseSide(preset, data, side), { analysedAt: Date.now() });
-    const buy = analyseSide(preset, data, "buy");
-    const short = analyseSide(preset, data, "short");
+    const cache = {};
+    if (side === "buy" || side === "short") return Object.assign(analyseSide(preset, data, side, cache), { analysedAt: Date.now() });
+    const buy = analyseSide(preset, data, "buy", cache);
+    const short = analyseSide(preset, data, "short", cache);
     const best = short.points > buy.points ? short : buy;
     const other = best === buy ? short : buy;
     return Object.assign({}, best, { alternate: other, analysedAt: Date.now() });

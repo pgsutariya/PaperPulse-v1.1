@@ -80,6 +80,11 @@ object MtfaEngine {
         return out
     }
 
+    internal class FrameAnalysis(val candles: List<Candle>) {
+        val zones: List<SupplyDemandZone> by lazy(LazyThreadSafetyMode.NONE) { SupplyDemandZones.detect(candles) }
+        val trend: TrendRead by lazy(LazyThreadSafetyMode.NONE) { trendOf(candles) }
+    }
+
     private data class Pivot(val index: Int, val price: Double)
 
     private fun swings(candles: List<Candle>, span: Int): Pair<List<Pivot>, List<Pivot>> {
@@ -88,13 +93,17 @@ object MtfaEngine {
         for (i in span until candles.size - span) {
             var isHigh = true
             var isLow = true
+            val hi = candles[i].high
+            val lo = candles[i].low
             for (j in i - span..i + span) {
                 if (j == i) continue
-                if (if (j < i) candles[j].high >= candles[i].high else candles[j].high > candles[i].high) isHigh = false
-                if (if (j < i) candles[j].low <= candles[i].low else candles[j].low < candles[i].low) isLow = false
+                val c = candles[j]
+                if (isHigh && (if (j < i) c.high >= hi else c.high > hi)) isHigh = false
+                if (isLow && (if (j < i) c.low <= lo else c.low < lo)) isLow = false
+                if (!isHigh && !isLow) break
             }
-            if (isHigh) highs += Pivot(i, candles[i].high)
-            if (isLow) lows += Pivot(i, candles[i].low)
+            if (isHigh) highs += Pivot(i, hi)
+            if (isLow) lows += Pivot(i, lo)
         }
         return highs to lows
     }
@@ -130,21 +139,62 @@ object MtfaEngine {
 
     private fun pct1(v: Double) = String.format(Locale.US, "%.1f", v)
 
-    private fun overlapKind(inner: SupplyDemandZone, outers: List<SupplyDemandZone>): String {
+    private fun overlapKindForKind(
+        inner: SupplyDemandZone,
+        htfZones: List<SupplyDemandZone>,
+        itfZones: List<SupplyDemandZone>,
+        kind: SdZoneKind
+    ): String {
         var partly = false
-        for (o in outers) {
-            if (inner.bottom >= o.bottom && inner.top <= o.top) return "Fully coinciding"
-            if (inner.top >= o.bottom && inner.bottom <= o.top) partly = true
+        val innerBot = inner.bottom
+        val innerTop = inner.top
+        for (i in htfZones.indices) {
+            val o = htfZones[i]
+            if (o.kind != kind) continue
+            if (innerBot >= o.bottom && innerTop <= o.top) return "Fully coinciding"
+            if (innerTop >= o.bottom && innerBot <= o.top) partly = true
+        }
+        for (i in itfZones.indices) {
+            val o = itfZones[i]
+            if (o.kind != kind) continue
+            if (innerBot >= o.bottom && innerTop <= o.top) return "Fully coinciding"
+            if (innerTop >= o.bottom && innerBot <= o.top) partly = true
         }
         return if (partly) "Partly coinciding" else "Non-coinciding"
+    }
+
+    private fun nearestBlocker(
+        itfZones: List<SupplyDemandZone>,
+        ltfZones: List<SupplyDemandZone>,
+        opposite: SdZoneKind,
+        buy: Boolean,
+        entry: Double,
+        target: Double
+    ): SupplyDemandZone? {
+        var best: SupplyDemandZone? = null
+        fun scan(list: List<SupplyDemandZone>) {
+            for (i in list.indices) {
+                val z = list[i]
+                if (z.kind != opposite) continue
+                val p = z.proximal
+                val between = if (buy) p > entry && p < target else p < entry && p > target
+                if (!between) continue
+                if (best == null || (if (buy) p < best!!.proximal else p > best!!.proximal)) {
+                    best = z
+                }
+            }
+        }
+        scan(itfZones)
+        scan(ltfZones)
+        return best
     }
 
     private data class Location(val status: MtfaStatus, val label: String, val detail: String)
 
     private fun locate(htfZones: List<SupplyDemandZone>, price: Double, want: SdZoneKind): Location {
         val opposite = if (want == SdZoneKind.DEMAND) SdZoneKind.SUPPLY else SdZoneKind.DEMAND
-        val own = SupplyDemandZones.nearest(htfZones, price, want, maxTests = 2).firstOrNull()
-        val other = SupplyDemandZones.nearest(htfZones, price, opposite, maxTests = 2).firstOrNull()
+        val own = SupplyDemandZones.nearestOne(htfZones, price, want, maxTests = 2)
+        val other = SupplyDemandZones.nearestOne(htfZones, price, opposite, maxTests = 2)
         val word = if (want == SdZoneKind.DEMAND) "demand" else "supply"
         val otherWord = if (want == SdZoneKind.DEMAND) "supply" else "demand"
         if (own != null && (SupplyDemandZones.isInside(own, price) || SupplyDemandZones.distancePct(own, price) <= 1.0)) {
@@ -177,7 +227,16 @@ object MtfaEngine {
         warnings: List<String> = emptyList()
     ) = MtfaReport(preset, side, MtfaVerdict.NO_SETUP, -1, reason, price, null, null, null, steps, warnings)
 
-    fun analyseSide(preset: MtfaPreset, htf: List<Candle>, itf: List<Candle>, ltf: List<Candle>, side: MtfaSide): MtfaReport {
+    fun analyseSide(preset: MtfaPreset, htf: List<Candle>, itf: List<Candle>, ltf: List<Candle>, side: MtfaSide): MtfaReport =
+        analyseSide(preset, FrameAnalysis(htf), FrameAnalysis(itf), FrameAnalysis(ltf), side)
+
+    internal fun analyseSide(
+        preset: MtfaPreset,
+        htfA: FrameAnalysis,
+        itfA: FrameAnalysis,
+        ltfA: FrameAnalysis,
+        side: MtfaSide
+    ): MtfaReport {
         require(side != MtfaSide.BOTH)
         val buy = side == MtfaSide.BUY
         val kind = if (buy) SdZoneKind.DEMAND else SdZoneKind.SUPPLY
@@ -185,19 +244,20 @@ object MtfaEngine {
         val hName = frameLabel(preset.higher)
         val iName = frameLabel(preset.intermediate)
         val lName = frameLabel(preset.lower)
-        val steps = ArrayList<MtfaStep>()
+        val steps = ArrayList<MtfaStep>(4)
         val warnings = ArrayList<String>()
 
-        for ((list, name, need) in listOf(Triple(htf, hName, MIN_HTF), Triple(itf, iName, MIN_ITF), Triple(ltf, lName, MIN_LTF))) {
-            if (list.size < need) return noSetup(preset, side, "Not enough $name candles (${list.size} of $need needed).", steps)
-        }
-        val price = ltf.last().close
+        if (htfA.candles.size < MIN_HTF) return noSetup(preset, side, "Not enough $hName candles (${htfA.candles.size} of $MIN_HTF needed).", steps)
+        if (itfA.candles.size < MIN_ITF) return noSetup(preset, side, "Not enough $iName candles (${itfA.candles.size} of $MIN_ITF needed).", steps)
+        if (ltfA.candles.size < MIN_LTF) return noSetup(preset, side, "Not enough $lName candles (${ltfA.candles.size} of $MIN_LTF needed).", steps)
 
-        val htfZones = SupplyDemandZones.detect(htf)
+        val price = ltfA.candles.last().close
+
+        val htfZones = htfA.zones
         val location = locate(htfZones, price, kind)
         steps += MtfaStep("Location · $hName", location.status, location.label, location.detail)
 
-        val t = trendOf(itf)
+        val t = itfA.trend
         val aligned = if (buy) t.trend == TrendRead.Trend.UP else t.trend == TrendRead.Trend.DOWN
         val trendStatus = when {
             aligned -> MtfaStatus.PASS
@@ -206,15 +266,15 @@ object MtfaEngine {
         }
         steps += MtfaStep("Trend · $iName", trendStatus, t.trend.label, t.basis + ".")
 
-        val ltfZones = SupplyDemandZones.detect(ltf)
-        val zone = SupplyDemandZones.nearest(ltfZones, price, kind, maxTests = 1).firstOrNull()
+        val ltfZones = ltfA.zones
+        val zone = SupplyDemandZones.nearestOne(ltfZones, price, kind, maxTests = 1)
         val kindWord = if (buy) "demand" else "supply"
         if (zone == null) {
             steps += MtfaStep("Entry zone · $lName", MtfaStatus.FAIL, "None", "No fresh or once-tested $kindWord zone on $lName on the right side of price.")
             return noSetup(preset, side, "No $kindWord zone on $lName to enter from.", steps, price)
         }
-        val itfZones = SupplyDemandZones.detect(itf)
-        val coinciding = overlapKind(zone, (htfZones + itfZones).filter { it.kind == kind })
+        val itfZones = itfA.zones
+        val coinciding = overlapKindForKind(zone, htfZones, itfZones, kind)
         val zoneStatus = when {
             zone.score.total >= 5.0 -> MtfaStatus.PASS
             zone.score.total >= 3.5 -> MtfaStatus.CAUTION
@@ -228,11 +288,7 @@ object MtfaEngine {
         )
 
         val plan = SupplyDemandZones.tradePlan(zone, 2.0)
-        val blocker = (itfZones + ltfZones)
-            .filter { it.kind == opposite }
-            .filter { if (buy) it.proximal > plan.entry && it.proximal < plan.target else it.proximal < plan.entry && it.proximal > plan.target }
-            .let { list -> if (buy) list.sortedBy { it.proximal } else list.sortedByDescending { it.proximal } }
-            .firstOrNull()
+        val blocker = nearestBlocker(itfZones, ltfZones, opposite, buy, plan.entry, plan.target)
         var target = plan.target
         var rr = 2.0
         if (blocker != null) {
@@ -299,10 +355,19 @@ object MtfaEngine {
     }
 
     /** With [MtfaSide.BOTH] the better side is returned and the other kept as `alternate`. */
-    fun run(preset: MtfaPreset, htf: List<Candle>, itf: List<Candle>, ltf: List<Candle>, side: MtfaSide): MtfaReport {
-        if (side != MtfaSide.BOTH) return analyseSide(preset, htf, itf, ltf, side)
-        val buy = analyseSide(preset, htf, itf, ltf, MtfaSide.BUY)
-        val short = analyseSide(preset, htf, itf, ltf, MtfaSide.SHORT)
+    fun run(preset: MtfaPreset, htf: List<Candle>, itf: List<Candle>, ltf: List<Candle>, side: MtfaSide): MtfaReport =
+        run(preset, FrameAnalysis(htf), FrameAnalysis(itf), FrameAnalysis(ltf), side)
+
+    internal fun run(
+        preset: MtfaPreset,
+        htfA: FrameAnalysis,
+        itfA: FrameAnalysis,
+        ltfA: FrameAnalysis,
+        side: MtfaSide
+    ): MtfaReport {
+        if (side != MtfaSide.BOTH) return analyseSide(preset, htfA, itfA, ltfA, side)
+        val buy = analyseSide(preset, htfA, itfA, ltfA, MtfaSide.BUY)
+        val short = analyseSide(preset, htfA, itfA, ltfA, MtfaSide.SHORT)
         val best = if (short.points > buy.points) short else buy
         val other = if (best === buy) short else buy
         return best.copy(alternate = other)
