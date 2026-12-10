@@ -4,8 +4,26 @@
     {
       "name": "paperpulse-web",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "4173", "--directory", "web"],
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "4173",
+        "--directory",
+        "web"
+      ],
       "port": 4173
+    },
+    {
+      "name": "chart-assets",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "4174",
+        "--directory",
+        "app/src/main/assets"
+      ],
+      "port": 4174
     }
   ]
 }

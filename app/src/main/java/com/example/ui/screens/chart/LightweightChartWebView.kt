@@ -1,7 +1,18 @@
 package com.example.ui.screens.chart
 
+import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import android.view.MotionEvent
+import android.view.View
+import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,16 +32,22 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.domain.chart.CamarillaLevels
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.ExoticChartType
@@ -38,21 +55,41 @@ import com.example.domain.chart.FibonacciLevels
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.model.MarketSegment
 import com.example.domain.signal.Candle
+import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.signal.Timeframe
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceSmall
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
 
+/** Time zone the chart labels its axis in when the caller does not name one; IST, as everywhere else. */
+const val DEFAULT_CHART_TIME_ZONE = "Asia/Kolkata"
+
 /**
- * Pure WebView wrapper around `file:///android_asset/chart.html` (TradingView Lightweight Charts).
+ * How long the page may take to report a built chart before the native canvas takes over. A local
+ * asset normally reports in well under a second; this only has to outlast a cold WebView start.
+ */
+private const val CHART_READY_TIMEOUT_MS = 8_000L
+
+/**
+ * TradingView Lightweight Charts (v5, bundled in `app/src/main/assets`) in a WebView, with the
+ * native canvas as an automatic fallback.
  *
- * Gesture dead-zone prevention rules:
- * - Renders ONLY the WebView with ZERO Compose overlays on top of its touch surface.
- * - Must be placed inside a fixed-height container (e.g. `Modifier.fillMaxWidth().height(360.dp)`),
- *   NEVER inside a `verticalScroll` Column.
- * - Crosshair OHLC readouts are emitted via [bridge.crosshairState] and rendered in
- *   [ChartOhlcHeaderRow] ABOVE the chart.
+ * The app moved off this WebView once before, because a WebView chart could come up black. So it
+ * now keeps watching: if the page reports that it could not build a chart, never reports in at
+ * all, the WebView cannot be created, or its renderer process dies, this composable draws
+ * [NativeFinancialChartCanvas] with the same data instead. Users get a chart either way.
+ *
+ * Gesture rules, unchanged from the original wrapper:
+ * - nothing from Compose is drawn over the WebView's touch surface;
+ * - it needs a fixed-height container, never a `verticalScroll` Column;
+ * - the crosshair OHLC readout comes out through [PaperPulseBridgeImpl.crosshairState] and is drawn
+ *   by [ChartOhlcHeaderRow] above the chart.
+ *
+ * Licence: Lightweight Charts is Apache-2.0. Its NOTICE ships as
+ * `assets/LIGHTWEIGHT_CHARTS_NOTICE.txt`, and the page keeps the library's attribution logo, which
+ * links to tradingview.com, switched on.
  */
 @Composable
 fun LightweightChartWebView(
@@ -69,6 +106,13 @@ fun LightweightChartWebView(
     fibonacciLevels: FibonacciLevels? = null,
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     trendikaterrTtc: TrendikaterrTtcResult? = null,
+    tradeLines: List<GoChartTradeLine> = emptyList(),
+    chartStyle: LightweightChartStyle = LightweightChartStyle.CANDLES,
+    heikinAshi: Boolean = false,
+    logScale: Boolean = false,
+    magnetCrosshair: Boolean = false,
+    timeZoneId: String = DEFAULT_CHART_TIME_ZONE,
+    watermark: String = "",
     fitContentSignal: Int = 0,
     bridge: PaperPulseBridgeImpl,
     webViewTestTag: String = "lightweight_chart_webview",
@@ -77,15 +121,291 @@ fun LightweightChartWebView(
         .height(360.dp)
 ) {
     val isDark = LocalTradingColors.current.isDark
+    val status by bridge.status.collectAsState()
 
-    LaunchedEffect(bridge) {
-        bridge.onChartReady()
+    if (status == ChartRenderStatus.FAILED) {
+        NativeChartFallback(
+            candles = candles,
+            isDark = isDark,
+            chartStyle = when {
+                heikinAshi -> GoChartStyle.HEIKIN_ASHI
+                chartStyle == LightweightChartStyle.AREA -> GoChartStyle.LINE
+                else -> GoChartStyle.CANDLES
+            },
+            sma20 = sma20,
+            showSma20 = showSma20,
+            showVolume = showVolume,
+            showRenkoTrail = showRenkoTrail,
+            renkoBullLine = renkoBullLine,
+            renkoBearLine = renkoBearLine,
+            priceLines = priceLines,
+            zoneBoxes = zoneBoxes,
+            camarillaLevels = camarillaLevels,
+            fibonacciLevels = fibonacciLevels,
+            engineeredLiquidity = engineeredLiquidity,
+            trendikaterrTtc = trendikaterrTtc,
+            tradeLines = tradeLines,
+            fitContentSignal = fitContentSignal,
+            bridge = bridge,
+            modifier = modifier.testTag(webViewTestTag)
+        )
+        return
     }
 
+    // Heikin-Ashi is ordinary candles over transformed bars. Volume and timestamps are the real ones.
+    val displayCandles = remember(candles, heikinAshi) {
+        if (!heikinAshi) {
+            candles
+        } else {
+            TechnicalIndicators.heikinAshi(candles).mapIndexed { i, ha ->
+                Candle(ha.timestamp, ha.open, ha.high, ha.low, ha.close, candles[i].volume)
+            }
+        }
+    }
+    val overlays = remember(candles, isDark, camarillaLevels, fibonacciLevels, engineeredLiquidity, trendikaterrTtc, tradeLines) {
+        LightweightChartOverlays.build(
+            candles = candles,
+            isDark = isDark,
+            camarilla = camarillaLevels,
+            fibonacci = fibonacciLevels,
+            liquidity = engineeredLiquidity,
+            trendikaterr = trendikaterrTtc,
+            tradeLines = tradeLines
+        )
+    }
+
+    val dataScript = remember(displayCandles, sma20, showSma20, showVolume, showRenkoTrail, renkoBullLine, renkoBearLine) {
+        buildString {
+            appendLine(LightweightChartJsCommands.setCandlesJs(LightweightChartJsCommands.candlesJson(displayCandles)))
+            appendLine(
+                LightweightChartJsCommands.setSma20Js(
+                    if (showSma20) LightweightChartJsCommands.lineSeriesJson(displayCandles, sma20) else "[]"
+                )
+            )
+            appendLine(
+                LightweightChartJsCommands.setVolumeJs(
+                    if (showVolume) LightweightChartJsCommands.volumeJson(displayCandles) else "[]"
+                )
+            )
+            appendLine(
+                LightweightChartJsCommands.setRenkoTrailJs(
+                    if (showRenkoTrail) LightweightChartJsCommands.lineSeriesJson(displayCandles, renkoBullLine) else "[]",
+                    if (showRenkoTrail) LightweightChartJsCommands.lineSeriesJson(displayCandles, renkoBearLine) else "[]"
+                )
+            )
+            appendLine(
+                LightweightChartJsCommands.setVisibilityJs(
+                    LightweightChartJsCommands.visibilityJson(sma20 = showSma20, volume = showVolume, renko = showRenkoTrail)
+                )
+            )
+        }
+    }
+    val overlayScript = remember(overlays, priceLines, zoneBoxes) {
+        buildString {
+            appendLine(LightweightChartJsCommands.clearOverlaysJs())
+            (priceLines + overlays.priceLines).forEach { appendLine(LightweightChartJsCommands.addPriceLineJs(it)) }
+            (zoneBoxes + overlays.zoneBoxes).forEach { appendLine(LightweightChartJsCommands.addZoneBoxJs(it)) }
+            appendLine(LightweightChartJsCommands.setLineOverlaysJs(LightweightChartJsCommands.lineOverlaysJson(overlays.lineOverlays)))
+            appendLine(LightweightChartJsCommands.setMarkersJs(LightweightChartJsCommands.markersJson(overlays.markers)))
+        }
+    }
+    val appearanceScript = remember(isDark, chartStyle, logScale, magnetCrosshair, timeZoneId, watermark) {
+        buildString {
+            appendLine(LightweightChartJsCommands.setThemeJs(isDark))
+            appendLine(LightweightChartJsCommands.setTimeZoneJs(timeZoneId))
+            appendLine(LightweightChartJsCommands.setChartStyleJs(chartStyle))
+            appendLine(LightweightChartJsCommands.setLogScaleJs(logScale))
+            appendLine(LightweightChartJsCommands.setMagnetJs(magnetCrosshair))
+            appendLine(LightweightChartJsCommands.setWatermarkJs(watermark))
+        }
+    }
+
+    // The page registers with one bridge when it is created and reports only to that one. If the
+    // caller hands over a different bridge, a fresh page is the only way it will ever hear "ready".
+    key(bridge) {
+        LightweightChartWebViewSurface(
+            bridge = bridge,
+            isDark = isDark,
+            appearanceScript = appearanceScript,
+            dataScript = dataScript,
+            overlayScript = overlayScript,
+            fitContentSignal = fitContentSignal,
+            modifier = modifier.testTag(webViewTestTag)
+        )
+    }
+}
+
+/**
+ * The WebView itself. Three scripts are pushed separately so that a tick, which changes only the
+ * data, does not also re-send every overlay and appearance setting.
+ */
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+@Composable
+private fun LightweightChartWebViewSurface(
+    bridge: PaperPulseBridgeImpl,
+    isDark: Boolean,
+    appearanceScript: String,
+    dataScript: String,
+    overlayScript: String,
+    fitContentSignal: Int,
+    modifier: Modifier
+) {
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var isPageLoaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isPageLoaded, appearanceScript) {
+        if (isPageLoaded) webViewRef?.evaluateJavascript(appearanceScript, null)
+    }
+    LaunchedEffect(isPageLoaded, dataScript) {
+        if (isPageLoaded) webViewRef?.evaluateJavascript(dataScript, null)
+    }
+    LaunchedEffect(isPageLoaded, overlayScript) {
+        if (isPageLoaded) webViewRef?.evaluateJavascript(overlayScript, null)
+    }
+    LaunchedEffect(isPageLoaded, fitContentSignal) {
+        if (isPageLoaded && fitContentSignal > 0) {
+            webViewRef?.evaluateJavascript(LightweightChartJsCommands.fitContentJs(), null)
+        }
+    }
+
+    // A page that never reports a built chart is treated exactly like one that reports failure.
+    LaunchedEffect(bridge) {
+        delay(CHART_READY_TIMEOUT_MS)
+        if (bridge.status.value == ChartRenderStatus.LOADING) {
+            Log.w(CHART_LOG_TAG, "Lightweight Charts page did not report ready; using the native chart")
+            bridge.markFailed()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.let { wv ->
+                wv.removeJavascriptInterface("PaperPulseBridge")
+                wv.stopLoading()
+                wv.destroy()
+            }
+            webViewRef = null
+        }
+    }
+
+    val background = if (isDark) "#0B1220" else "#F8FAFC"
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            val created = runCatching { WebView(context) }.getOrElse { error ->
+                // No WebView provider, or it failed to initialise: nothing to show here.
+                Log.w(CHART_LOG_TAG, "WebView unavailable; using the native chart", error)
+                bridge.markFailed()
+                return@AndroidView View(context)
+            }
+            created.apply {
+                // Painted before the page loads, so the first frame is the chart background rather
+                // than a white or black flash.
+                setBackgroundColor(android.graphics.Color.parseColor(background))
+                isFocusable = true
+                isFocusableInTouchMode = true
+                isClickable = true
+                isLongClickable = true
+                overScrollMode = View.OVER_SCROLL_NEVER
+
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                // chart.html holds the `PaperPulseBridge` interface, so it gets nothing it does not
+                // need: no navigation, windows, cleartext, geolocation or file/content access. The
+                // bundled assets load regardless, since file:///android_asset is always readable.
+                settings.allowFileAccess = false
+                settings.databaseEnabled = false
+                settings.allowContentAccess = false
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                settings.setGeolocationEnabled(false)
+                settings.javaScriptCanOpenWindowsAutomatically = false
+                settings.setSupportMultipleWindows(false)
+                settings.setSupportZoom(false)
+                settings.builtInZoomControls = false
+                settings.displayZoomControls = false
+                settings.loadWithOverviewMode = false
+                settings.useWideViewPort = true
+
+                // Keep ancestors from stealing horizontal pan, pinch and price-scale drags.
+                setOnTouchListener { v, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN,
+                        MotionEvent.ACTION_MOVE,
+                        MotionEvent.ACTION_POINTER_DOWN -> v.parent?.requestDisallowInterceptTouchEvent(true)
+                        MotionEvent.ACTION_UP,
+                        MotionEvent.ACTION_CANCEL -> v.parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                    false
+                }
+
+                bridge.resetForNewPage()
+                addJavascriptInterface(bridge, "PaperPulseBridge")
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
+                        // chart.html logs a command that threw instead of swallowing it.
+                        if (message != null && message.messageLevel() != ConsoleMessage.MessageLevel.LOG) {
+                            Log.w(CHART_LOG_TAG, "${message.message()} (line ${message.lineNumber()})")
+                        }
+                        return true
+                    }
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        isPageLoaded = true
+                    }
+
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean = true // The page may never navigate away.
+
+                    // Without this the death of the WebView's renderer process takes the app with
+                    // it. Returning true keeps the app alive; the chart falls back to native.
+                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        Log.w(CHART_LOG_TAG, "Chart WebView renderer gone; using the native chart")
+                        if (webViewRef === view) webViewRef = null
+                        view?.destroy()
+                        bridge.markFailed()
+                        return true
+                    }
+                }
+                loadUrl("file:///android_asset/chart.html")
+                webViewRef = this
+            }
+        }
+    )
+}
+
+private const val CHART_LOG_TAG = "PaperPulseChart"
+
+/** The native canvas, wired to the same bridge so the crosshair readout and taps keep working. */
+@Composable
+private fun NativeChartFallback(
+    candles: List<Candle>,
+    isDark: Boolean,
+    chartStyle: GoChartStyle,
+    sma20: List<Double?>,
+    showSma20: Boolean,
+    showVolume: Boolean,
+    showRenkoTrail: Boolean,
+    renkoBullLine: List<Double?>,
+    renkoBearLine: List<Double?>,
+    priceLines: List<ChartPriceLineSpec>,
+    zoneBoxes: List<ChartZoneBoxSpec>,
+    camarillaLevels: CamarillaLevels?,
+    fibonacciLevels: FibonacciLevels?,
+    engineeredLiquidity: EngineeredLiquidityOverlay?,
+    trendikaterrTtc: TrendikaterrTtcResult?,
+    tradeLines: List<GoChartTradeLine>,
+    fitContentSignal: Int,
+    bridge: PaperPulseBridgeImpl,
+    modifier: Modifier
+) {
     NativeFinancialChartCanvas(
         candles = candles,
         isDarkTheme = isDark,
-        chartStyle = GoChartStyle.CANDLES,
+        chartStyle = chartStyle,
         showHud = false,
         sma20 = sma20,
         showSma20 = showSma20,
@@ -95,6 +415,7 @@ fun LightweightChartWebView(
         renkoBearLine = renkoBearLine,
         priceLines = priceLines,
         zoneBoxes = zoneBoxes,
+        tradeLines = tradeLines,
         camarillaLevels = camarillaLevels,
         fibonacciLevels = fibonacciLevels,
         engineeredLiquidity = engineeredLiquidity,
@@ -120,7 +441,7 @@ fun LightweightChartWebView(
         onVisibleRangeChanged = { from, to ->
             bridge.onVisibleRangeChanged(from, to)
         },
-        modifier = modifier.testTag(webViewTestTag)
+        modifier = modifier
     )
 }
 
@@ -320,7 +641,7 @@ fun ChartOhlcHeaderRow(
     }
 }
 
-private fun fmtOhlc(value: Double): String = when {
+internal fun fmtOhlc(value: Double): String = when {
     abs(value) >= 1000.0 -> String.format(Locale.US, "%,.2f", value)
     abs(value) >= 1.0 -> String.format(Locale.US, "%.2f", value)
     else -> String.format(Locale.US, "%.4f", value)

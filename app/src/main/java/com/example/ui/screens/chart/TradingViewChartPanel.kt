@@ -18,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +34,7 @@ import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.FibonacciLevels
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.ui.theme.LocalTradingColors
+import com.example.ui.theme.MonoPriceSmall
 
 @Composable
 fun TradingViewChartPanel(
@@ -57,13 +59,19 @@ fun TradingViewChartPanel(
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     trendikaterrTtc: TrendikaterrTtcResult? = null
 ) {
-    val isDarkTheme = LocalTradingColors.current.isDark
     var fitNonce by remember { mutableIntStateOf(0) }
+    // One bridge for the panel's lifetime, not one per symbol: a new symbol is new data pushed into
+    // the same page. Keying it on the symbol would hand the existing WebView a bridge it never
+    // reported to, which would time out and drop to the native chart on every symbol change.
+    val chartBridge = rememberPaperPulseBridge(bridgeId = "tv_panel")
 
-    val mappedStyle = when (chartStyle) {
-        TvChartStyle.HEIKIN_ASHI -> GoChartStyle.HEIKIN_ASHI
-        TvChartStyle.AREA -> GoChartStyle.LINE
-        TvChartStyle.CANDLES, TvChartStyle.HOLLOW -> GoChartStyle.CANDLES
+    // Hollow candles and Area are real series styles in Lightweight Charts, so they now draw as
+    // what the chips say. The native canvas had only candles, Heikin-Ashi and line, and mapped
+    // Hollow to plain candles and Area to a line.
+    val seriesStyle = when (chartStyle) {
+        TvChartStyle.HOLLOW -> LightweightChartStyle.HOLLOW
+        TvChartStyle.AREA -> LightweightChartStyle.AREA
+        TvChartStyle.CANDLES, TvChartStyle.HEIKIN_ASHI -> LightweightChartStyle.CANDLES
     }
     val mappedTradeLines = remember(tradeOverlayLines) {
         tradeOverlayLines.map { tl ->
@@ -137,21 +145,42 @@ fun TradingViewChartPanel(
             )
         }
 
-        // Native High-Contrast Financial Canvas Surface (Zero WebView black-screen risk)
+        // OHLC of the bar under the crosshair, or the latest bar. The native canvas drew this as a
+        // HUD inside the chart; nothing may sit over the WebView's touch surface, so it lives here.
+        val crosshair by chartBridge.crosshairState.collectAsState()
+        val readout = if (crosshair.hasData) {
+            crosshair
+        } else {
+            analysis.candles.lastOrNull()?.let {
+                CrosshairState(it.timestamp.epochSecond, it.open, it.high, it.low, it.close, it.volume)
+            }
+        }
+        if (readout != null) {
+            Text(
+                text = "$symbol ${analysis.timeframe.label}   O ${fmtOhlc(readout.open)}  H ${fmtOhlc(readout.high)}  " +
+                    "L ${fmtOhlc(readout.low)}  C ${fmtOhlc(readout.close)}",
+                style = MonoPriceSmall,
+                color = if (readout.isBullish) LocalTradingColors.current.bullish else LocalTradingColors.current.bearish,
+                maxLines = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .testTag("tv_ohlc_readout")
+            )
+        }
+
+        // TradingView Lightweight Charts. If the WebView cannot produce a chart — the reason this
+        // panel used to be native-only — LightweightChartWebView draws the native canvas instead.
+        // The Log and Magnet chips used to be no-ops on the native canvas; they now drive the
+        // price-scale mode and crosshair mode for real.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .testTag("tradingview_webview_container")
         ) {
-            NativeFinancialChartCanvas(
+            LightweightChartWebView(
                 candles = analysis.candles,
-                isDarkTheme = isDarkTheme,
-                chartStyle = mappedStyle,
-                symbol = symbol,
-                timeframeLabel = analysis.timeframe.label,
-                showHud = true,
-                watermarkLabel = "PaperPulse Pro Chart",
                 sma20 = analysis.sma20,
                 showSma20 = overlays.sma20,
                 showVolume = overlays.volume,
@@ -160,7 +189,14 @@ fun TradingViewChartPanel(
                 fibonacciLevels = if (overlays.fibonacciLevels) fibonacciLevels else null,
                 engineeredLiquidity = if (overlays.engineeredLiquidity) engineeredLiquidity else null,
                 trendikaterrTtc = if (overlays.trendikaterrTtc) trendikaterrTtc else null,
+                chartStyle = seriesStyle,
+                heikinAshi = chartStyle == TvChartStyle.HEIKIN_ASHI,
+                logScale = logScale,
+                magnetCrosshair = magnetCrosshair,
+                watermark = "$symbol · ${analysis.timeframe.label}",
                 fitContentSignal = fitNonce,
+                bridge = chartBridge,
+                webViewTestTag = "tradingview_lightweight_chart",
                 modifier = Modifier.fillMaxSize()
             )
         }

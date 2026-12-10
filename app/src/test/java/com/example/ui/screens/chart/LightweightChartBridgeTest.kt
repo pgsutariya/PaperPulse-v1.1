@@ -134,10 +134,7 @@ class LightweightChartBridgeTest {
         ).forEach { method ->
             assertTrue("chart.html missing window.PaperPulse.$method", html.contains(method))
         }
-        // Required chart options & bridge hooks
-        assertTrue(html.contains("#0B0E11"))
-        assertTrue(html.contains("#D1D4DC"))
-        assertTrue(html.contains("#2A2E39"))
+        // Required bridge hooks
         assertTrue(html.contains("subscribeClick"))
         assertTrue(html.contains("subscribeCrosshairMove"))
         assertTrue(html.contains("subscribeVisibleLogicalRangeChange"))
@@ -145,5 +142,121 @@ class LightweightChartBridgeTest {
         assertTrue(html.contains("onLastPriceLabelTapped"))
         assertTrue(html.contains("onLastPriceLabelDragged"))
         assertFalse(html.contains("local.properties"))
+    }
+
+    private fun asset(name: String): File? =
+        listOf(File("src/main/assets/$name"), File("app/src/main/assets/$name")).firstOrNull { it.exists() }
+
+    @Test
+    fun `chart html exposes every command the Kotlin side sends and reports ready or failed`() {
+        val html = asset("chart.html")!!.readText()
+        listOf(
+            "setRenkoTrail", "setSeriesVisibility", "setLineOverlays", "setMarkers", "setTheme",
+            "setChartStyle", "setLogScale", "setMagnet", "setTimeZone", "setWatermark"
+        ).forEach { method ->
+            assertTrue("chart.html missing window.PaperPulse.$method", html.contains("$method: function"))
+        }
+        // The host falls back to the native canvas on either signal; both must exist.
+        assertTrue(html.contains("\"onChartReady\""))
+        assertTrue(html.contains("\"onChartFailed\""))
+    }
+
+    @Test
+    fun `chart html runs only the bundled library and loads nothing remote`() {
+        // The page holds a native bridge, so remote script would run with it in scope. The old page
+        // fell back to unpkg and jsDelivr when the bundle was missing; there is no fallback now —
+        // a missing bundle is a reported failure, and the app draws its native chart instead.
+        val html = asset("chart.html")!!.readText()
+        assertFalse(html.contains("unpkg.com"))
+        assertFalse(html.contains("jsdelivr"))
+        assertFalse(Regex("<script[^>]+src=[\"']https?://").containsMatchIn(html))
+        val csp = Regex("script-src([^;]*);").find(html)!!.groupValues[1]
+        assertFalse("script-src must not allow a remote host: $csp", csp.contains("http"))
+    }
+
+    @Test
+    fun `the bundled library is Lightweight Charts v5 and its licence terms ship with it`() {
+        val bundle = asset("lightweight-charts.standalone.production.js")!!.readText()
+        assertTrue(bundle.contains("TradingView Lightweight Charts™ v5.3.0"))
+        assertTrue(bundle.contains("window.LightweightCharts="))
+
+        // Apache-2.0: the NOTICE and a copy of the licence travel with the redistributed file, and
+        // the README asks for a visible link to tradingview.com, which the attribution logo gives.
+        val notice = asset("LIGHTWEIGHT_CHARTS_NOTICE.txt")!!.readText()
+        assertTrue(notice.contains("TradingView Lightweight Charts"))
+        assertTrue(notice.contains("https://www.tradingview.com/"))
+        assertTrue(asset("LIGHTWEIGHT_CHARTS_LICENSE.txt")!!.readText().contains("Apache License"))
+        assertTrue(asset("chart.html")!!.readText().contains("attributionLogo: true"))
+    }
+
+    @Test
+    fun `bridge status starts loading, follows the page, and a new page starts over`() {
+        val bridge = PaperPulseBridgeImpl()
+        assertEquals(ChartRenderStatus.LOADING, bridge.status.value)
+        bridge.onChartReady()
+        assertEquals(ChartRenderStatus.READY, bridge.status.value)
+
+        // A remembered bridge outlives its WebView; the next page must not inherit READY.
+        bridge.resetForNewPage()
+        assertEquals(ChartRenderStatus.LOADING, bridge.status.value)
+
+        bridge.onChartFailed("Lightweight Charts did not load")
+        assertEquals(ChartRenderStatus.FAILED, bridge.status.value)
+        // A late ready from a page that already failed must not flip it back.
+        bridge.onChartReady()
+        assertEquals(ChartRenderStatus.FAILED, bridge.status.value)
+    }
+
+    @Test
+    fun `lineSeriesJson keeps interior gaps and trims the ends`() {
+        val base = 1_700_000_000L
+        val candles = (0 until 6).map { i ->
+            Candle(Instant.ofEpochSecond(base + i * 60L), 1.0, 2.0, 0.5, 1.5, 10.0)
+        }
+        // A Renko-style trail: absent, present, absent, present, absent.
+        val values = listOf(null, 10.0, null, 12.0, 13.0, null)
+        val arr = Json.parseToJsonElement(LightweightChartJsCommands.lineSeriesJson(candles, values)).jsonArray
+        assertEquals("leading and trailing nulls trimmed", 4, arr.size)
+        assertEquals(base + 60L, arr[0].jsonObject["time"]!!.jsonPrimitive.content.toLong())
+        // The interior null survives as a gap, so the chart does not draw 10 -> 12 straight across.
+        assertEquals("null", arr[1].jsonObject["value"].toString())
+        assertEquals(12.0, arr[2].jsonObject["value"]!!.jsonPrimitive.content.toDouble(), 1e-9)
+    }
+
+    @Test
+    fun `new command builders quote their arguments and target the right methods`() {
+        assertEquals(
+            "window.PaperPulse && window.PaperPulse.setTheme(\"light\");",
+            LightweightChartJsCommands.setThemeJs(isDark = false)
+        )
+        assertTrue(LightweightChartJsCommands.setChartStyleJs(LightweightChartStyle.HOLLOW).contains("setChartStyle(\"hollow\")"))
+        assertTrue(LightweightChartJsCommands.setLogScaleJs(true).contains("setLogScale(true)"))
+        assertTrue(LightweightChartJsCommands.setMagnetJs(false).contains("setMagnet(false)"))
+        assertTrue(LightweightChartJsCommands.setTimeZoneJs("Asia/Kolkata").contains("setTimeZone(\"Asia/Kolkata\")"))
+
+        // A watermark is user-visible text: a quote in it must not break out of the JS string.
+        val wm = LightweightChartJsCommands.setWatermarkJs("M&M \"15m\" ');alert(1)//")
+        assertTrue(wm.contains("\\\"15m\\\""))
+        assertFalse(wm.contains("\"15m\");"))
+
+        val priceLine = LightweightChartJsCommands.addPriceLineJs(
+            ChartPriceLineSpec("cam_PP", 24750.0, "#94A3B8", "Cam PP", lineStyle = LINE_STYLE_SOLID, lineWidth = 9)
+        )
+        assertTrue("style and clamped width passed through", priceLine.endsWith(", 0, 4);"))
+    }
+
+    @Test
+    fun `markers are sorted by time and carry their price`() {
+        val json = LightweightChartJsCommands.markersJson(
+            listOf(
+                ChartMarkerSpec(timeSec = 300L, colorHex = "#00E676", price = 101.5, text = "TP"),
+                ChartMarkerSpec(timeSec = 100L, colorHex = "#2962FF", price = 99.0, text = "BUY"),
+                ChartMarkerSpec(timeSec = 0L, colorHex = "#000000")
+            )
+        )
+        val arr = Json.parseToJsonElement(json).jsonArray
+        assertEquals("a marker with no time is dropped", 2, arr.size)
+        assertEquals(100L, arr[0].jsonObject["time"]!!.jsonPrimitive.content.toLong())
+        assertEquals(101.5, arr[1].jsonObject["price"]!!.jsonPrimitive.content.toDouble(), 1e-9)
     }
 }
