@@ -455,8 +455,16 @@ class LivePriceFeedTest {
         multiRepo.enableFeed(FeedType.BINANCE_LIVE)
         angelFake.setStatus(LiveConnectionStatus.CONNECTED, "Connected")
         binanceFake.setStatus(LiveConnectionStatus.RECONNECTING, "Retrying Binance")
-        withTimeout(2_000L) {
-            while (multiRepo.segmentStatuses.value[MarketSegment.NSE]?.badge != SegmentBadgeMode.LIVE) {
+        // Each segment's badge updates on its own; waiting for NSE alone raced the others on a
+        // slow CI runner. Wait for the whole expected picture, then assert it.
+        val expected = mapOf(
+            MarketSegment.CRYPTO to SegmentBadgeMode.DELAYED,
+            MarketSegment.NSE to SegmentBadgeMode.LIVE,
+            MarketSegment.BSE to SegmentBadgeMode.LIVE,
+            MarketSegment.MCX to SegmentBadgeMode.LIVE
+        )
+        withTimeout(5_000L) {
+            while (expected.any { (seg, badge) -> multiRepo.segmentStatuses.value[seg]?.badge != badge }) {
                 delay(20L)
             }
         }
