@@ -54,7 +54,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.ViewQuilt
+import androidx.compose.material.icons.automirrored.rounded.ViewQuilt
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
@@ -868,7 +868,7 @@ fun PaperPulseApp(
                                             )
                                             DropdownMenuItem(
                                                 text = { Text("Multi-Chart (2×2)") },
-                                                leadingIcon = { Icon(Icons.Rounded.ViewQuilt, contentDescription = null) },
+                                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.ViewQuilt, contentDescription = null) },
                                                 onClick = {
                                                     showTopOverflowMenu = false
                                                     navController.navigate(MultiChartRoute())

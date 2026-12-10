@@ -404,7 +404,6 @@ private fun LightweightChartWebViewSurface(
                 // need: no navigation, windows, cleartext, geolocation or file/content access. The
                 // bundled assets load regardless, since file:///android_asset is always readable.
                 settings.allowFileAccess = false
-                settings.databaseEnabled = false
                 settings.allowContentAccess = false
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.setGeolocationEnabled(false)

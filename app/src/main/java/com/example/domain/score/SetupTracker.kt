@@ -329,15 +329,14 @@ object SetupTracker {
 
         // Read into a local: `cooldownUntil` is mutated by `record` above, which blocks a smart cast.
         val cooldown = cooldownUntil
-        val canArm = open == null &&
-            proposal != null &&
+        if (proposal != null &&
+            open == null &&
             direction != 0 &&
             streakRuns >= policy.armRuns &&
             held >= policy.armHoldMinutes * MINUTE_MILLIS &&
             (cooldown == null || nowMillis >= cooldown) &&
             timeOf(nowMillis, zone) < policy.armCutoff(times.close)
-
-        if (canArm && proposal != null) {
+        ) {
             val armed = arm(symbol, tier, proposal, nowMillis)
             open = armed
             events += Event.Armed(armed, TierPolicies.validityLabel(tier))

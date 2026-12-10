@@ -103,4 +103,23 @@ class NotificationPreferencesTest {
         val decoded = json.decodeFromString(NotificationPreferences.serializer(), encoded)
         assertEquals(dirty, decoded)
     }
+
+    @Test
+    fun notificationTone_defaultsOn_andPersistsCleanly() {
+        assertTrue(NotificationPreferences.DEFAULT.notificationToneEnabled)
+
+        val silent = NotificationPreferences.DEFAULT.copy(notificationToneEnabled = false)
+        assertFalse(silent.notificationToneEnabled)
+        // Turning tone off does not disable delivery of notifications themselves
+        assertTrue(silent.shouldNotify(NotificationCategory.TRADE_ACTIVITY))
+
+        val json = Json { ignoreUnknownKeys = true }
+        val encoded = json.encodeToString(NotificationPreferences.serializer(), silent)
+        val decoded = json.decodeFromString(NotificationPreferences.serializer(), encoded)
+        assertFalse(decoded.notificationToneEnabled)
+
+        // Legacy payload missing notificationToneEnabled defaults back to true
+        val legacy = json.decodeFromString(NotificationPreferences.serializer(), """{"allNotificationsEnabled":true}""")
+        assertTrue(legacy.notificationToneEnabled)
+    }
 }

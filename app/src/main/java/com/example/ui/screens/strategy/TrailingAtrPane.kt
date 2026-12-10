@@ -20,7 +20,7 @@ import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -403,7 +403,7 @@ internal fun TrailingAtrPane(
                                 price = "$currency${fmtBd(plan.optimalTargetPrice)}",
                                 stepText = "Trail Step: $currency${fmtBd(plan.optimalTargetStepDistance)} (${fmt2(plan.optimalTargetStepPercent)}%)",
                                 accent = colors.bullish,
-                                icon = Icons.Rounded.TrendingUp,
+                                icon = Icons.AutoMirrored.Rounded.TrendingUp,
                                 modifier = Modifier.weight(1f)
                             )
                         }

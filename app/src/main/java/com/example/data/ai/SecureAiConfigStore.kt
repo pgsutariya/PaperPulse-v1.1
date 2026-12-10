@@ -129,6 +129,7 @@ class SecureAiConfigStore @Inject constructor(
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val updatedByUser = AtomicBoolean(false)
 
+    @Suppress("DEPRECATION")
     private val prefs: SharedPreferences by lazy {
         runCatching {
             val masterKey = MasterKey.Builder(context)

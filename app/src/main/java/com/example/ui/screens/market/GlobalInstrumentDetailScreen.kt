@@ -21,7 +21,7 @@ import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -287,7 +287,7 @@ fun GlobalInstrumentDetailScreen(
                                             .weight(1f)
                                             .testTag("global_detail_full_chart_button")
                                     ) {
-                                        Icon(Icons.Rounded.ShowChart, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.AutoMirrored.Rounded.ShowChart, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Text(" Pro Chart", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                     }
                                     OutlinedButton(

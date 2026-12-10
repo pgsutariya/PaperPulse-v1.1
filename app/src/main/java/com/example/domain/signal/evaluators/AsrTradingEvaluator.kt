@@ -77,10 +77,10 @@ class AsrTradingEvaluator : StrategyEvaluator {
         val supBreakdown = brokenSupport != null && volRatio >= 1.15 && last.close < last.open
 
         val (isLong, setupLabel, anchorZone) = when {
-            supportBounce -> Triple(true, "ASR Support Bounce", testedSupport!!)
-            resistanceReject -> Triple(false, "ASR Resistance Rejection", testedResistance!!)
-            resBreakout -> Triple(true, "ASR Resistance Breakout", brokenResistance!!)
-            supBreakdown -> Triple(false, "ASR Support Breakdown", brokenSupport!!)
+            supportBounce -> Triple(true, "ASR Support Bounce", testedSupport)
+            resistanceReject -> Triple(false, "ASR Resistance Rejection", testedResistance)
+            resBreakout -> Triple(true, "ASR Resistance Breakout", brokenResistance)
+            supBreakdown -> Triple(false, "ASR Support Breakdown", brokenSupport)
             else -> return null
         }
 

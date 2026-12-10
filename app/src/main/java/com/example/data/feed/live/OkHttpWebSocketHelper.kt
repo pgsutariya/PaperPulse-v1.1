@@ -98,7 +98,6 @@ fun OkHttpClient.webSocketEventsFlow(
         return@callbackFlow
     }
 
-    var activeSocket: WebSocket? = null
     val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             trySend(WebSocketEvent.Open(webSocket))
@@ -131,20 +130,20 @@ fun OkHttpClient.webSocketEventsFlow(
         }
     }
 
-    activeSocket = newWebSocket(request, listener)
+    val activeSocket = newWebSocket(request, listener)
 
     val pingJob = if (appPingIntervalMs != null && appPingPayload != null) {
         launch(Dispatchers.IO) {
             while (isActive) {
                 delay(appPingIntervalMs)
-                activeSocket?.send(appPingPayload)
+                activeSocket.send(appPingPayload)
             }
         }
     } else null
 
     awaitClose {
         pingJob?.cancel()
-        activeSocket?.close(1000, "Flow closed")
+        activeSocket.close(1000, "Flow closed")
     }
 }
 

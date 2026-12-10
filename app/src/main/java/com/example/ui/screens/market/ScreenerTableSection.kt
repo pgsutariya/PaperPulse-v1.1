@@ -29,7 +29,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.FirstPage
-import androidx.compose.material.icons.rounded.LastPage
+import androidx.compose.material.icons.automirrored.rounded.LastPage
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -880,7 +880,7 @@ private fun ScreenerPaginationBar(
                         enabled = paged.currentPage < paged.totalPages,
                         modifier = Modifier.testTag("screener_page_last")
                     ) {
-                        Icon(Icons.Rounded.LastPage, contentDescription = "Last Page")
+                        Icon(Icons.AutoMirrored.Rounded.LastPage, contentDescription = "Last Page")
                     }
                 }
             }

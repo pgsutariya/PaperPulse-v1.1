@@ -24,7 +24,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -546,7 +546,7 @@ fun AiPortfolioCoachCard(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     modifier = Modifier.testTag("ai_coach_ask_button")
                 ) {
-                    Icon(Icons.Rounded.Send, contentDescription = "Ask AI Coach", modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Ask AI Coach", modifier = Modifier.size(18.dp))
                 }
             }
 

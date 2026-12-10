@@ -111,7 +111,6 @@ object MetricScreener {
             Op.LTE -> number <= target
             Op.EQ -> number == target
             Op.NEQ -> number != target
-            else -> false
         }
         return Check(
             rule, ok,

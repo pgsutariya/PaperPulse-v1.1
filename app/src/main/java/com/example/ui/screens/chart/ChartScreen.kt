@@ -21,15 +21,15 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.CloseFullscreen
-import androidx.compose.material.icons.rounded.CompareArrows
-import androidx.compose.material.icons.rounded.FactCheck
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.ShoppingCart
-import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AssistChip
@@ -238,7 +238,7 @@ fun ChartScreen(
                         modifier = Modifier.testTag("chart_confluence_panel_toggle")
                     ) {
                         Icon(
-                            Icons.Rounded.FactCheck,
+                            Icons.AutoMirrored.Rounded.FactCheck,
                             contentDescription = "Toggle Growthvista Signal Confluence Panel",
                             tint = if (state.showConfluenceSidePanel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
@@ -348,7 +348,7 @@ fun ChartScreen(
                             }
                             DropdownMenuItem(
                                 text = { Text("Spread & Ratio Chart") },
-                                leadingIcon = { Icon(Icons.Rounded.CompareArrows, contentDescription = null) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.CompareArrows, contentDescription = null) },
                                 onClick = {
                                     showChartOverflowMenu = false
                                     onOpenSpreadChart(state.symbol)
@@ -1292,7 +1292,7 @@ private fun ChartEngineToggleRow(
                             imageVector = if (mode == ChartEngineMode.TRADINGVIEW) {
                                 Icons.Rounded.CandlestickChart
                             } else {
-                                Icons.Rounded.ShowChart
+                                Icons.AutoMirrored.Rounded.ShowChart
                             },
                             contentDescription = null
                         )

@@ -27,8 +27,8 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.TrendingDown
-import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -242,7 +242,7 @@ fun SetPriceAlertDialog(
                         onClick = { manualCondition = PriceAlertCondition.ABOVE },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Rounded.TrendingUp,
+                                imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -261,7 +261,7 @@ fun SetPriceAlertDialog(
                         onClick = { manualCondition = PriceAlertCondition.BELOW },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Rounded.TrendingDown,
+                                imageVector = Icons.AutoMirrored.Rounded.TrendingDown,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )

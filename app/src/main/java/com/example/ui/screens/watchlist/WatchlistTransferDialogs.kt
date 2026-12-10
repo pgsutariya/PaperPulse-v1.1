@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -124,7 +124,7 @@ fun WatchlistImportReportDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = if (problems.isEmpty()) Icons.Rounded.PlaylistAdd else Icons.Rounded.Warning,
+                    imageVector = if (problems.isEmpty()) Icons.AutoMirrored.Rounded.PlaylistAdd else Icons.Rounded.Warning,
                     contentDescription = null,
                     tint = if (problems.isEmpty()) tradingColors.bullish else tradingColors.bearish,
                     modifier = Modifier.size(20.dp)

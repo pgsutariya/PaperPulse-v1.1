@@ -25,7 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -119,7 +119,7 @@ fun LipiScriptStudioScreen(
                         onClick = { onOpenGoCharting(state.selectedSymbol) },
                         modifier = Modifier.testTag("lipi_open_gocharting_button")
                     ) {
-                        Icon(Icons.Rounded.OpenInNew, contentDescription = "Open in GoCharting OSS", modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Open in GoCharting OSS", modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("GoCharting")
                     }

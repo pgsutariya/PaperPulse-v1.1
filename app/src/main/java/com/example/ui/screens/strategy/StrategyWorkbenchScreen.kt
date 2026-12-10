@@ -421,8 +421,8 @@ private fun ScannerPane(
                     row.scan.rsi?.let { String.format("%.1f", it) } ?: "—",
                     when {
                         row.scan.rsi == null -> Color.Unspecified
-                        row.scan.rsi!! < 30.0 -> colors.bullish
-                        row.scan.rsi!! > 70.0 -> colors.bearish
+                        row.scan.rsi < 30.0 -> colors.bullish
+                        row.scan.rsi > 70.0 -> colors.bearish
                         else -> Color.Unspecified
                     }
                 )
@@ -697,7 +697,7 @@ private fun SimulatorPane(
                         replay.averageR?.let { signed(it) + "R" } ?: "—",
                         when {
                             replay.averageR == null -> Color.Unspecified
-                            replay.averageR!! >= 0 -> colors.bullish
+                            replay.averageR >= 0 -> colors.bullish
                             else -> colors.bearish
                         }
                     )

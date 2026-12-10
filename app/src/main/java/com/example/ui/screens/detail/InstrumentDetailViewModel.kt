@@ -223,12 +223,14 @@ class InstrumentDetailViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val renderTriple = arr[1] as Triple<DetailChartFrame, ExoticChartType, BarReplayState>
         @Suppress("UNCHECKED_CAST")
+        val activeIndicators = arr[2] as Set<ChartIndicator>
+        @Suppress("UNCHECKED_CAST")
         val liveZones = arr[5] as List<PatternZone>
         val replay = renderTriple.third
         DetailChartUiBundle(
             timeframe = arr[0] as Timeframe,
             frame = renderTriple.first,
-            activeIndicators = arr[2] as Set<ChartIndicator>,
+            activeIndicators = activeIndicators,
             savedDefaultPreset = arr[3] as ChartIndicatorPreset,
             presetSavedFeedback = arr[4] as String?,
             patternZones = if (replay.isActive) replay.advisoryZones else liveZones,

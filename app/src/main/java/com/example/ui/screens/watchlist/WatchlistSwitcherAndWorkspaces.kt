@@ -28,7 +28,7 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -139,7 +139,7 @@ fun WatchlistSwitcherBar(
                     ) {
                         DropdownMenuItem(
                             text = { Text("Add Symbols to Watchlist") },
-                            leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, contentDescription = null) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
                             onClick = {
                                 menuExpanded = false
                                 onOpenAddSymbols()
@@ -270,7 +270,7 @@ fun WatchlistSwitcherBar(
                     onClick = onOpenAddSymbols,
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Rounded.PlaylistAdd,
+                            imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                             contentDescription = "Add symbols to active watchlist",
                             tint = tradingColors.bullish,
                             modifier = Modifier.size(16.dp)

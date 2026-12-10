@@ -539,5 +539,5 @@ private fun heatColorFor52WeekPosition(
     neutral: Color
 ): Color {
     val centered = ((pos - 0.5f) * 2f) * 3.2 // map 0..1 to -3.2..+3.2 scale
-    return heatColorForChange(centered.toDouble(), bullish, bearish, neutral)
+    return heatColorForChange(centered, bullish, bearish, neutral)
 }

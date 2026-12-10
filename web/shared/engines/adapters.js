@@ -1048,6 +1048,263 @@
       registry.klinecharts.vpRegistered = true;
     }
 
+    // --- Custom MACD sub-pane (4-color momentum histogram + MACD line + Signal line + zero line) ---
+    if (!registry.klinecharts.macdRegistered && typeof K.registerIndicator === "function") {
+      K.registerIndicator({
+        name: "MACD",
+        shortName: "MACD",
+        precision: 2,
+        series: "normal",
+        calcParams: [12, 26, 9],
+        figures: [
+          {
+            key: "macd",
+            title: "Hist: ",
+            type: "bar",
+            baseValue: 0,
+            styles: function (data) {
+              const cur = data && data.data && data.data.current && Number.isFinite(data.data.current.macd)
+                ? data.data.current.macd : 0;
+              const prev = data && data.data && data.data.prev && Number.isFinite(data.data.prev.macd)
+                ? data.data.prev.macd : cur;
+              let color;
+              if (cur >= 0) {
+                color = cur >= prev ? "#26A69A" : "rgba(38,166,154,0.45)";
+              } else {
+                color = cur <= prev ? "#EF5350" : "rgba(239,83,80,0.45)";
+              }
+              return { style: "fill", color: color, borderColor: color };
+            }
+          },
+          {
+            key: "dif",
+            title: "MACD: ",
+            type: "line",
+            styles: function () { return { color: "#38BDF8", size: 1.6, style: "solid" }; }
+          },
+          {
+            key: "dea",
+            title: "Signal: ",
+            type: "line",
+            styles: function () { return { color: "#F59E0B", size: 1.4, style: "solid" }; }
+          }
+        ],
+        calc: function (dataList, indicator) {
+          const p = (indicator && Array.isArray(indicator.calcParams) && indicator.calcParams.length >= 3)
+            ? indicator.calcParams : [12, 26, 9];
+          const fast = Math.max(2, Number(p[0]) || 12);
+          const slow = Math.max(fast + 1, Number(p[1]) || 26);
+          const sig = Math.max(2, Number(p[2]) || 9);
+          const kFast = 2 / (fast + 1);
+          const kSlow = 2 / (slow + 1);
+          const kSig = 2 / (sig + 1);
+          let emaFast = 0;
+          let emaSlow = 0;
+          let dea = 0;
+          const out = [];
+          for (let i = 0; i < dataList.length; i++) {
+            const close = dataList[i].close;
+            if (i === 0) {
+              emaFast = close;
+              emaSlow = close;
+              dea = 0;
+              out.push({ dif: 0, dea: 0, macd: 0 });
+            } else {
+              emaFast = (close - emaFast) * kFast + emaFast;
+              emaSlow = (close - emaSlow) * kSlow + emaSlow;
+              const dif = emaFast - emaSlow;
+              dea = (dif - dea) * kSig + dea;
+              const hist = dif - dea;
+              out.push({ dif: dif, dea: dea, macd: hist });
+            }
+          }
+          return out;
+        },
+        draw: function (params) {
+          const ctx = params.ctx;
+          const b = params.bounding;
+          const yAxis = params.yAxis;
+          if (!ctx || !b || !yAxis || typeof yAxis.convertToPixel !== "function") return false;
+          const y0 = yAxis.convertToPixel(0);
+          if (Number.isFinite(y0) && y0 >= b.top && y0 <= b.top + b.height) {
+            const isLight = document.documentElement.classList.contains("light");
+            ctx.save();
+            ctx.strokeStyle = isLight ? "rgba(71,85,105,0.45)" : "rgba(148,163,184,0.42)";
+            ctx.lineWidth = 1;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(b.left, Math.round(y0) + 0.5);
+            ctx.lineTo(b.left + b.width, Math.round(y0) + 0.5);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.font = "600 9px -apple-system, BlinkMacSystemFont, sans-serif";
+            ctx.fillStyle = isLight ? "rgba(71,85,105,0.75)" : "rgba(148,163,184,0.78)";
+            ctx.textAlign = "right";
+            ctx.textBaseline = "bottom";
+            ctx.fillText("0.00", b.left + b.width - 4, y0 - 2);
+            ctx.restore();
+          }
+          return false;
+        }
+      });
+      registry.klinecharts.macdRegistered = true;
+    }
+
+    // --- Custom RSI sub-pane (Wilder RSI + signal MA + shaded Overbought/Oversold bands & lines) ---
+    if (!registry.klinecharts.rsiRegistered && typeof K.registerIndicator === "function") {
+      K.registerIndicator({
+        name: "RSI",
+        shortName: "RSI",
+        precision: 2,
+        series: "normal",
+        minValue: 0,
+        maxValue: 100,
+        calcParams: [14, 70, 30],
+        figures: [
+          {
+            key: "rsi",
+            title: "RSI: ",
+            type: "line",
+            styles: function () { return { color: "#A855F7", size: 1.7, style: "solid" }; }
+          },
+          {
+            key: "rsiMa",
+            title: "MA: ",
+            type: "line",
+            styles: function () { return { color: "#FACC15", size: 1.15, style: "solid" }; }
+          }
+        ],
+        calc: function (dataList, indicator) {
+          const p = (indicator && Array.isArray(indicator.calcParams) && indicator.calcParams.length >= 1)
+            ? indicator.calcParams : [14, 70, 30];
+          const period = Math.max(2, Number(p[0]) || 14);
+          const maPeriod = Math.min(14, Math.max(3, period));
+          const out = new Array(dataList.length);
+          const rsiVals = new Array(dataList.length);
+          let avgGain = 0;
+          let avgLoss = 0;
+          let maSum = 0;
+          let maCount = 0;
+          const maWindow = [];
+
+          for (let i = 0; i < dataList.length; i++) {
+            if (i === 0) {
+              out[i] = {};
+              continue;
+            }
+            const delta = dataList[i].close - dataList[i - 1].close;
+            const gain = delta > 0 ? delta : 0;
+            const loss = delta < 0 ? -delta : 0;
+            let rsiVal;
+            if (i < period) {
+              avgGain += gain;
+              avgLoss += loss;
+              out[i] = {};
+              continue;
+            } else if (i === period) {
+              avgGain = (avgGain + gain) / period;
+              avgLoss = (avgLoss + loss) / period;
+            } else {
+              avgGain = (avgGain * (period - 1) + gain) / period;
+              avgLoss = (avgLoss * (period - 1) + loss) / period;
+            }
+            if (avgLoss === 0) {
+              rsiVal = avgGain === 0 ? 50 : 100;
+            } else {
+              const rs = avgGain / avgLoss;
+              rsiVal = 100 - (100 / (1 + rs));
+            }
+            rsiVals[i] = rsiVal;
+            maWindow.push(rsiVal);
+            maSum += rsiVal;
+            maCount++;
+            if (maWindow.length > maPeriod) {
+              maSum -= maWindow.shift();
+              maCount--;
+            }
+            const rsiMa = maCount >= maPeriod ? (maSum / maCount) : undefined;
+            out[i] = rsiMa !== undefined ? { rsi: rsiVal, rsiMa: rsiMa } : { rsi: rsiVal };
+          }
+          return out;
+        },
+        draw: function (params) {
+          const ctx = params.ctx;
+          const b = params.bounding;
+          const yAxis = params.yAxis;
+          const ind = params.indicator;
+          if (!ctx || !b || !yAxis || typeof yAxis.convertToPixel !== "function") return false;
+          const cp = (ind && Array.isArray(ind.calcParams)) ? ind.calcParams : [14, 70, 30];
+          const ob = Math.max(55, Math.min(95, Number(cp[1]) || 70));
+          const os = Math.max(5, Math.min(45, Number(cp[2]) || 30));
+
+          const yTop = yAxis.convertToPixel(100);
+          const yOb = yAxis.convertToPixel(ob);
+          const yMid = yAxis.convertToPixel(50);
+          const yOs = yAxis.convertToPixel(os);
+          const yBot = yAxis.convertToPixel(0);
+          if (!Number.isFinite(yOb) || !Number.isFinite(yOs)) return false;
+
+          const isLight = document.documentElement.classList.contains("light");
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(b.left, b.top, b.width, b.height);
+          ctx.clip();
+
+          // Overbought zone fill (OB..100)
+          const obTop = Math.max(b.top, Number.isFinite(yTop) ? yTop : b.top);
+          if (yOb > obTop) {
+            ctx.fillStyle = isLight ? "rgba(239,68,68,0.09)" : "rgba(239,68,68,0.12)";
+            ctx.fillRect(b.left, obTop, b.width, yOb - obTop);
+          }
+
+          // Oversold zone fill (0..OS)
+          const osBot = Math.min(b.top + b.height, Number.isFinite(yBot) ? yBot : (b.top + b.height));
+          if (osBot > yOs) {
+            ctx.fillStyle = isLight ? "rgba(16,185,129,0.09)" : "rgba(34,197,94,0.12)";
+            ctx.fillRect(b.left, yOs, b.width, osBot - yOs);
+          }
+
+          // Midline (50) subtle reference
+          if (Number.isFinite(yMid)) {
+            ctx.strokeStyle = isLight ? "rgba(100,116,139,0.32)" : "rgba(148,163,184,0.28)";
+            ctx.lineWidth = 1;
+            ctx.setLineDash([2, 4]);
+            ctx.beginPath();
+            ctx.moveTo(b.left, Math.round(yMid) + 0.5);
+            ctx.lineTo(b.left + b.width, Math.round(yMid) + 0.5);
+            ctx.stroke();
+          }
+
+          function drawRsiBandLine(y, color, label) {
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 1;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(b.left, Math.round(y) + 0.5);
+            ctx.lineTo(b.left + b.width, Math.round(y) + 0.5);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.font = "600 9px -apple-system, BlinkMacSystemFont, sans-serif";
+            const tw = ctx.measureText(label).width + 8;
+            const px = b.left + b.width - tw - 4;
+            const py = Math.max(b.top + 1, Math.min(b.top + b.height - 13, y - 6.5));
+            ctx.fillStyle = color;
+            ctx.fillRect(px, py, tw, 12);
+            ctx.fillStyle = "#FFFFFF";
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillText(label, px + 4, py + 6);
+          }
+
+          drawRsiBandLine(yOb, "#EF4444", "OB " + ob);
+          drawRsiBandLine(yOs, "#10B981", "OS " + os);
+          ctx.restore();
+          return false;
+        }
+      });
+      registry.klinecharts.rsiRegistered = true;
+    }
+
     const chart = K.init(el, { timezone: s.tz, styles: "dark" });
     if (!chart) throw new Error("KLineCharts could not create a chart");
     chart.setSymbol({ ticker: "PAPERPULSE", pricePrecision: 2, volumePrecision: 0 });
@@ -1091,14 +1348,47 @@
     ];
     const MAIN_INDICATOR_SET = new Set(MAIN_INDICATORS.map(function (i) { return i.id; }));
     const ALL_INDICATOR_SET = new Set(MAIN_INDICATORS.concat(SUB_INDICATORS).map(function (i) { return i.id; }));
-    const INDICATOR_STORAGE_KEY = "paperpulse.kline.indicators.v1";
+    const INDICATOR_STORAGE_KEY = "paperpulse.kline.indicators.v2";
+    const INDICATOR_PARAMS_KEY = "paperpulse.kline.indicatorParams.v1";
+    const MACD_PARAM_PRESETS = [
+      { label: "12,26,9", params: [12, 26, 9] },
+      { label: "8,17,9", params: [8, 17, 9] },
+      { label: "5,13,5", params: [5, 13, 5] }
+    ];
+    const RSI_PARAM_PRESETS = [
+      { label: "14 · 70/30", params: [14, 70, 30] },
+      { label: "14 · 80/20", params: [14, 80, 20] },
+      { label: "9 · 70/30", params: [9, 70, 30] },
+      { label: "14 · 65/35", params: [14, 65, 35] }
+    ];
     const INDICATOR_PRESETS = [
-      { label: "Day Trade", list: ["EMA", "BOLL", "VOL", "RSI", "MACD"] },
+      { label: "Day Trade", list: ["EMA", "BOLL", "VOL", "MACD", "RSI"] },
+      { label: "Oscillators", list: ["EMA", "MACD", "RSI"] },
       { label: "Vol Profile", list: ["EMA", "VP", "RSI"] },
       { label: "Trend", list: ["MA", "SAR", "VOL", "DMI"] },
-      { label: "Momentum", list: ["EMA", "VOL", "RSI", "KDJ"] },
       { label: "Clean", list: [] }
     ];
+
+    function loadIndicatorParams() {
+      try {
+        const raw = localStorage.getItem(INDICATOR_PARAMS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") {
+            return {
+              MACD: Array.isArray(parsed.MACD) && parsed.MACD.length >= 3 ? parsed.MACD : [12, 26, 9],
+              RSI: Array.isArray(parsed.RSI) && parsed.RSI.length >= 3 ? parsed.RSI : [14, 70, 30]
+            };
+          }
+        }
+      } catch (_) {}
+      return { MACD: [12, 26, 9], RSI: [14, 70, 30] };
+    }
+
+    const indicatorParams = loadIndicatorParams();
+    function saveIndicatorParams() {
+      try { localStorage.setItem(INDICATOR_PARAMS_KEY, JSON.stringify(indicatorParams)); } catch (_) {}
+    }
 
     // Map<indicatorName, { id: string, paneId: string | null }>
     const activeIndicators = new Map();
@@ -1112,8 +1402,8 @@
           if (Array.isArray(parsed)) return parsed.filter(function (n) { return ALL_INDICATOR_SET.has(n); });
         }
       } catch (_) {}
-      // Out-of-the-box TradingView Advanced feel: EMA overlay + Volume + RSI sub-pane.
-      return ["EMA", "VOL", "RSI"];
+      // Out-of-the-box TradingView Advanced layout: EMA overlay + MACD & RSI sub-panes below KLineCharts.
+      return ["EMA", "VOL", "MACD", "RSI"];
     }
 
     function saveIndicators() {
@@ -1124,8 +1414,9 @@
 
     function subPaneHeight(name) {
       const h = el.clientHeight || window.innerHeight || 360;
-      if (name === "VP") return Math.max(88, Math.min(132, Math.floor(h * 0.28)));
-      return Math.max(64, Math.min(96, Math.floor(h * 0.22)));
+      if (name === "VP") return Math.max(84, Math.min(124, Math.floor(h * 0.24)));
+      if (name === "MACD" || name === "RSI") return Math.max(66, Math.min(92, Math.floor(h * 0.20)));
+      return Math.max(54, Math.min(80, Math.floor(h * 0.17)));
     }
 
     function syncVolumeProfileMainOverlays() {
@@ -1166,16 +1457,36 @@
           if (id) activeIndicators.set(name, { id: id, paneId: "candle_pane" });
         } else {
           const paneId = "kl_pane_" + name.toLowerCase();
-          const id = chart.createIndicator({ name: name, paneId: paneId }, false);
+          const createSpec = { name: name, paneId: paneId };
+          if (indicatorParams[name]) createSpec.calcParams = indicatorParams[name].slice();
+          const id = chart.createIndicator(createSpec, false);
           if (id) {
             activeIndicators.set(name, { id: id, paneId: paneId });
-            try { chart.setPaneOptions({ id: paneId, height: subPaneHeight(name), minHeight: name === "VP" ? 72 : 54 }); } catch (_) {}
+            try { chart.setPaneOptions({ id: paneId, height: subPaneHeight(name), minHeight: name === "VP" ? 72 : 52 }); } catch (_) {}
             if (name === "VP") syncVolumeProfileMainOverlays();
           }
         }
       } catch (e) {
         console.warn("KLineCharts indicator failed:", name, e && e.message ? e.message : e);
       }
+    }
+
+    function setIndicatorCalcParams(name, params) {
+      indicatorParams[name] = params.slice();
+      saveIndicatorParams();
+      if (!activeIndicators.has(name)) {
+        enableIndicator(name);
+        saveIndicators();
+      } else {
+        const entry = activeIndicators.get(name);
+        try {
+          chart.overrideIndicator({ id: entry.id, name: name, calcParams: params.slice() });
+        } catch (_) {
+          disableIndicator(name);
+          enableIndicator(name);
+        }
+      }
+      syncControlsUi();
     }
 
     function disableIndicator(name) {
@@ -1490,6 +1801,26 @@
     const topBar = document.createElement("div");
     topBar.id = "kl-topbar";
 
+    const macdQuickBtn = document.createElement("button");
+    macdQuickBtn.type = "button";
+    macdQuickBtn.setAttribute("data-action", "quick-macd");
+    macdQuickBtn.textContent = "MACD";
+    macdQuickBtn.title = "Toggle MACD histogram & signal sub-pane";
+    macdQuickBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      toggleIndicator("MACD", true);
+    });
+
+    const rsiQuickBtn = document.createElement("button");
+    rsiQuickBtn.type = "button";
+    rsiQuickBtn.setAttribute("data-action", "quick-rsi");
+    rsiQuickBtn.textContent = "RSI";
+    rsiQuickBtn.title = "Toggle RSI overbought/oversold sub-pane";
+    rsiQuickBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      toggleIndicator("RSI", true);
+    });
+
     const indBtn = document.createElement("button");
     indBtn.type = "button";
     indBtn.setAttribute("data-action", "indicators");
@@ -1516,6 +1847,8 @@
       syncControlsUi();
     });
 
+    topBar.appendChild(macdQuickBtn);
+    topBar.appendChild(rsiQuickBtn);
     topBar.appendChild(indBtn);
     topBar.appendChild(drawToggleBtn);
     root.appendChild(topBar);
@@ -1563,9 +1896,34 @@
       indPanel.appendChild(grid);
     }
 
+    function addParamSection(titleText, indName, presets) {
+      const sec = document.createElement("div");
+      sec.className = "kl-ind-sec";
+      sec.textContent = titleText;
+      const grid = document.createElement("div");
+      grid.className = "kl-ind-grid";
+      presets.forEach(function (preset) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "kl-ind-chip";
+        b.textContent = preset.label;
+        b.setAttribute("data-param-ind", indName);
+        b.setAttribute("data-param-val", preset.params.join(","));
+        b.addEventListener("click", function (e) {
+          e.stopPropagation();
+          setIndicatorCalcParams(indName, preset.params);
+        });
+        grid.appendChild(b);
+      });
+      indPanel.appendChild(sec);
+      indPanel.appendChild(grid);
+    }
+
     addIndSection("Quick Presets", INDICATOR_PRESETS, true);
     addIndSection("Main Chart Overlays", MAIN_INDICATORS, false);
     addIndSection("Separate Sub-Panes", SUB_INDICATORS, false);
+    addParamSection("MACD Parameters (Fast, Slow, Signal)", "MACD", MACD_PARAM_PRESETS);
+    addParamSection("RSI Period & Overbought / Oversold", "RSI", RSI_PARAM_PRESETS);
     root.appendChild(indPanel);
 
     const drawBar = document.createElement("div");
@@ -1744,6 +2102,8 @@
 
     function syncControlsUi() {
       const count = activeIndicators.size;
+      macdQuickBtn.classList.toggle("active", activeIndicators.has("MACD"));
+      rsiQuickBtn.classList.toggle("active", activeIndicators.has("RSI"));
       indBtn.textContent = count > 0 ? ("fx " + count) : "fx Indicators";
       indBtn.classList.toggle("active", indPanelOpen);
       indPanel.classList.toggle("open", indPanelOpen);
@@ -1774,6 +2134,11 @@
 
       Array.prototype.forEach.call(indPanel.querySelectorAll("button[data-ind]"), function (b) {
         b.classList.toggle("active", activeIndicators.has(b.getAttribute("data-ind")));
+      });
+      Array.prototype.forEach.call(indPanel.querySelectorAll("button[data-param-ind]"), function (b) {
+        const indName = b.getAttribute("data-param-ind");
+        const cur = (indicatorParams[indName] || []).join(",");
+        b.classList.toggle("active", cur === b.getAttribute("data-param-val"));
       });
       Array.prototype.forEach.call(drawBar.querySelectorAll("button[data-tool]"), function (b) {
         b.classList.toggle("active", b.getAttribute("data-tool") === activeDrawTool);

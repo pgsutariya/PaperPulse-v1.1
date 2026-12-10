@@ -468,8 +468,6 @@ object GrowthvistaStrategyEngine {
                     actionNote = "Risk-free runner (50% qty) active with SL trailed to Cost ($entryPrice)."
                 )
             }
-
-            else -> GrowthvistaLifecycleUpdate(currentState, initialStopLoss, 0.0, currentState.label)
         }
     }
 

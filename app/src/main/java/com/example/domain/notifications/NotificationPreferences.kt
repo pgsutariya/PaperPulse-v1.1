@@ -57,6 +57,7 @@ enum class NotificationCategory(
 @Serializable
 data class NotificationPreferences(
     val allNotificationsEnabled: Boolean = true,
+    val notificationToneEnabled: Boolean = true,
     val tradeActivityEnabled: Boolean = true,
     val slTargetExitEnabled: Boolean = true,
     val newSignalsEnabled: Boolean = true,

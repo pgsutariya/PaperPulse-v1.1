@@ -31,6 +31,7 @@ class SecureBrokerCredentialsStore @Inject constructor(
     private val updatedByUser = AtomicBoolean(false)
     private val initialLoadDeferred = CompletableDeferred<BrokerFeedSettings>()
 
+    @Suppress("DEPRECATION")
     private val prefs: SharedPreferences by lazy {
         runCatching {
             val masterKey = MasterKey.Builder(context)

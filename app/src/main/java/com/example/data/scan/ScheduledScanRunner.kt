@@ -170,12 +170,18 @@ class ScheduledScanRunner @Inject constructor(
         val tiers = ScanUniverse.tiers(watchlist, foStocks)
         val slice = ScanUniverse.slice(tiers, n)
 
-        // Score Indian option chains only while NSE or BSE is open; during evening MCX/US/FX hours
-        // NSE/BSE chains are closed and must not generate fresh signals or burn API quota.
-        val indiaEquitiesOpen = MarketSegment.NSE in openSegments || MarketSegment.BSE in openSegments
-        val chainScores = if (indiaEquitiesOpen) {
+        // Score Indian option chains whenever NSE, BSE, or MCX is open.
+        // OptionScoreService.refreshCycle filters each underlying by its own exchange session
+        // (via ChainRefreshPlan's isTradeable gate), so closed NSE/BSE chains are skipped during
+        // MCX evening hours while live MCX commodity chains continue refreshing and scoring.
+        val indiaOptionMarketsOpen = shouldRefreshIndianOptionChains(openSegments)
+        val chainScores = if (indiaOptionMarketsOpen) {
             runCatching {
-                optionScoreService.refreshCycle(cycle = n, watchlistSymbols = watchlist).scored
+                optionScoreService.refreshCycle(
+                    cycle = n,
+                    watchlistSymbols = watchlist,
+                    nowMillis = nowMillis
+                ).scored
             }.getOrDefault(emptyMap())
         } else {
             emptyMap()
@@ -244,7 +250,7 @@ class ScheduledScanRunner @Inject constructor(
         // for every scored underlying whose market is currently open, isolated under ChainSetupScope.
         for ((underlying, chainScore) in effectiveScores) {
             val segment = instrumentSegments[underlying.uppercase(Locale.US)]
-                ?: ScanUniverse.defaultSegment(underlying)
+                ?: optionScoreService.segmentFor(underlying)
             if (segment !in openSegments) continue
             tracked += trackerMutex.withLock {
                 trackChainUnderlying(
@@ -582,6 +588,16 @@ class ScheduledScanRunner @Inject constructor(
         ): Map<String, CompositeScore> = scores
             .filterNot { it.isStale(nowMillis) }
             .associate { it.underlying to it.chainRead() }
+
+        /**
+         * Returns true whenever any Indian option-chain exchange (NSE, BSE, or MCX) is in its
+         * regular trading session. Closed exchanges are filtered out per underlying inside
+         * [OptionScoreService.refreshCycle].
+         */
+        internal fun shouldRefreshIndianOptionChains(openSegments: Set<MarketSegment>): Boolean =
+            MarketSegment.NSE in openSegments ||
+                MarketSegment.BSE in openSegments ||
+                MarketSegment.MCX in openSegments
 
         internal fun activeWindowMillis(timeframe: Timeframe): Long =
             if (timeframe.isIntraday) {

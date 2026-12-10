@@ -159,10 +159,11 @@ class TradingLedgerService @Inject constructor(
             val targetOrderId = resolvedTarget?.let { UUID.randomUUID().toString() }
 
             val protectiveExpiryMillis = maxOf(order.expiresAtMillis, nowMillis + 30L * 86_400_000L)
-            if (slOrderId != null && resolvedSl != null) {
+            if (resolvedSl != null) {
+                val slId = checkNotNull(slOrderId)
                 orderDao.upsert(
                     OrderEntity(
-                        id = slOrderId,
+                        id = slId,
                         symbol = order.symbol,
                         segment = order.segment,
                         instrumentType = order.instrumentType,
@@ -199,10 +200,11 @@ class TradingLedgerService @Inject constructor(
                 )
             }
 
-            if (targetOrderId != null && resolvedTarget != null) {
+            if (resolvedTarget != null) {
+                val targetId = checkNotNull(targetOrderId)
                 orderDao.upsert(
                     OrderEntity(
-                        id = targetOrderId,
+                        id = targetId,
                         symbol = order.symbol,
                         segment = order.segment,
                         instrumentType = order.instrumentType,

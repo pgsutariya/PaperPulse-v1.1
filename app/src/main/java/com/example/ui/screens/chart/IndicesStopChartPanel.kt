@@ -21,8 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.TrendingDown
-import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -326,8 +326,8 @@ fun IndicesStopChartPanel(
                 ReversalBias.NEUTRAL -> MaterialTheme.colorScheme.primary
             }
             val bannerIcon = when (summary.alertBias) {
-                ReversalBias.BULLISH -> Icons.Rounded.TrendingUp
-                ReversalBias.BEARISH -> Icons.Rounded.TrendingDown
+                ReversalBias.BULLISH -> Icons.AutoMirrored.Rounded.TrendingUp
+                ReversalBias.BEARISH -> Icons.AutoMirrored.Rounded.TrendingDown
                 ReversalBias.BREAKOUT_WARN -> Icons.Rounded.WarningAmber
                 ReversalBias.NEUTRAL -> Icons.Rounded.Shield
             }

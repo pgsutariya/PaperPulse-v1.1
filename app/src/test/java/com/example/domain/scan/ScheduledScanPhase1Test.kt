@@ -309,4 +309,22 @@ class ScheduledScanPhase1Test {
         )
         assertTrue(fresh.getValue("NIFTY").votes.isEmpty())
     }
+
+    @Test
+    fun `mcx evening hours still refresh Indian option chains after NSE and BSE close`() {
+        // 18:30 IST on a weekday: NSE & BSE are closed, MCX is open
+        val eveningIst = istMillis(2026, 12, 9, 18, 30)
+        val open = ScanSchedule.openSegments(eveningIst).toSet()
+        assertFalse(MarketSegment.NSE in open)
+        assertFalse(MarketSegment.BSE in open)
+        assertTrue(MarketSegment.MCX in open)
+        assertTrue(
+            "MCX evening session must refresh MCX option chains",
+            ScheduledScanRunner.shouldRefreshIndianOptionChains(open)
+        )
+        assertFalse(
+            "Forex/US-only hours must not refresh Indian option chains",
+            ScheduledScanRunner.shouldRefreshIndianOptionChains(setOf(MarketSegment.FOREX, MarketSegment.US_STOCK))
+        )
+    }
 }

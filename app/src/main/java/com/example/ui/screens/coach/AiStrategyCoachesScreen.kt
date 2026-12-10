@@ -31,7 +31,7 @@ import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
@@ -517,7 +517,7 @@ private fun ContextPill(label: String) {
 
 private fun personaIcon(persona: AiStrategyCoachPersona): ImageVector = when (persona) {
     AiStrategyCoachPersona.INTRADAY_SCALPER -> Icons.Rounded.Bolt
-    AiStrategyCoachPersona.SWING_BREAKOUT -> Icons.Rounded.ShowChart
+    AiStrategyCoachPersona.SWING_BREAKOUT -> Icons.AutoMirrored.Rounded.ShowChart
     AiStrategyCoachPersona.OPTIONS_HEDGER -> Icons.Rounded.GridOn
     AiStrategyCoachPersona.VALUE_FUNDAMENTAL -> Icons.Rounded.Insights
     AiStrategyCoachPersona.RISK_PSYCHOLOGY -> Icons.Rounded.Shield

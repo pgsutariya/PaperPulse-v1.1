@@ -28,7 +28,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.CompareArrows
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Link
@@ -252,7 +252,7 @@ fun InstrumentDetailScreen(
                             onClick = { onOpenSpreadChart(inst.symbol) },
                             modifier = Modifier.testTag("detail_open_spread_chart_button")
                         ) {
-                            Icon(Icons.Rounded.CompareArrows, contentDescription = "Spread & Ratio Chart")
+                            Icon(Icons.AutoMirrored.Rounded.CompareArrows, contentDescription = "Spread & Ratio Chart")
                         }
                         IconButton(
                             onClick = { onOpenChart(inst.symbol) },

@@ -137,8 +137,16 @@ class TradeNotificationManager @Inject constructor(
             NotificationCategory.TRADE_ACTIVITY
         }
         if (!prefs.shouldNotify(category)) return
-        cueEvent?.let { audioCueEngine.playForEvent(it) }
-        post(CHANNEL_TRADE_ACTIVITY, title, body, NotificationCompat.PRIORITY_HIGH)
+        if (prefs.notificationToneEnabled) {
+            cueEvent?.let { audioCueEngine.playForEvent(it) }
+        }
+        post(
+            channelId = CHANNEL_TRADE_ACTIVITY,
+            title = title,
+            body = body,
+            priority = NotificationCompat.PRIORITY_HIGH,
+            silent = !prefs.notificationToneEnabled
+        )
     }
 
     suspend fun notifySignalEvent(
@@ -155,14 +163,31 @@ class TradeNotificationManager @Inject constructor(
             NotificationCategory.NEW_SIGNALS
         }
         if (!prefs.shouldNotify(category = category, winProbabilityPercent = winProbabilityPercent)) return
-        cueEvent?.let { audioCueEngine.playForEvent(it, winProbabilityPercent = winProbabilityPercent) }
-        post(CHANNEL_SIGNALS, title, body, NotificationCompat.PRIORITY_DEFAULT)
+        if (prefs.notificationToneEnabled) {
+            cueEvent?.let { audioCueEngine.playForEvent(it, winProbabilityPercent = winProbabilityPercent) }
+        }
+        post(
+            channelId = CHANNEL_SIGNALS,
+            title = title,
+            body = body,
+            priority = NotificationCompat.PRIORITY_DEFAULT,
+            silent = !prefs.notificationToneEnabled
+        )
     }
 
     fun notifyPriceAlert(title: String, body: String) {
-        if (!cachedPreferences.shouldNotify(NotificationCategory.PRICE_ALERTS)) return
-        audioCueEngine.playForEvent(AudioCueEvent.HIGH_PROB_SIGNAL)
-        post(CHANNEL_PRICE_ALERTS, title, body, NotificationCompat.PRIORITY_HIGH)
+        val prefs = cachedPreferences
+        if (!prefs.shouldNotify(NotificationCategory.PRICE_ALERTS)) return
+        if (prefs.notificationToneEnabled) {
+            audioCueEngine.playForEvent(AudioCueEvent.HIGH_PROB_SIGNAL)
+        }
+        post(
+            channelId = CHANNEL_PRICE_ALERTS,
+            title = title,
+            body = body,
+            priority = NotificationCompat.PRIORITY_HIGH,
+            silent = !prefs.notificationToneEnabled
+        )
     }
 
     /**
@@ -176,11 +201,19 @@ class TradeNotificationManager @Inject constructor(
     ) {
         val prefs = latestPreferences()
         if (!prefs.shouldNotify(category = NotificationCategory.SETUPS, chainScoreAbs = chainScoreAbs)) return
-        audioCueEngine.playForEvent(
-            event = AudioCueEvent.HIGH_PROB_SIGNAL,
-            winProbabilityPercent = confidencePercent
+        if (prefs.notificationToneEnabled) {
+            audioCueEngine.playForEvent(
+                event = AudioCueEvent.HIGH_PROB_SIGNAL,
+                winProbabilityPercent = confidencePercent
+            )
+        }
+        post(
+            channelId = CHANNEL_SETUPS,
+            title = title,
+            body = body,
+            priority = NotificationCompat.PRIORITY_HIGH,
+            silent = !prefs.notificationToneEnabled
         )
-        post(CHANNEL_SETUPS, title, body, NotificationCompat.PRIORITY_HIGH)
     }
 
     /**
@@ -199,11 +232,19 @@ class TradeNotificationManager @Inject constructor(
                 dataDashTier = tierName
             )
         ) return
-        audioCueEngine.playForEvent(
-            event = AudioCueEvent.HIGH_PROB_SIGNAL,
-            winProbabilityPercent = chainScoreAbs
+        if (prefs.notificationToneEnabled) {
+            audioCueEngine.playForEvent(
+                event = AudioCueEvent.HIGH_PROB_SIGNAL,
+                winProbabilityPercent = chainScoreAbs
+            )
+        }
+        post(
+            channelId = CHANNEL_DATA_DASH,
+            title = title,
+            body = body,
+            priority = NotificationCompat.PRIORITY_HIGH,
+            silent = !prefs.notificationToneEnabled
         )
-        post(CHANNEL_DATA_DASH, title, body, NotificationCompat.PRIORITY_HIGH)
     }
 
     /**
@@ -215,8 +256,16 @@ class TradeNotificationManager @Inject constructor(
     ) {
         val prefs = latestPreferences()
         if (!prefs.shouldNotify(NotificationCategory.ALERT_SCANNER)) return
-        audioCueEngine.playForEvent(AudioCueEvent.HIGH_PROB_SIGNAL)
-        post(CHANNEL_ALERT_SCANNER, title, body, NotificationCompat.PRIORITY_HIGH)
+        if (prefs.notificationToneEnabled) {
+            audioCueEngine.playForEvent(AudioCueEvent.HIGH_PROB_SIGNAL)
+        }
+        post(
+            channelId = CHANNEL_ALERT_SCANNER,
+            title = title,
+            body = body,
+            priority = NotificationCompat.PRIORITY_HIGH,
+            silent = !prefs.notificationToneEnabled
+        )
     }
 
     private fun isExitNotification(title: String, cueEvent: AudioCueEvent?): Boolean {
@@ -237,7 +286,13 @@ class TradeNotificationManager @Inject constructor(
         }
     }
 
-    private fun post(channelId: String, title: String, body: String, priority: Int) {
+    private fun post(
+        channelId: String,
+        title: String,
+        body: String,
+        priority: Int,
+        silent: Boolean = false
+    ) {
         if (!hasSystemPermission()) return
         runCatching {
             val launchIntent = Intent(context, MainActivity::class.java).apply {
@@ -255,6 +310,7 @@ class TradeNotificationManager @Inject constructor(
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(priority)
+                .setSilent(silent)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
                 .build()

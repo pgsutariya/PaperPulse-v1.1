@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -113,7 +115,8 @@ fun NotificationPreferencesCard(
                         )
                         Text(
                             text = if (clean.allNotificationsEnabled) {
-                                "${clean.enabledCategoryCount}/${clean.totalCategoryCount} notification types active"
+                                val toneLabel = if (clean.notificationToneEnabled) "Tone On" else "Silent"
+                                "${clean.enabledCategoryCount}/${clean.totalCategoryCount} active · $toneLabel"
                             } else {
                                 "All notifications muted"
                             },
@@ -211,6 +214,85 @@ fun NotificationPreferencesCard(
                             )
                         )
                     }
+                }
+            }
+
+            // Notification Tone (Sound / Silent) Switch
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (clean.notificationToneEnabled) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (clean.notificationToneEnabled) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    } else {
+                        tradingColors.border
+                    }
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (clean.notificationToneEnabled) {
+                                Icons.AutoMirrored.Rounded.VolumeUp
+                            } else {
+                                Icons.AutoMirrored.Rounded.VolumeOff
+                            },
+                            contentDescription = if (clean.notificationToneEnabled) {
+                                "Notification tone enabled"
+                            } else {
+                                "Notification tone muted"
+                            },
+                            tint = if (clean.notificationToneEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Notification Tone",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (clean.notificationToneEnabled) {
+                                    "On · Play alert sound & notification tone for incoming alerts"
+                                } else {
+                                    "Off · Deliver notifications silently without tone or sound"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = clean.notificationToneEnabled,
+                        onCheckedChange = { enabled ->
+                            commit(clean.copy(notificationToneEnabled = enabled))
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .semantics { contentDescription = "Toggle notification tone" }
+                            .testTag("notif_tone_switch")
+                    )
                 }
             }
 

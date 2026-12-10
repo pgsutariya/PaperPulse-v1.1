@@ -8,6 +8,7 @@ import com.example.data.repository.MarketDataRepository
 import com.example.domain.analysis.SessionCalendar
 import com.example.domain.engine.OptionChainSnapshot
 import com.example.domain.engine.OptionGreeksCalculator
+import com.example.domain.model.MarketSegment
 import com.example.domain.options.ChainRefreshPlan
 import com.example.domain.options.OptionChainEligibility
 import com.example.domain.scan.ScanUniverse
@@ -104,6 +105,19 @@ class OptionScoreService @Inject constructor(
      * is every F&O stock the scrip master knows about, unioned with the offline seed so a cold start
      * still has something to work with.
      */
+    /**
+     * Resolves the exchange segment for an option-chain [underlying], honoring both the canonical
+     * core sets in [ScanUniverse] and live MCX/BFO contract listings from the broker scrip master.
+     */
+    fun segmentFor(underlying: String): MarketSegment {
+        val canonical = ScanUniverse.canonical(underlying)
+        val fallback = ScanUniverse.defaultSegment(canonical)
+        if (fallback != MarketSegment.NSE) return fallback
+        if (canonical in scripMasterStore.optionUnderlyings(setOf("MCX"))) return MarketSegment.MCX
+        if (canonical in scripMasterStore.optionUnderlyings(setOf("BFO"))) return MarketSegment.BSE
+        return MarketSegment.NSE
+    }
+
     fun candidates(watchlistSymbols: Collection<String> = emptyList()): Candidates {
         val known = scripMasterStore.optionUnderlyings()
         val indices = OptionChainEligibility.indexUnderlyings.toList()
@@ -115,7 +129,10 @@ class OptionScoreService @Inject constructor(
             .filter { it !in indices }
             .distinct()
 
-        val tail = (known + OptionChainEligibility.SEED_NSE_FO_STOCK_UNDERLYINGS)
+        // Always include the core MCX option underlyings alongside scrip-master & NSE F&O seeds so
+        // evening MCX sessions (when NSE/BSE are closed) still refresh and score MCX chains even
+        // before the user adds commodities to their watchlist or before the scrip master loads.
+        val tail = (known + OptionChainEligibility.mcxUnderlyings + OptionChainEligibility.SEED_NSE_FO_STOCK_UNDERLYINGS)
             .filter { it !in indices && it !in watchlist }
             .distinct()
             .sorted()
@@ -143,11 +160,11 @@ class OptionScoreService @Inject constructor(
             rotating = candidates.rotating,
             cycle = cycle,
             callBudget = callBudget,
-            // Only chains whose own market is trading are worth a call. The segment comes from
-            // ScanUniverse so that a chain and a scan can never disagree about which exchange an
-            // underlying belongs to.
+            // Only chains whose own market is trading are worth a call. Using segmentFor() ensures
+            // MCX commodities (including mini/micro contracts from the scrip master) stay tradeable
+            // during evening MCX hours while closed NSE/BSE chains are skipped.
             isTradeable = { underlying ->
-                SessionCalendar.isMarketOpen(nowMillis, ScanUniverse.defaultSegment(underlying))
+                SessionCalendar.isMarketOpen(nowMillis, segmentFor(underlying))
             }
         )
 

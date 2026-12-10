@@ -550,7 +550,7 @@ class AngelScripMasterStore @Inject constructor(
                     }
 
                     val keep = when (exch) {
-                        "MCX" -> iType == "FUTCOM" || iType == "OPTFUT"
+                        "MCX" -> iType == "FUTCOM" || iType == "OPTFUT" || iType == "OPTCOM"
                         "NFO" -> iType == "OPTIDX" || iType == "FUTIDX" || iType == "FUTSTK" || iType == "OPTSTK"
                         "BFO" -> iType == "OPTIDX" || iType == "FUTIDX"
                         "NSE" -> iType.isBlank() && sym.endsWith("-EQ")

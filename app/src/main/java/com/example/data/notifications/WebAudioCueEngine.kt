@@ -1,22 +1,14 @@
 package com.example.data.notifications
 
-import android.annotation.SuppressLint
-import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.os.Handler
-import android.os.Looper
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import com.example.data.repository.TradingPreferencesRepository
 import com.example.domain.audio.AudioCueEvent
 import com.example.domain.audio.AudioCueProfile
 import com.example.domain.audio.AudioCueSettings
 import com.example.domain.audio.AudioWaveform
 import com.example.domain.audio.WebAudioCueScriptBuilder
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +18,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.PI
@@ -36,33 +27,24 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Synthesizes customizable audio cues using the Web Audio API (`AudioContext` + `OscillatorNode` +
- * `BiquadFilterNode` + `GainNode`) hosted inside an off-screen headless `WebView`, with an
- * automatic native PCM `AudioTrack` fallback if WebView is unavailable or still initializing.
+ * Synthesizes customizable audio cues using a zero-latency pure-Kotlin PCM [AudioTrack]
+ * oscillator engine matching the exact waveform, pitch, multi-note timing, and envelope defined in
+ * [WebAudioCueScriptBuilder] — without booting a headless Chromium WebView on app startup.
  */
 @Singleton
 class WebAudioCueEngine @Inject constructor(
-    @ApplicationContext private val context: Context,
     private val prefsRepository: TradingPreferencesRepository,
     private val appScope: CoroutineScope
 ) {
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val lastPlayedAt = ConcurrentHashMap<AudioCueEvent, Long>()
-    private val warmupScheduled = AtomicBoolean(false)
 
     @Volatile
     private var cachedSettings: AudioCueSettings = AudioCueSettings.DEFAULT
 
     @Volatile
-    private var webView: WebView? = null
+    private var notificationToneEnabled: Boolean = true
 
-    @Volatile
-    private var webAudioPageReady: Boolean = false
-
-    @Volatile
-    private var webViewInitAttempted: Boolean = false
-
-    private val _engineStatus = MutableStateFlow("Web Audio API Standby")
+    private val _engineStatus = MutableStateFlow("Native Audio Synth Ready")
     val engineStatus: StateFlow<String> = _engineStatus.asStateFlow()
 
     init {
@@ -71,38 +53,31 @@ class WebAudioCueEngine @Inject constructor(
                 cachedSettings = settings
             }
         }
-    }
-
-    /**
-     * Schedules headless Web Audio API WebView warm-up after [delayMs] and once the main thread's
-     * message queue is idle, so Chromium's cold start never blocks MainActivity's first frame draw
-     * or SurfaceSyncGroup transaction.
-     */
-    fun warmUp(delayMs: Long = DEFAULT_WARMUP_DELAY_MS) {
-        if (webViewInitAttempted) return
-        if (!warmupScheduled.compareAndSet(false, true)) return
-        mainHandler.postDelayed({
-            if (webViewInitAttempted) return@postDelayed
-            runCatching {
-                Looper.myQueue().addIdleHandler {
-                    initWebViewOnMain()
-                    false
-                }
-            }.onFailure {
-                initWebViewOnMain()
+        appScope.launch {
+            prefsRepository.notificationPreferencesFlow.collect { prefs ->
+                notificationToneEnabled = prefs.notificationToneEnabled
             }
-        }, delayMs.coerceAtLeast(0L))
+        }
     }
 
     /**
-     * Plays the user's configured cue for [event] if enabled and passing any [winProbabilityPercent]
-     * threshold, with per-event debouncing so rapid bursts don't stack loudly.
+     * Kept for startup compatibility; native PCM synthesis requires no Chromium WebView warm-up.
+     */
+    fun warmUp(@Suppress("UNUSED_PARAMETER") delayMs: Long = DEFAULT_WARMUP_DELAY_MS) {
+        _engineStatus.value = "Native Audio Synth Ready"
+    }
+
+    /**
+     * Plays the user's configured cue for [event] if enabled, notification tone is on, and any
+     * [winProbabilityPercent] threshold passes, with per-event debouncing so rapid bursts don't
+     * stack loudly.
      */
     fun playForEvent(
         event: AudioCueEvent,
         winProbabilityPercent: Int? = null,
         bypassDebounce: Boolean = false
     ) {
+        if (!notificationToneEnabled) return
         val settings = cachedSettings
         if (!settings.shouldPlay(event, winProbabilityPercent)) return
 
@@ -114,7 +89,7 @@ class WebAudioCueEngine @Inject constructor(
         lastPlayedAt[event] = now
 
         val profile = settings.profileFor(event)
-        playProfile(profile = profile, masterVolume = settings.masterVolume)
+        playNativeSynth(profile = profile, masterVolume = settings.masterVolume)
     }
 
     /**
@@ -122,72 +97,14 @@ class WebAudioCueEngine @Inject constructor(
      */
     fun previewProfile(profile: AudioCueProfile, masterVolume: Float) {
         if (masterVolume <= 0.01f) return
-        playProfile(profile = profile, masterVolume = masterVolume)
-    }
-
-    private fun playProfile(profile: AudioCueProfile, masterVolume: Float) {
-        val jsCall = WebAudioCueScriptBuilder.buildPlayJsCall(profile, masterVolume) ?: return
-        val view = webView
-        if (view != null && webAudioPageReady) {
-            mainHandler.post {
-                runCatching {
-                    view.evaluateJavascript(jsCall) { result ->
-                        if (result == "false" || result == "null") {
-                            playNativeFallback(profile, masterVolume)
-                        }
-                    }
-                }.onFailure {
-                    playNativeFallback(profile, masterVolume)
-                }
-            }
-        } else {
-            // Play immediately via zero-latency native PCM synth without stalling the UI thread
-            // on synchronous WebView construction; warm up WebView gently in the background.
-            playNativeFallback(profile, masterVolume)
-            if (!webViewInitAttempted) {
-                warmUp(delayMs = EARLY_CUE_WARMUP_DELAY_MS)
-            }
-        }
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun initWebViewOnMain() {
-        if (webViewInitAttempted) return
-        webViewInitAttempted = true
-        runCatching {
-            val wv = WebView(context).apply {
-                settings.javaScriptEnabled = true
-                settings.mediaPlaybackRequiresUserGesture = false
-                settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        webAudioPageReady = true
-                        _engineStatus.value = "Web Audio API Ready"
-                    }
-                }
-                loadDataWithBaseURL(
-                    WebAudioCueScriptBuilder.BASE_URL,
-                    WebAudioCueScriptBuilder.synthHostHtml,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
-            }
-            webView = wv
-        }.onFailure {
-            webAudioPageReady = false
-            _engineStatus.value = "Native Audio Synth Fallback"
-        }
+        playNativeSynth(profile = profile, masterVolume = masterVolume)
     }
 
     /**
-     * Pure-Kotlin PCM oscillator fallback matching the exact same waveform, pitch, notes, and
-     * envelope when headless WebView is unavailable (e.g., first millisecond before page load or
-     * WebView-restricted environments).
+     * Pure-Kotlin PCM oscillator synthesizer matching the exact waveform, pitch, notes, and
+     * ADSR envelope without Chromium WebView overhead or startup log noise.
      */
-    private fun playNativeFallback(profile: AudioCueProfile, masterVolume: Float) {
+    private fun playNativeSynth(profile: AudioCueProfile, masterVolume: Float) {
         val notes = WebAudioCueScriptBuilder.resolveNotes(profile)
         if (notes.isEmpty()) return
         val clampedVol = masterVolume.coerceIn(0f, 1f)
@@ -250,12 +167,6 @@ class WebAudioCueEngine @Inject constructor(
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
 
-                // try/finally, not a trailing release(): runCatching swallows whatever write(),
-                // play() or the wait throws, so without this an AudioTrack — a native resource —
-                // would leak silently on every failure. delay() rather than Thread.sleep() because
-                // this runs on Dispatchers.Default, which is sized to the CPU count and shared
-                // with the scan loop and the chart recompute; blocking one of those threads for
-                // the length of a cue puts that work behind the sound.
                 try {
                     track.write(pcm, 0, pcm.size)
                     track.play()
@@ -265,8 +176,6 @@ class WebAudioCueEngine @Inject constructor(
                     track.release()
                 }
             }.onFailure {
-                // runCatching catches CancellationException too; swallowing it would leave this
-                // coroutine completing normally after its scope was cancelled.
                 if (it is CancellationException) throw it
             }
         }
@@ -275,6 +184,5 @@ class WebAudioCueEngine @Inject constructor(
     companion object {
         private const val DEBOUNCE_MS = 1_500L
         private const val DEFAULT_WARMUP_DELAY_MS = 4_000L
-        private const val EARLY_CUE_WARMUP_DELAY_MS = 1_500L
     }
 }

@@ -122,7 +122,7 @@ object OrderTicketRiskEvaluator {
         val highRisk = positionRiskPct != null && positionRiskPct > HIGH_POSITION_RISK_PERCENT
 
         val warning = buildList {
-            if (belowMinRr && plannedRr != null) {
+            if (belowMinRr) {
                 add(
                     String.format(
                         java.util.Locale.US,
@@ -131,7 +131,7 @@ object OrderTicketRiskEvaluator {
                     )
                 )
             }
-            if (highRisk && positionRiskPct != null) {
+            if (highRisk) {
                 add(
                     String.format(
                         java.util.Locale.US,

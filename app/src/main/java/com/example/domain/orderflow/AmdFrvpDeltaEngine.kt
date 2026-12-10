@@ -749,8 +749,8 @@ object AmdFrvpDeltaEngine {
 
         // Risk & Distribution Target levels anchored strictly beyond manipulation extreme
         val slBuffer = max(rangeSpan * 0.06, lastPrice * 0.0006)
-        val (entryPx, slPx, t1Px, t2Px, t3Px, rr) = if (chosen != null && dir != null && chosen.sweepExtremePrice != null) {
-            val isLong = dir == SignalDirection.LONG
+        val (entryPx, slPx, t1Px, t2Px, t3Px, rr) = if (chosen != null) {
+            val isLong = chosen.direction == SignalDirection.LONG
             val entry = if (stage == AmdSetupStage.POC_RETEST_ENTRY || stage == AmdSetupStage.POC_RECLAIM) {
                 // Enter at POC or current price when hugging POC
                 if (abs(lastPrice - poc) <= pocTolerance * 1.6) lastPrice else poc
@@ -1171,7 +1171,6 @@ object AmdFrvpDeltaEngine {
             AmdSetupStage.POC_RECLAIM -> 54
             AmdSetupStage.MANIPULATION_SWEEP -> 42
             AmdSetupStage.ACCUMULATION -> 32
-            else -> 15
         }
         if (eval?.absorptionConfirmed == true) score += 8
         if (eval?.reclaimDeltaConfirmed == true) score += 6
