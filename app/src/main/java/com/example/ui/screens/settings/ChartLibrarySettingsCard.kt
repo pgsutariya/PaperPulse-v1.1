@@ -20,6 +20,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.example.ui.screens.chart.ChartHealthLog
 import com.example.ui.screens.chart.ChartLibrary
 import com.example.ui.theme.LocalTradingColors
 
@@ -37,6 +40,7 @@ fun ChartLibrarySettingsCard(
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
+    val lastCheck by ChartHealthLog.last.collectAsState()
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -91,6 +95,16 @@ fun ChartLibrarySettingsCard(
                         }
                     }
                 }
+            }
+            // What the last web chart on this phone actually managed to draw. When a library shows a
+            // blank chart, this line is what says why.
+            lastCheck?.let { line ->
+                Text(
+                    "Last chart check: $line",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("chart_library_last_check")
+                )
             }
         }
     }
