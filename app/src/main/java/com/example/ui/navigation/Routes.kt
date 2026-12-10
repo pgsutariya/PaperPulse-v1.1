@@ -112,3 +112,7 @@ data class QuantDeskRoute(
 /** Setups dashboard: what the scanner has armed, each tier's record, and the option-chain scores. */
 @Serializable
 data object SetupsRoute
+
+/** Calculators, alert planner, Nifty 100 zone scan and lessons. Tabs: 0 calculators, 1 planner, 2 scan, 3 learn. */
+@Serializable
+data class StudyHubRoute(val initialTab: Int = 0)

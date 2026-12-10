@@ -111,10 +111,13 @@ object VolatilityDashboardEngine {
             Timeframe.M30 -> 252.0 * 12.5
             Timeframe.M45 -> 252.0 * 8.3
             Timeframe.H1 -> 252.0 * 6.25
+            Timeframe.M75 -> 252.0 * 5.0
+            Timeframe.M125 -> 252.0 * 3.0
             Timeframe.H4 -> 252.0 * 2.0
             Timeframe.D1 -> 252.0
             Timeframe.W1 -> 52.0
             Timeframe.MN1 -> 12.0
+            Timeframe.Q1 -> 4.0
         }
 
         val allPoints = mutableListOf<VolatilityDataPoint>()

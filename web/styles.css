@@ -2435,3 +2435,40 @@ th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 th.sortable::after { content: " ↕"; opacity: 0.3; font-size: 0.85em; }
 th.sortable.sort-asc::after { content: " ▲"; opacity: 0.85; }
 th.sortable.sort-desc::after { content: " ▼"; opacity: 0.85; }
+
+/* ---------- Multi-timeframe analysis dialog ---------- */
+.mtfa-field { display: flex; flex-direction: column; gap: 6px; }
+.mtfa-label { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.mtfa-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mtfa-chip {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.mtfa-chip[aria-checked="true"] { border-color: var(--primary); background: var(--info-soft); color: var(--info-text); }
+.mtfa-status { font-size: 12px; color: var(--text-muted); min-height: 16px; }
+.mtfa-status.error { color: var(--sell-text); }
+.mtfa-report { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; background: var(--surface-2); }
+.mtfa-verdict { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.mtfa-verdict strong { font-size: 22px; }
+.mtfa-verdict .strong { color: var(--buy-text); }
+.mtfa-verdict .moderate { color: var(--warn-text); }
+.mtfa-verdict .weak { color: var(--sell-text); }
+.mtfa-verdict .nosetup { color: var(--text-muted); }
+.mtfa-levels { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.mtfa-levels div { display: flex; flex-direction: column; font-size: 11px; color: var(--text-muted); }
+.mtfa-levels b { font-size: 14px; color: var(--text); font-family: 'JetBrains Mono', monospace; }
+.mtfa-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.mtfa-steps li { font-size: 13px; }
+.mtfa-steps .tag { font-size: 10px; font-weight: 700; border-radius: 4px; padding: 1px 5px; margin-right: 6px; }
+.mtfa-steps .tag.pass { background: var(--buy-soft); color: var(--buy-text); }
+.mtfa-steps .tag.caution { background: var(--warn-soft); color: var(--warn-text); }
+.mtfa-steps .tag.fail { background: var(--sell-soft); color: var(--sell-text); }
+.mtfa-steps p { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
+.mtfa-warnings { margin: 0; padding-left: 18px; font-size: 12px; color: var(--warn-text); }
+.mtfa-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.mtfa-note { font-size: 11px; color: var(--text-muted); }

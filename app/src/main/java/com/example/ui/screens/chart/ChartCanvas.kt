@@ -207,7 +207,9 @@ fun PriceChartCanvas(
     camarillaLevels: CamarillaLevels? = null,
     fibonacciLevels: FibonacciLevels? = null,
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
-    trendikaterrTtc: TrendikaterrTtcResult? = null
+    trendikaterrTtc: TrendikaterrTtcResult? = null,
+    /** Demand/supply zones from [com.example.domain.zones.SupplyDemandZones], indexed into analysis.candles. */
+    sdZones: List<com.example.domain.zones.SupplyDemandZone> = emptyList()
 ) {
     val tm = rememberTextMeasurer()
     var crosshairIndex by remember(analysis.candles.size, measureMode) { mutableStateOf<Int?>(null) }
@@ -577,6 +579,19 @@ fun PriceChartCanvas(
                     val tag = if (z.institutional) "$kindTag ★" else kindTag
                     safeText(tm, tag, left + 2f, top, base, 8)
                 }
+        }
+
+        // Demand/supply zones: base to the right edge, proximal line solid, distal dashed.
+        sdZones.filter { it.baseStart < window.end }.forEach { z ->
+            val left = xOf(max(z.baseStart, window.start)) - barW / 2f
+            val width = (chartW - left).coerceAtLeast(0f)
+            val col = if (z.isDemand) palette.bull else palette.bear
+            val top = yOf(z.top)
+            val bottom = yOf(z.bottom)
+            drawRect(col.copy(alpha = if (z.isFresh) 0.16f else 0.09f), Offset(left, top), Size(width, (bottom - top).coerceAtLeast(1f)))
+            hLine(yOf(z.proximal), left, chartW, col.copy(alpha = 0.9f), 1.6f, dashed = false)
+            hLine(yOf(z.distal), left, chartW, col.copy(alpha = 0.7f), 1f, dashed = true)
+            safeText(tm, z.label, left + 2f, top, col, 8)
         }
 
         // Higher-timeframe shadow candles behind the chart candles

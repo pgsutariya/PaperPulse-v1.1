@@ -24,10 +24,16 @@ enum class Timeframe(val label: String, val durationMillis: Long) {
     M30("30m", 1_800_000L),
     M45("45m", 2_700_000L),
     H1("1H", 3_600_000L),
+    /** Five 75-minute bars fill an NSE session: 09:15, 10:30, 11:45, 13:00, 14:15. */
+    M75("75m", 4_500_000L),
+    /** Three 125-minute bars fill an NSE session: 09:15, 11:20, 13:25. */
+    M125("125m", 7_500_000L),
     H4("4H", 14_400_000L),
     D1("1D", 86_400_000L),
     W1("1W", 604_800_000L),
-    MN1("1Mo", 2_592_000_000L);
+    MN1("1Mo", 2_592_000_000L),
+    /** Calendar quarter (Jan, Apr, Jul, Oct). The duration is nominal; buckets follow the calendar. */
+    Q1("3Mo", 7_776_000_000L);
 
     val isSubMinute: Boolean get() = durationMillis < M1.durationMillis
 
@@ -56,11 +62,14 @@ enum class Timeframe(val label: String, val durationMillis: Long) {
             M15 -> listOf(M30, M45, H1)
             M30 -> listOf(M45, H1, H4)
             M45 -> listOf(H1, H4, D1)
-            H1 -> listOf(H4, D1, W1)
+            H1 -> listOf(M75, H4, D1)
+            M75 -> listOf(M125, D1, W1)
+            M125 -> listOf(D1, W1, MN1)
             H4 -> listOf(D1, W1, MN1)
             D1 -> listOf(W1, MN1)
-            W1 -> listOf(MN1)
-            MN1 -> emptyList()
+            W1 -> listOf(MN1, Q1)
+            MN1 -> listOf(Q1)
+            Q1 -> emptyList()
         }
 }
 

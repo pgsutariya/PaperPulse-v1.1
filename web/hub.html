@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en-IN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PaperPulse Study hub — calculators, zone scan and lessons</title>
+  <meta name="description" content="Position size, risk-reward, stop loss, stock average, pivot, Fibonacci and zone score calculators, an alert planner, a Nifty 100 demand and supply zone scan, and lessons on zones and candlesticks." />
+  <meta name="theme-color" content="#0b1120" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./hub.css" />
+  <script>
+    // Same theme as the terminal, before first paint.
+    try {
+      const s = JSON.parse(localStorage.getItem("paperpulse_web_state_v2") || "{}");
+      if (s.theme === "light") document.documentElement.setAttribute("data-theme", "light");
+    } catch (_) {}
+  </script>
+</head>
+<body>
+  <div class="hub">
+    <header class="hub-header">
+      <a class="btn btn-ghost btn-sm" href="./index.html">← Terminal</a>
+      <h1>Study hub</h1>
+      <p class="hub-sub">Calculators, an alert planner, the Nifty 100 zone scan and lessons. For study and planning, not investment advice.</p>
+    </header>
+
+    <nav class="hub-tabs" role="tablist" aria-label="Study hub sections">
+      <button class="hub-tab" role="tab" data-hub="calculators" aria-selected="true">Calculators</button>
+      <button class="hub-tab" role="tab" data-hub="planner" aria-selected="false">Planner</button>
+      <button class="hub-tab" role="tab" data-hub="scan" aria-selected="false">Zone scan</button>
+      <button class="hub-tab" role="tab" data-hub="learn" aria-selected="false">Learn</button>
+    </nav>
+
+    <main>
+      <section class="hub-panel" id="hub-calculators" role="tabpanel"></section>
+      <section class="hub-panel" id="hub-planner" role="tabpanel" hidden></section>
+      <section class="hub-panel" id="hub-scan" role="tabpanel" hidden></section>
+      <section class="hub-panel" id="hub-learn" role="tabpanel" hidden></section>
+    </main>
+  </div>
+  <script src="./shared/calculators.js"></script>
+  <script src="./learn.js"></script>
+  <script src="./hub.js"></script>
+</body>
+</html>

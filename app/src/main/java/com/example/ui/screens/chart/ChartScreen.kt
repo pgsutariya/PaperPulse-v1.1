@@ -145,6 +145,9 @@ fun ChartScreen(
     val colors = LocalTradingColors.current
     var showIndicatorSettings by remember { mutableStateOf(false) }
     var showChartOverflowMenu by remember { mutableStateOf(false) }
+    val sdZonesOn by viewModel.sdZonesOn.collectAsStateWithLifecycle()
+    val mtfaState by viewModel.mtfa.collectAsStateWithLifecycle()
+    var showMtfa by remember { mutableStateOf(false) }
     val optionChainUnderlying = remember(state.symbol, state.instrument) {
         state.instrument?.let(OptionChainEligibility::resolveUnderlying)
             ?: OptionChainEligibility.resolveUnderlyingForSymbol(state.symbol)
@@ -411,6 +414,9 @@ fun ChartScreen(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
+                ChipRow {
+                    ZoneToolsChips(sdZonesOn, viewModel::toggleSdZones) { showMtfa = true }
+                }
                 val analysis = state.analysis
                 if (analysis == null) {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -418,6 +424,10 @@ fun ChartScreen(
                     }
                 } else {
                     val window = ChartWindow.of(analysis.candles.size, state.visibleBars, state.panBars)
+                    val sdZones = remember(analysis.candles, sdZonesOn) {
+                        if (sdZonesOn) SdZoneOverlay.select(analysis.candles) else emptyList()
+                    }
+                    val sdZoneBoxes = remember(sdZones, colors.isDark) { SdZoneOverlay.boxes(analysis.candles, sdZones, colors.isDark) }
                     val focus = analysis.setups.firstOrNull { r ->
                         val s = r.latest
                         s != null && s.state != SetupState.INVALIDATED && s.state != SetupState.EXPIRED
@@ -453,6 +463,7 @@ fun ChartScreen(
                                     fibonacciLevels = state.fibonacciLevels,
                                     engineeredLiquidity = state.engineeredLiquidity,
                                     trendikaterrTtc = state.trendikaterrTtc,
+                                    sdZoneBoxes = sdZoneBoxes,
                                     modifier = Modifier.fillMaxSize().padding(2.dp)
                                 )
                             } else {
@@ -481,6 +492,7 @@ fun ChartScreen(
                                         fibonacciLevels = state.fibonacciLevels,
                                         engineeredLiquidity = state.engineeredLiquidity,
                                         trendikaterrTtc = state.trendikaterrTtc,
+                                        sdZones = sdZones,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(if (showLower) 0.76f else 1f)
@@ -735,6 +747,7 @@ fun ChartScreen(
             }
 
             ChipRow {
+                ZoneToolsChips(sdZonesOn, viewModel::toggleSdZones) { showMtfa = true }
                 FilterChip(
                     selected = state.overlays.camarillaLevels,
                     onClick = { viewModel.toggleIndicator(ChartIndicator.CAMARILLA_LEVELS) },
@@ -817,6 +830,10 @@ fun ChartScreen(
             }
 
             val window = ChartWindow.of(analysis.candles.size, state.visibleBars, state.panBars)
+            val sdZones = remember(analysis.candles, sdZonesOn) {
+                if (sdZonesOn) SdZoneOverlay.select(analysis.candles) else emptyList()
+            }
+            val sdZoneBoxes = remember(sdZones, colors.isDark) { SdZoneOverlay.boxes(analysis.candles, sdZones, colors.isDark) }
             val focus = analysis.setups.firstOrNull { r ->
                 val s = r.latest
                 s != null && s.state != SetupState.INVALIDATED && s.state != SetupState.EXPIRED
@@ -882,6 +899,7 @@ fun ChartScreen(
                                     fibonacciLevels = state.fibonacciLevels,
                                     engineeredLiquidity = state.engineeredLiquidity,
                                     trendikaterrTtc = state.trendikaterrTtc,
+                                    sdZoneBoxes = sdZoneBoxes,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(520.dp)
@@ -913,6 +931,7 @@ fun ChartScreen(
                                         fibonacciLevels = state.fibonacciLevels,
                                         engineeredLiquidity = state.engineeredLiquidity,
                                         trendikaterrTtc = state.trendikaterrTtc,
+                                        sdZones = sdZones,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(if (showLower) 380.dp else 500.dp)
@@ -1154,6 +1173,15 @@ fun ChartScreen(
                 modifier = Modifier.padding(bottom = 24.dp)
             )
         }
+    }
+
+    if (showMtfa) {
+        MtfaSheet(
+            state = mtfaState,
+            symbol = state.symbol,
+            onRun = viewModel::runMtfa,
+            onDismiss = { showMtfa = false }
+        )
     }
 
     if (showIndicatorSettings) {

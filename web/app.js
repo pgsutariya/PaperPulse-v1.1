@@ -83,14 +83,41 @@
     { symbol: "ETHUSDT-PERP", name: "ETH Perpetual Futures", segment: "CRYPTO", type: "FUTURES", category: "CRYPTO_FNO", currency: "$", lotSize: 1, tickSize: 0.01, ltp: 3182.50, prevClose: 3117.00, binanceSym: "ETHUSDT", basisPct: 0.0006, volPct: 0.0016 },
   ];
 
-  const TF_SECONDS = { "1m": 60, "5m": 300, "15m": 900, "1H": 3600, "1D": 86400 };
-  const BINANCE_TF = { "1m": "1m", "5m": "5m", "15m": "15m", "1H": "1h", "1D": "1d" };
+  const TF_SECONDS = {
+    "1m": 60, "5m": 300, "15m": 900, "75m": 4500, "125m": 7500, "1H": 3600,
+    "1D": 86400, "1W": 604800, "1M": 2592000,
+  };
+  // 75m, 125m and quarterly bars are built here from a finer series (see shared/zones.js):
+  // neither Binance nor Yahoo serves them, and both must start at the 09:15 open.
+  const BINANCE_TF = {
+    "1m": "1m", "5m": "5m", "15m": "15m", "75m": "15m", "125m": "5m", "1H": "1h",
+    "1D": "1d", "1W": "1w", "1M": "1M", "3M": "1M",
+  };
   const YAHOO_TF = {
     "1m": { interval: "1m", range: "1d" },
     "5m": { interval: "5m", range: "5d" },
     "15m": { interval: "15m", range: "5d" },
+    "75m": { interval: "15m", range: "60d" },
+    "125m": { interval: "5m", range: "60d" },
     "1H": { interval: "60m", range: "1mo" },
-    "1D": { interval: "1d", range: "6mo" },
+    "1D": { interval: "1d", range: "1y" },
+    "1W": { interval: "1wk", range: "5y" },
+    "1M": { interval: "1mo", range: "10y" },
+    "3M": { interval: "1mo", range: "10y" },
+  };
+  const RESAMPLED_TF = new Set(["75m", "125m", "3M"]);
+  const Zones = window.PaperPulseZones || null;
+
+  // Declared before loadState() runs: a const read before its line throws, and that stopped
+  // the whole app from starting.
+  const DEFAULT_SOUND_ALERTS = {
+    enabled: true,
+    highBreakout: true,
+    lowBreakdown: true,
+    volatilitySpike: true,
+    volatilityThresholdPct: 0.75,
+    cooldownSec: 45,
+    volume: 0.80,
   };
 
   // =========================================================================
@@ -198,16 +225,6 @@
   let activeSignals = [];
   let binanceWs = null;
   let binanceConnected = false;
-
-  const DEFAULT_SOUND_ALERTS = {
-    enabled: true,
-    highBreakout: true,
-    lowBreakdown: true,
-    volatilitySpike: true,
-    volatilityThresholdPct: 0.75,
-    cooldownSec: 45,
-    volume: 0.80,
-  };
 
   function loadState() {
     try {
@@ -345,8 +362,11 @@
 
   function fmtIstShortAxis(ts, tf) {
     const d = new Date(ts);
-    if (tf === "1D") {
+    if (tf === "1D" || tf === "1W") {
       return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" });
+    }
+    if (tf === "1M" || tf === "3M") {
+      return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", month: "short", year: "2-digit" });
     }
     return d.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
   }
@@ -771,7 +791,7 @@
       const key = `${symbol}_${tf}`;
       const list = candlesByKey.get(key);
       if (list && list.length > 0) {
-        updateCandleWithTick(list, price, TF_SECONDS[tf]);
+        updateCandleWithTick(list, price, tf, inst.binanceSym ? "24x7" : "NSE");
       }
     });
 
@@ -978,7 +998,7 @@
     }
   }
 
-  function extractYahooCandles(result, inst) {
+  function extractYahooCandles(result, inst, limit = 180) {
     if (!result || !Array.isArray(result.timestamp) || !result.indicators || !result.indicators.quote || !result.indicators.quote[0]) {
       return [];
     }
@@ -1008,7 +1028,41 @@
         volume: Math.max(1, v),
       });
     }
-    return out.slice(-180);
+    return limit > 0 ? out.slice(-limit) : out;
+  }
+
+  /**
+   * Real exchange history for [inst] on [tf] (Binance for crypto, Yahoo for NSE/BSE/MCX), or
+   * null when it cannot be fetched. 75m, 125m and 3M are resampled from a finer series.
+   */
+  async function fetchHistoryCandles(inst, tf) {
+    const resample = (list, session) => (RESAMPLED_TF.has(tf) && Zones ? Zones.resample(list, tf, session) : list);
+    if (inst.binanceSym) {
+      const bTf = BINANCE_TF[tf] || "5m";
+      const limit = RESAMPLED_TF.has(tf) ? 1000 : 300;
+      const res = await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${inst.binanceSym}&interval=${bTf}&limit=${limit}`, { cache: "no-store" });
+      if (!res.ok) return null;
+      const rows = await res.json();
+      if (!Array.isArray(rows) || rows.length < 10) return null;
+      const mult = 1 + (inst.basisPct || 0);
+      return resample(rows.map((r) => ({
+        time: Number(r[0]),
+        open: roundTick(parseFloat(r[1]) * mult, inst.tickSize),
+        high: roundTick(parseFloat(r[2]) * mult, inst.tickSize),
+        low: roundTick(parseFloat(r[3]) * mult, inst.tickSize),
+        close: roundTick(parseFloat(r[4]) * mult, inst.tickSize),
+        volume: Math.max(1, parseFloat(r[5]) || 1),
+      })), "24x7");
+    }
+    const targetYahoo = inst.yahooSym || (inst.underlyingSym && market.get(inst.underlyingSym)?.yahooSym);
+    if (!targetYahoo || !inst.yahooSym) return null;
+    const cfg = YAHOO_TF[tf] || YAHOO_TF["5m"];
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(targetYahoo)}?interval=${cfg.interval}&range=${cfg.range}`;
+    const json = await fetchJsonWithCorsRelay(url, 9000);
+    const result = json && json.chart && json.chart.result && json.chart.result[0];
+    if (!result) return null;
+    const candles = resample(extractYahooCandles(result, inst, 0), inst.segment === "MCX" ? "24x7" : "NSE");
+    return candles.length > 10 ? candles : null;
   }
 
   // Fetch real chart candlesticks when user picks a symbol/timeframe
@@ -1017,47 +1071,12 @@
     if (liveHistoryFetched.has(key)) return;
     const inst = market.get(symbol);
     if (!inst) return;
-
     try {
-      if (inst.binanceSym) {
-        const bTf = BINANCE_TF[tf] || "5m";
-        const res = await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${inst.binanceSym}&interval=${bTf}&limit=150`, { cache: "no-store" });
-        if (res.ok) {
-          const rows = await res.json();
-          if (Array.isArray(rows) && rows.length > 10) {
-            const mult = 1 + (inst.basisPct || 0);
-            const candles = rows.map((r) => ({
-              time: Number(r[0]),
-              open: roundTick(parseFloat(r[1]) * mult, inst.tickSize),
-              high: roundTick(parseFloat(r[2]) * mult, inst.tickSize),
-              low: roundTick(parseFloat(r[3]) * mult, inst.tickSize),
-              close: roundTick(parseFloat(r[4]) * mult, inst.tickSize),
-              volume: Math.max(1, parseFloat(r[5]) || 1),
-            }));
-            candlesByKey.set(key, candles);
-            liveHistoryFetched.add(key);
-            if (currentTab === "chart" && currentChartSymbol === symbol && currentTf === tf) {
-              drawChart();
-            }
-          }
-        }
-      } else {
-        const targetYahoo = inst.yahooSym || (inst.underlyingSym && market.get(inst.underlyingSym)?.yahooSym);
-        if (!targetYahoo) return;
-        const cfg = YAHOO_TF[tf] || YAHOO_TF["5m"];
-        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(targetYahoo)}?interval=${cfg.interval}&range=${cfg.range}`;
-        const json = await fetchJsonWithCorsRelay(url, 8000);
-        const result = json && json.chart && json.chart.result && json.chart.result[0];
-        if (!result) return;
-        if (inst.yahooSym) {
-          const candles = extractYahooCandles(result, inst);
-          if (candles.length > 10) {
-            candlesByKey.set(key, candles);
-            liveHistoryFetched.add(key);
-            if (currentTab === "chart" && currentChartSymbol === symbol && currentTf === tf) drawChart();
-          }
-        }
-      }
+      const candles = await fetchHistoryCandles(inst, tf);
+      if (!candles) return;
+      candlesByKey.set(key, candles.slice(-400));
+      liveHistoryFetched.add(key);
+      if (currentTab === "chart" && currentChartSymbol === symbol && currentTf === tf) drawChart();
     } catch (_) {}
   }
 
@@ -1136,10 +1155,17 @@
     return arr;
   }
 
-  function updateCandleWithTick(candles, price, stepSec) {
-    const nowBucket = Math.floor(Date.now() / 1000 / stepSec) * stepSec * 1000;
+  /**
+   * Folds a tick into the bar it belongs to. Bars follow the session (09:15 open, Monday weeks,
+   * calendar months), so a live tick lands in the same bar the exchange history drew instead
+   * of opening a stray bar at an epoch boundary.
+   */
+  function updateCandleWithTick(candles, price, tf, session) {
+    const stepSec = TF_SECONDS[tf] || 300;
+    const bucketOf = (ms) => (Zones ? Zones.bucketStart(ms, tf, session) : Math.floor(ms / 1000 / stepSec) * stepSec * 1000);
+    const nowBucket = bucketOf(Date.now());
     const last = candles[candles.length - 1];
-    if (last && last.time === nowBucket) {
+    if (last && bucketOf(last.time) === nowBucket) {
       last.close = price;
       if (price > last.high) last.high = price;
       if (price < last.low) last.low = price;
@@ -1926,6 +1952,27 @@
   window.PaperPulseWebBridges[CHART_FRAME_NAME] = webChartBridge;
 
   /** Draws the chart with a library through the shared page; returns once data has been sent. */
+  let sdZoneMemo = { key: "", zones: [] };
+
+  /**
+   * Demand/supply zones to draw when the D/S Zones toggle is on: the nearest three fresh or
+   * once-tested zones on each side of price. Only on real exchange history, never on the
+   * simulator's seeded candles, where a "zone" would be noise dressed up as structure.
+   */
+  function sdZonesForChart(symbol, tf, candles) {
+    if (!Zones || !document.getElementById("toggleZones")?.checked) return [];
+    if (!liveHistoryFetched.has(`${symbol}_${tf}`) || candles.length < 10) return [];
+    const last = candles[candles.length - 1];
+    const key = `${symbol}|${tf}|${candles.length}|${last.time}|${last.high}|${last.low}|${last.close}`;
+    if (sdZoneMemo.key === key) return sdZoneMemo.zones;
+    const zones = Zones.detectZones(candles, { maxTests: 1 });
+    const price = last.close;
+    const picked = Zones.nearestZones(zones, price, "demand").slice(0, 3)
+      .concat(Zones.nearestZones(zones, price, "supply").slice(0, 3));
+    sdZoneMemo = { key, zones: picked };
+    return picked;
+  }
+
   function renderChartWithEngine(engineId) {
     const canvas = document.getElementById("candleCanvas");
     const container = document.getElementById("chartCanvasContainer");
@@ -1968,6 +2015,7 @@
     const head = [engineId, currentChartSymbol, currentTf].join("|");
     const signature = [
       head, all.length, last.time, last.open, last.high, last.low, last.close, isLight, showEma, showVwap,
+      Boolean(document.getElementById("toggleZones")?.checked),
       JSON.stringify(positions.map((p) => [p.side, p.qty, p.avgEntry, p.stopLoss, p.target])),
       JSON.stringify(pending.map((o) => [o.side, o.qty, o.orderType, o.limitPrice, o.triggerPrice])),
       clickOrderDraft && clickOrderDraft.symbol === currentChartSymbol ? clickOrderDraft.price : ""
@@ -2021,6 +2069,12 @@
     if (clickOrderDraft && clickOrderDraft.symbol === currentChartSymbol) {
       P.addPriceLine("draft", clickOrderDraft.price, "#38bdf8", "ORDER LEVEL", 2, 2);
     }
+    sdZonesForChart(currentChartSymbol, currentTf, all).forEach((z) => {
+      const start = all[z.baseStart];
+      if (!start) return;
+      P.addZoneBox(`sd_${z.id}`, Math.max(z.proximal, z.distal), Math.min(z.proximal, z.distal), sec(start), 0,
+        z.kind === "demand" ? "#16a34a" : "#dc2626", Zones.zoneLabel(z));
+    });
     P.setMarkers("[]");
     if (newView) P.fitContent();
 
@@ -2345,6 +2399,40 @@
     ctx.lineTo(padLeft + plotW, padTop + plotH);
     ctx.stroke();
 
+    // Demand/supply zones (D/S Zones toggle): from the base to the right edge, proximal line
+    // solid, distal line dashed, label at the zone's left.
+    const zoneLabels = [];
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padLeft, padTop, plotW, plotH);
+    ctx.clip();
+    sdZonesForChart(currentChartSymbol, currentTf, allCandles).forEach((z) => {
+      if (z.baseStart >= endIdx) return;
+      const x0 = xForLocal(Math.max(z.baseStart, startIdx) - startIdx) - stepX / 2;
+      const x1 = padLeft + plotW;
+      const yTop = yFor(Math.max(z.proximal, z.distal));
+      const yBot = yFor(Math.min(z.proximal, z.distal));
+      const rgb = z.kind === "demand" ? "34,197,94" : "239,68,68";
+      ctx.fillStyle = `rgba(${rgb},${z.tests === 0 ? 0.16 : 0.09})`;
+      ctx.fillRect(x0, yTop, x1 - x0, Math.max(1, yBot - yTop));
+      ctx.strokeStyle = `rgba(${rgb},0.9)`;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(x0, yFor(z.proximal));
+      ctx.lineTo(x1, yFor(z.proximal));
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x0, yFor(z.distal));
+      ctx.lineTo(x1, yFor(z.distal));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      zoneLabels.push({ text: Zones.zoneLabel(z), x: x0 + 3, y: yTop, rgb });
+    });
+    ctx.restore();
+
     // Draw candles
     const bodyW = Math.max(2, Math.min(14, stepX * 0.68));
     slice.forEach((c, idx) => {
@@ -2366,6 +2454,21 @@
       const botY = yFor(Math.min(c.open, c.close));
       ctx.fillRect(x - bodyW / 2, topY, bodyW, Math.max(1.5, botY - topY));
     });
+
+    // Zone labels go over the candles, on a backing so they stay readable.
+    if (zoneLabels.length) {
+      ctx.font = "600 10px 'JetBrains Mono', monospace";
+      ctx.textAlign = "left";
+      zoneLabels.forEach((l) => {
+        const tw = ctx.measureText(l.text).width;
+        const y = Math.min(Math.max(l.y, padTop), padTop + plotH - 14);
+        const x = Math.min(l.x, padLeft + plotW - tw - 8);
+        ctx.fillStyle = isLight ? "rgba(255,255,255,0.88)" : "rgba(15,23,42,0.85)";
+        ctx.fillRect(x - 2, y + 1, tw + 6, 13);
+        ctx.fillStyle = `rgba(${l.rgb},1)`;
+        ctx.fillText(l.text, x + 1, y + 11);
+      });
+    }
 
     // Draw EMA & VWAP overlays
     const showEma = document.getElementById("toggleEma")?.checked;
@@ -5067,6 +5170,16 @@
 
     document.getElementById("toggleEma").addEventListener("change", drawChart);
     document.getElementById("toggleVwap").addEventListener("change", drawChart);
+    document.getElementById("toggleZones")?.addEventListener("change", drawChart);
+    // A small door for web/mtfa-ui.js, which lives outside this closure.
+    window.PaperPulseApp = {
+      currentChart: () => ({ symbol: currentChartSymbol, tf: currentTf }),
+      fetchHistory: async (symbol, tf) => {
+        const inst = market.get(symbol);
+        return inst ? fetchHistoryCandles(inst, tf) : null;
+      },
+      toast: (msg, type) => showToast(msg, type),
+    };
     document.getElementById("chartBuyBtn").addEventListener("click", () => openOrderModal(currentChartSymbol, "BUY"));
     document.getElementById("chartSellBtn").addEventListener("click", () => openOrderModal(currentChartSymbol, "SELL"));
 

@@ -640,9 +640,13 @@ private val CHART_INTERVALS: List<Timeframe> = listOf(
     Timeframe.M15,
     Timeframe.M30,
     Timeframe.H1,
+    Timeframe.M75,
+    Timeframe.M125,
     Timeframe.H4,
     Timeframe.D1,
-    Timeframe.W1
+    Timeframe.W1,
+    Timeframe.MN1,
+    Timeframe.Q1
 )
 
 /**

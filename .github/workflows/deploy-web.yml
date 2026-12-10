@@ -5,7 +5,11 @@ on:
     branches: [ "main" ]
     paths:
       - "web/**"
+      - "tools/zones/**"
       - ".github/workflows/deploy-web.yml"
+  # After the NSE close (15:30 IST): 10:45 UTC is 16:15 IST, Monday to Friday.
+  schedule:
+    - cron: "45 10 * * 1-5"
   workflow_dispatch:
 
 permissions:
@@ -26,6 +30,29 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      # A push redeploys the site; keep the scan that is already live rather than dropping it.
+      - name: Carry forward the published zone scan
+        run: |
+          curl -sf --create-dirs -o web/scans/zones-latest.json \
+            "https://pgsutariya.github.io/PaperPulse-v1.1/scans/zones-latest.json" \
+            || echo "No published scan yet"
+
+      # Runs on the schedule and on manual runs. Needs the ANGEL_* repository secrets; without them
+      # the script skips, and if Angel One refuses this network the previous scan stays published.
+      - name: Nifty 100 zone scan
+        if: github.event_name != 'push'
+        env:
+          ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
+          ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE }}
+          ANGEL_PIN: ${{ secrets.ANGEL_PIN }}
+          ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
+        run: node tools/zones/scan.cjs --out web/scans/zones-latest.json || echo "::warning::Zone scan failed; keeping the previous scan"
 
       - name: Setup Pages
         uses: actions/configure-pages@v6

@@ -1,0 +1,57 @@
+/* Study hub: calculators, planner, zone scan and lessons. Uses the terminal's colour tokens. */
+body { background: var(--bg); color: var(--text); font-family: Inter, system-ui, sans-serif; margin: 0; }
+.hub { max-width: 1040px; margin: 0 auto; padding: 18px 16px 48px; }
+.hub-header { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.hub-header a { align-self: flex-start; text-decoration: none; }
+.hub-header h1 { margin: 4px 0 0; font-size: 26px; }
+.hub-sub { margin: 0; color: var(--text-muted); font-size: 14px; }
+.hub-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); margin-bottom: 16px; overflow-x: auto; }
+.hub-tab { background: none; border: none; color: var(--text-muted); padding: 10px 14px; font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap; font-size: 14px; }
+.hub-tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--primary); }
+.hub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.calc { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.calc h2 { margin: 0; font-size: 16px; }
+.calc .blurb { margin: 0; font-size: 12px; color: var(--text-muted); }
+.calc-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+.calc label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); }
+.calc input, .calc select, .hub-input { background: var(--surface-2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 7px 9px; font-size: 14px; font-family: 'JetBrains Mono', monospace; min-width: 0; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; flex-wrap: wrap; }
+.seg button { background: none; border: none; color: var(--text-muted); padding: 5px 11px; font-size: 12px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--info-soft); color: var(--info-text); }
+.out { border-top: 1px dashed var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.out .row { display: flex; justify-content: space-between; gap: 10px; }
+.out .row span:first-child { color: var(--text-muted); }
+.out .row b, .out .row span:last-child { font-family: 'JetBrains Mono', monospace; }
+.out .err { color: var(--sell-text); }
+.out .note { color: var(--warn-text); font-size: 12px; }
+.out .strong span:last-child { font-weight: 700; color: var(--text); }
+.hub-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.hub-foot { font-size: 12px; color: var(--text-muted); margin-top: 14px; }
+.planner { max-width: 640px; }
+.scan-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.scan-meta { font-size: 12px; color: var(--text-muted); margin-bottom: 8px; }
+.scan-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.scan-table th, .scan-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.scan-table th { color: var(--text-muted); font-weight: 600; font-size: 12px; }
+.scan-table td.num { font-family: 'JetBrains Mono', monospace; text-align: right; }
+.scan-table .co { color: var(--text-muted); font-size: 11px; display: block; white-space: normal; }
+.tag-d { color: var(--buy-text); font-weight: 700; }
+.tag-s { color: var(--sell-text); font-weight: 700; }
+.scan-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.empty { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; color: var(--text-muted); font-size: 14px; line-height: 1.6; }
+.learn-layout { display: grid; grid-template-columns: 280px 1fr; gap: 16px; }
+@media (max-width: 760px) { .learn-layout { grid-template-columns: 1fr; } }
+.learn-nav { display: flex; flex-direction: column; gap: 4px; max-height: 78vh; overflow-y: auto; }
+.learn-nav h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); margin: 12px 0 4px; }
+.learn-nav a { color: var(--text); text-decoration: none; font-size: 14px; padding: 6px 8px; border-radius: 6px; }
+.learn-nav a[aria-current="page"] { background: var(--info-soft); color: var(--info-text); }
+.lesson { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 22px; line-height: 1.65; font-size: 15px; min-width: 0; }
+.lesson h1 { font-size: 24px; margin-top: 0; line-height: 1.3; }
+.lesson h2 { font-size: 19px; margin-top: 26px; }
+.lesson h3 { font-size: 16px; margin-top: 20px; }
+.lesson a { color: var(--info-text); }
+.lesson code { font-family: 'JetBrains Mono', monospace; font-size: 13px; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
+.lesson blockquote { margin: 14px 0; padding: 10px 14px; border: 1px solid var(--warn); border-radius: 10px; background: var(--warn-soft); }
+.lesson table { border-collapse: collapse; width: 100%; font-size: 14px; margin: 12px 0; display: block; overflow-x: auto; }
+.lesson th, .lesson td { border: 1px solid var(--border); padding: 6px 9px; text-align: left; vertical-align: top; }
+.lesson th { background: var(--surface-2); }

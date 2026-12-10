@@ -1,0 +1,85 @@
+{
+  "sections": [
+    {
+      "id": "zones",
+      "title": "Demand and supply zones",
+      "items": [
+        { "slug": "demand-supply-zones", "title": "Demand and supply zones: the core idea", "summary": "Leg-in, base and leg-out, and what makes a zone worth watching." },
+        { "slug": "base-and-exciting-candles", "title": "Base and exciting candles: the 50% rule", "summary": "Tell the two kinds of candle apart from body and range." },
+        { "slug": "zone-patterns", "title": "The four zone patterns: DBR, RBR, RBD and DBD", "summary": "Reversal and continuation zones, and the WB turn." },
+        { "slug": "drop-base-rally", "title": "Drop-base-rally (DBR)", "summary": "The reversal demand zone, with a worked ₹ example." },
+        { "slug": "rally-base-drop", "title": "Rally-base-drop (RBD)", "summary": "The reversal supply zone, and using it as an exit." },
+        { "slug": "continuation-zones", "title": "Continuation zones: RBR and DBD", "summary": "Pauses inside a trend, and their traps." },
+        { "slug": "drawing-zones", "title": "Drawing a zone: proximal and distal lines", "summary": "The body-to-wick method, step by step." },
+        { "slug": "fresh-vs-tested", "title": "Fresh and tested zones", "summary": "Why each return weakens a zone, and when it breaks." },
+        { "slug": "zone-score", "title": "Scoring a zone out of 7", "summary": "Freshness, leg-out strength and time at base." },
+        { "slug": "multi-timeframe-analysis", "title": "Multi-timeframe analysis: location, trend, entry", "summary": "Three timeframes, three questions." },
+        { "slug": "mtfa-presets", "title": "The five MTFA presets, and why 75 and 125 minutes", "summary": "HIT, DIT, WIT, MIT and QIT, and NSE session bars." },
+        { "slug": "stop-loss-and-target", "title": "Stop loss and target from a zone", "summary": "Entry, stop and a 1:2 target, and when the path is blocked." },
+        { "slug": "zones-vs-support-resistance", "title": "Zones vs support and resistance", "summary": "Lines that strengthen vs areas that weaken." },
+        { "slug": "zones-vs-order-blocks", "title": "Zones vs order blocks", "summary": "The whole base vs the last opposite candle." },
+        { "slug": "swing-trading-with-zones", "title": "A swing-trading routine with zones", "summary": "From scan to written plan to review." }
+      ]
+    },
+    {
+      "id": "risk",
+      "title": "Risk, orders and levels",
+      "items": [
+        { "slug": "position-sizing", "title": "Position sizing and the 1% rule", "summary": "How many shares to buy for a fixed risk." },
+        { "slug": "risk-reward-ratio", "title": "Risk-reward ratio and break-even win rate", "summary": "The table every trader should know, and expectancy." },
+        { "slug": "gtt-orders", "title": "GTT orders and price alerts", "summary": "Good Till Triggered, OCO, and when an alert is enough." },
+        { "slug": "pivots-and-fibonacci", "title": "Pivot points and Fibonacci levels", "summary": "Classic, Fibonacci, Camarilla, Woodie, CPR and retracements." }
+      ]
+    },
+    {
+      "id": "candles",
+      "title": "Candlestick patterns",
+      "items": [
+        { "slug": "candlestick-basics", "title": "Reading candlesticks", "summary": "Bodies, wicks, and why context decides." },
+        { "slug": "doji", "title": "Doji", "summary": "A standoff between buyers and sellers." },
+        { "slug": "dragonfly-doji", "title": "Dragonfly doji", "summary": "Lows rejected; compared with the hammer." },
+        { "slug": "gravestone-doji", "title": "Gravestone doji", "summary": "Highs rejected; compared with the shooting star." },
+        { "slug": "spinning-top", "title": "Spinning top", "summary": "Indecision with a visible body." },
+        { "slug": "marubozu", "title": "Marubozu", "summary": "All body: one side in full control." },
+        { "slug": "hammer", "title": "Hammer", "summary": "A long lower wick after a fall." },
+        { "slug": "hanging-man", "title": "Hanging man", "summary": "The hammer's shape after a rise." },
+        { "slug": "inverted-hammer", "title": "Inverted hammer", "summary": "A failed rally after a fall that needs confirming." },
+        { "slug": "shooting-star", "title": "Shooting star", "summary": "A long upper wick after a rise." },
+        { "slug": "engulfing", "title": "Bullish and bearish engulfing", "summary": "A body that swallows the one before." },
+        { "slug": "piercing-line", "title": "Piercing line", "summary": "A close above the midpoint after a gap down." },
+        { "slug": "dark-cloud-cover", "title": "Dark cloud cover", "summary": "A close below the midpoint after a gap up." },
+        { "slug": "tweezer-tops-bottoms", "title": "Tweezer tops and bottoms", "summary": "Matching highs or lows defended twice." },
+        { "slug": "morning-star", "title": "Morning star", "summary": "Selling, hesitation, then buyers take over." },
+        { "slug": "evening-star", "title": "Evening star", "summary": "Buying, hesitation, then sellers take over." },
+        { "slug": "three-soldiers-three-crows", "title": "Three white soldiers and three black crows", "summary": "Three strong candles in a row." }
+      ]
+    },
+    {
+      "id": "hinglish",
+      "title": "Hinglish",
+      "items": [
+        { "slug": "zones-hinglish", "title": "Demand supply zone kya hai?", "summary": "Zone, patterns aur 7-point score, aasan Hinglish mein." }
+      ]
+    },
+    {
+      "id": "guides",
+      "title": "PaperPulse guides",
+      "items": [
+        { "slug": "guide-zones-overlay", "title": "Using the D/S Zones overlay", "summary": "Turn it on and read the boxes and labels." },
+        { "slug": "guide-mtfa", "title": "Running multi-timeframe analysis", "summary": "Presets, sides, and reading the report." },
+        { "slug": "zone-scan-method", "title": "The Nifty 100 zone scan", "summary": "How it is built and how to run it." },
+        { "slug": "guide-price-alerts", "title": "Price alerts in PaperPulse", "summary": "Simple price alerts and rule-based alerts." },
+        { "slug": "guide-planner", "title": "Planning a trade with the calculators", "summary": "From a zone to a written plan in six steps." },
+        { "slug": "guide-data-feed", "title": "Connecting live data", "summary": "Angel One history for zones, MTFA and the scan." }
+      ]
+    },
+    {
+      "id": "reference",
+      "title": "Reference",
+      "items": [
+        { "slug": "glossary", "title": "Glossary", "summary": "Plain definitions of the terms used here." },
+        { "slug": "alert-apps-compared", "title": "12 stock alert tools in India, compared", "summary": "Brokers, charting, screeners and research apps." }
+      ]
+    }
+  ]
+}
