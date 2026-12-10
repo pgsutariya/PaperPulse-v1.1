@@ -1036,6 +1036,36 @@
           </div>
         </div>
         <div class="order-preview" id="brokerStatusBox"></div>
+
+        <section class="angel-login" id="angelLoginBox" aria-labelledby="angelLoginTitle">
+          <h4 id="angelLoginTitle">Angel One live data for NSE &amp; BSE</h4>
+          <p class="hint-text">Charts, zones, MTFA and quotes for Indian stocks come straight from Angel One SmartAPI with your own account. The PIN and the 6-digit code are sent once to log in and never saved; the session ends at midnight IST.</p>
+          <div class="form-row">
+            <div class="form-field">
+              <label for="angelApiKey">SmartAPI key</label>
+              <input type="text" id="angelApiKey" class="input mono" autocomplete="off" />
+            </div>
+            <div class="form-field">
+              <label for="angelClientCode">Client code</label>
+              <input type="text" id="angelClientCode" class="input mono" autocomplete="username" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-field">
+              <label for="angelPin">PIN</label>
+              <input type="password" id="angelPin" class="input mono" autocomplete="current-password" inputmode="numeric" />
+            </div>
+            <div class="form-field">
+              <label for="angelTotp">6-digit TOTP code</label>
+              <input type="text" id="angelTotp" class="input mono" autocomplete="one-time-code" inputmode="numeric" maxlength="6" />
+            </div>
+          </div>
+          <div class="angel-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="angelConnectBtn">Connect Angel One</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="angelLogoutBtn" hidden>Log out</button>
+            <span class="angel-status" id="angelStatus" aria-live="polite"></span>
+          </div>
+        </section>
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost" id="disconnectBrokerBtn">Use Free Public Feed</button>
@@ -1181,6 +1211,7 @@
   <!-- TanStack Table v9 (MIT), bundled by tools/chart-vendor: sorting and search for Orders and Journal. -->
   <script src="./vendor/tanstack-table-core.iife.js"></script>
   <script src="./shared/zones.js"></script>
+  <script src="./angel-feed.js"></script>
   <script src="./strategy.js"></script>
   <script src="./app.js"></script>
   <script src="./mtfa-ui.js"></script>

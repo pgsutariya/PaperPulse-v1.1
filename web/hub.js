@@ -265,23 +265,112 @@
 
   let scanDoc = null;
   let scanLoaded = false;
+  let scanRunning = false;
   const scanView = { frame: "daily", kind: "demand", filter: "" };
+  const LOCAL_SCAN = "paperpulse_zone_scan_browser_v1";
+  const Angel = window.PaperPulseAngel;
+  const Z = window.PaperPulseZones;
+
+  function scanControls() {
+    const can = Angel && Angel.connected();
+    return `<div class="scan-bar">
+      <button type="button" class="btn btn-primary btn-sm" id="scanRunBtn" ${can && !scanRunning ? "" : "disabled"}>${scanRunning ? "Scanning…" : "Run scan in this browser"}</button>
+      <span class="scan-meta" id="scanProgress" style="margin:0">${can ? "Uses your Angel One session; about 3 minutes for 100 stocks." : "Log in to Angel One in the terminal's 🔗 Broker dialog to run the scan here."}</span>
+    </div>`;
+  }
+
+  function bindScanControls() {
+    const btn = $("scanRunBtn");
+    if (btn) btn.addEventListener("click", runBrowserScan);
+  }
 
   async function loadScan() {
     if (scanLoaded) return;
     scanLoaded = true;
     const host = $("hub-scan");
     host.innerHTML = `<div class="empty">Loading the latest scan…</div>`;
+    let published = null;
     try {
       const res = await fetch("./scans/zones-latest.json", { cache: "no-cache" });
-      if (!res.ok) throw new Error(res.status === 404 ? "none" : `HTTP ${res.status}`);
-      scanDoc = await res.json();
+      if (res.ok) published = await res.json();
+    } catch (_) {}
+    let local = null;
+    try { local = JSON.parse(localStorage.getItem(LOCAL_SCAN) || "null"); } catch (_) {}
+    scanDoc = [published, local].filter(Boolean).sort((a, b) => Date.parse(b.generatedAt) - Date.parse(a.generatedAt))[0] || null;
+    if (scanDoc) {
+      renderScan();
+    } else {
+      host.innerHTML = `${scanControls()}<div class="empty"><b>No scan yet.</b><br />
+        Run it here with your Angel One login, or in the PaperPulse app (Study hub → Zone scan).
+        It is best run after the NSE close at 3:30 pm IST, when the daily candle is final.</div>`;
+      bindScanControls();
+    }
+  }
+
+  /** The same scan as tools/zones/scan.cjs, run in the page over the user's Angel One session. */
+  async function runBrowserScan() {
+    if (scanRunning || !Angel || !Angel.connected()) return;
+    scanRunning = true;
+    const progress = (msg) => { const el = $("scanProgress"); if (el) el.textContent = msg; };
+    const btn = $("scanRunBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "Scanning…"; }
+    try {
+      const csv = await (await fetch("./shared/data/nifty100.csv")).text();
+      const lines = csv.trim().split(/\r?\n/);
+      const head = lines.shift().split(",");
+      const iName = head.indexOf("Company Name"), iInd = head.indexOf("Industry"), iSym = head.indexOf("Symbol");
+      const stocks = lines.map((l) => l.split(",")).map((r) => ({ name: r[iName], industry: r[iInd], symbol: r[iSym] })).filter((r) => r.symbol);
+      const frames = { daily: { demand: [], supply: [] }, weekly: { demand: [], supply: [] }, monthly: { demand: [], supply: [] } };
+      const failures = [];
+      let scanned = 0;
+      let lastDaily = 0;
+      const r2 = (v) => Math.round(v * 100) / 100;
+      for (let i = 0; i < stocks.length; i++) {
+        const st = stocks[i];
+        progress(`Loading ${st.symbol} (${i + 1}/${stocks.length})…`);
+        let daily;
+        try {
+          daily = await Angel.dailyCandles("NSE", st.symbol);
+        } catch (e) {
+          failures.push(`${st.symbol}: ${e.message}`);
+          if (!Angel.connected()) throw new Error("The Angel One session ended during the scan.");
+          continue;
+        }
+        if (daily.length < 20) { failures.push(`${st.symbol}: too little history`); continue; }
+        scanned++;
+        lastDaily = Math.max(lastDaily, daily[daily.length - 1].time);
+        for (const [key, tf] of [["daily", null], ["weekly", "1W"], ["monthly", "1M"]]) {
+          const candles = tf ? Z.resample(daily, tf) : daily;
+          for (const kind of ["demand", "supply"]) {
+            const hit = Z.scanCandles(candles, kind, 3);
+            if (!hit) continue;
+            frames[key][kind].push({
+              symbol: st.symbol, name: st.name, industry: st.industry, pattern: hit.pattern, context: hit.context,
+              close: r2(hit.close), proximal: r2(hit.proximal), distal: r2(hit.distal), distancePct: r2(hit.distancePct),
+              inside: hit.inside, score: hit.score, tests: hit.tests,
+              zoneStart: new Date(hit.startTime + 330 * 60000).toISOString().slice(0, 10)
+            });
+          }
+        }
+      }
+      if (scanned < stocks.length * 0.8) throw new Error(`Only ${scanned} of ${stocks.length} stocks loaded. ${failures[0] || ""}`);
+      Object.values(frames).forEach((f) => ["demand", "supply"].forEach((k) =>
+        f[k].sort((a, b) => (b.inside - a.inside) || a.distancePct - b.distancePct || b.score - a.score)));
+      scanDoc = {
+        generatedAt: new Date().toISOString(),
+        asOf: lastDaily ? new Date(lastDaily + 330 * 60000).toISOString().slice(0, 10) : null,
+        universe: { name: "Nifty 100", source: "Angel One daily candles in this browser", count: stocks.length, scanned },
+        frames,
+        failures
+      };
+      try { localStorage.setItem(LOCAL_SCAN, JSON.stringify(scanDoc)); } catch (_) {}
+      scanRunning = false;
       renderScan();
     } catch (e) {
-      host.innerHTML = `<div class="empty"><b>No published scan yet.</b><br />
-        The scan runs after each NSE close in the PaperPulse app (Study hub → Zone scan) using your Angel One login,
-        and can also be published here by the scheduled deploy job once it is set up with Angel One credentials.
-        ${e.message !== "none" ? `<br />(${esc(e.message)})` : ""}</div>`;
+      scanRunning = false;
+      progress(`Scan stopped: ${e.message}`);
+      const b = $("scanRunBtn");
+      if (b) { b.disabled = !Angel.connected(); b.textContent = "Run scan in this browser"; }
     }
   }
 
@@ -293,13 +382,13 @@
       .filter((r) => !scanView.filter || `${r.symbol} ${r.name} ${r.industry}`.toLowerCase().includes(scanView.filter.toLowerCase()));
     const demand = scanView.kind === "demand";
     const fmt = (v) => v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    host.innerHTML = `
+    host.innerHTML = `${scanControls()}
       <div class="scan-bar">
         ${seg("kind", [["demand", "Demand"], ["supply", "Supply"]])}
         ${seg("frame", [["daily", "Daily"], ["weekly", "Weekly"], ["monthly", "Monthly"]])}
         <input class="hub-input" id="scanFilter" placeholder="Filter by symbol, company or sector" value="${esc(scanView.filter)}" style="font-family:inherit;flex:1;min-width:200px" />
       </div>
-      <div class="scan-meta">As of ${esc(d.asOf || "—")} close · ${d.universe.scanned}/${d.universe.count} ${esc(d.universe.name)} stocks scanned · ${list.length} near a ${scanView.frame} ${scanView.kind} zone · generated ${esc(new Date(d.generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }))} IST</div>
+      <div class="scan-meta">As of ${esc(d.asOf || "—")} close · ${d.universe.scanned}/${d.universe.count} ${esc(d.universe.name)} stocks scanned (${esc(d.universe.source || "")}) · ${list.length} near a ${scanView.frame} ${scanView.kind} zone · generated ${esc(new Date(d.generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }))} IST</div>
       <div class="scan-wrap"><table class="scan-table">
         <thead><tr><th>Stock</th><th>Zone</th><th class="num">Close</th><th class="num">Proximal</th><th class="num">Distal</th><th class="num">Distance</th><th class="num">Score</th><th>Freshness</th></tr></thead>
         <tbody>${list.map((r) => `<tr>
@@ -310,6 +399,7 @@
           <td class="num">${trim(r.score)}/7</td><td>${r.tests === 0 ? "Fresh" : "Tested once"}</td></tr>`).join("") || `<tr><td colspan="8">No stocks match.</td></tr>`}</tbody>
       </table></div>
       <p class="hub-foot">An automated study list from end-of-day candles: zones are marked body-to-wick and scored out of 7 (freshness 3, leg-out 2, base 2); a stock is listed when its close is inside or within 3% of its nearest fresh or once-tested zone. Not a recommendation; check live prices. <a href="#learn/zone-scan-method">How the scan works</a>.</p>`;
+    bindScanControls();
     host.querySelectorAll(".seg").forEach((s) => s.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
       scanView[s.dataset.key] = b.dataset.v;
       renderScan();

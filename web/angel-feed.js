@@ -1,0 +1,300 @@
+/*
+ * Angel One SmartAPI for the web app: login, symbol tokens, history and quotes for NSE and BSE.
+ *
+ * SmartAPI answers browsers directly (it sends CORS headers for this site), so Indian market
+ * data does not depend on public CORS relays. The browser talks to Angel One with the user's own
+ * API key and session; nothing goes through a third party.
+ *
+ * What is stored: the API key and client code (to pre-fill the form) and the session tokens
+ * Angel One issues, which expire at midnight IST. The PIN and the 6-digit TOTP are sent once to
+ * log in and never saved.
+ *
+ * Rate limits (smartapi.angelbroking.com/docs/RateLimit): candles 2/s and 40/min, search 1/s,
+ * quotes 1/s. Every call waits its turn on a gate, so a busy page cannot trip a 403.
+ */
+(function (root) {
+  "use strict";
+
+  const API = "https://apiconnect.angelone.in";
+  const STORE = "paperpulse_angel_session_v1";
+  const TOKENS = "paperpulse_angel_tokens_v1";
+  const IST_MS = 330 * 60000;
+
+  /** Index tokens are fixed and not always returned by search. */
+  const KNOWN = {
+    "NSE:NIFTY50": "99926000",
+    "NSE:BANKNIFTY": "99926009",
+    "BSE:SENSEX": "99919000"
+  };
+
+  /** Sliding-window gate: at most perSecond calls a second and perMinute a minute. */
+  function gate(perSecond, perMinute) {
+    const stamps = [];
+    let chain = Promise.resolve();
+    async function wait() {
+      for (;;) {
+        const now = Date.now();
+        while (stamps.length && now - stamps[0] > 60500) stamps.shift();
+        const lastSecond = stamps.filter((t) => now - t < 1100).length;
+        if (lastSecond < perSecond && (!perMinute || stamps.length < perMinute)) {
+          stamps.push(now);
+          return;
+        }
+        const oldestSecond = stamps.find((t) => now - t < 1100);
+        const until = lastSecond >= perSecond ? oldestSecond + 1100 : stamps[0] + 60500;
+        await new Promise((r) => setTimeout(r, Math.max(50, until - now)));
+      }
+    }
+    return () => (chain = chain.then(wait, wait));
+  }
+  const candleGate = gate(2, 40);
+  const searchGate = gate(1);
+  const quoteGate = gate(1);
+
+  let session = load();
+  const listeners = new Set();
+
+  function load() {
+    try {
+      const s = JSON.parse(localStorage.getItem(STORE) || "null");
+      return s && s.jwt && s.expiresAt > Date.now() ? s : (s ? { apiKey: s.apiKey, clientCode: s.clientCode } : null);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function save() {
+    try {
+      if (session) localStorage.setItem(STORE, JSON.stringify(session));
+      else localStorage.removeItem(STORE);
+    } catch (_) {}
+    listeners.forEach((fn) => { try { fn(status()); } catch (_) {} });
+  }
+
+  /** Next midnight IST, when Angel One sessions end. */
+  function nextIstMidnight(now = Date.now()) {
+    const day = Math.floor((now + IST_MS) / 86400000) + 1;
+    return day * 86400000 - IST_MS;
+  }
+
+  function connected() {
+    return Boolean(session && session.jwt && session.expiresAt > Date.now());
+  }
+
+  function status() {
+    return {
+      connected: connected(),
+      apiKey: session ? session.apiKey || "" : "",
+      clientCode: session ? session.clientCode || "" : "",
+      expiresAt: connected() ? session.expiresAt : null,
+      lastError: session ? session.lastError || null : null
+    };
+  }
+
+  function headers(apiKey, jwt) {
+    const h = {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "X-UserType": "USER",
+      "X-SourceID": "WEB",
+      "X-ClientLocalIP": "127.0.0.1",
+      "X-ClientPublicIP": "127.0.0.1",
+      "X-MACAddress": "02:00:00:00:00:00",
+      "X-PrivateKey": apiKey
+    };
+    if (jwt) h.Authorization = `Bearer ${jwt}`;
+    return h;
+  }
+
+  const stripBearer = (t) => String(t || "").replace(/^Bearer\s+/i, "").trim();
+
+  async function login({ apiKey, clientCode, pin, totp }) {
+    apiKey = String(apiKey || "").trim();
+    clientCode = String(clientCode || "").trim().toUpperCase();
+    if (!apiKey || !clientCode || !pin || !/^\d{6}$/.test(String(totp || "").trim())) {
+      throw new Error("Enter the API key, client code, PIN and the current 6-digit TOTP code.");
+    }
+    const res = await fetch(`${API}/rest/auth/angelbroking/user/v1/loginByPassword`, {
+      method: "POST",
+      headers: headers(apiKey),
+      body: JSON.stringify({ clientcode: clientCode, password: String(pin), totp: String(totp).trim() })
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || !body.status || !body.data) {
+      const msg = body ? `${body.message || "Login failed"}${body.errorcode ? ` (${body.errorcode})` : ""}` : `Login failed (HTTP ${res.status})`;
+      throw new Error(msg);
+    }
+    session = {
+      apiKey,
+      clientCode,
+      jwt: stripBearer(body.data.jwtToken),
+      feedToken: body.data.feedToken || "",
+      refreshToken: body.data.refreshToken || "",
+      expiresAt: nextIstMidnight(),
+      lastError: null
+    };
+    save();
+    return status();
+  }
+
+  /** Session from SmartAPI's publisher login redirect (?auth_token=…&feed_token=…). */
+  function fromPublisherRedirect(apiKey, params) {
+    const jwt = stripBearer(params.get("auth_token"));
+    if (!apiKey || !jwt) return false;
+    session = {
+      apiKey: String(apiKey).trim(),
+      clientCode: session ? session.clientCode || "" : "",
+      jwt,
+      feedToken: params.get("feed_token") || "",
+      refreshToken: params.get("refresh_token") || "",
+      expiresAt: nextIstMidnight(),
+      lastError: null
+    };
+    save();
+    return true;
+  }
+
+  function logout() {
+    session = session ? { apiKey: session.apiKey, clientCode: session.clientCode } : null;
+    save();
+  }
+
+  async function call(path, payload, gateFn) {
+    if (!connected()) throw new Error("Not logged in to Angel One");
+    await gateFn();
+    const res = await fetch(`${API}${path}`, { method: "POST", headers: headers(session.apiKey, session.jwt), body: JSON.stringify(payload) });
+    const body = await res.json().catch(() => null);
+    if (!body || !body.status) {
+      const code = body && body.errorcode;
+      if (code === "AG8001" || code === "AG8002" || code === "AG8003" || res.status === 401) {
+        session = { apiKey: session.apiKey, clientCode: session.clientCode, lastError: "Angel One session expired; log in again." };
+        save();
+      }
+      throw new Error(body ? `${body.message || "SmartAPI error"}${code ? ` (${code})` : ""}` : `SmartAPI HTTP ${res.status}`);
+    }
+    return body.data;
+  }
+
+  // ---------------------------------------------------------------- tokens
+
+  let tokenCache = {};
+  try { tokenCache = JSON.parse(localStorage.getItem(TOKENS) || "{}"); } catch (_) {}
+
+  /**
+   * Symbol token for an NSE or BSE cash instrument or index. [symbol] is the exchange symbol
+   * (RELIANCE, SBIN) or one of the index keys above.
+   */
+  async function token(exchange, symbol) {
+    const key = `${exchange}:${symbol}`;
+    if (KNOWN[key]) return KNOWN[key];
+    if (tokenCache[key]) return tokenCache[key];
+    const rows = await call("/rest/secure/angelbroking/order/v1/searchScrip", { exchange, searchscrip: symbol }, searchGate);
+    const want = [`${symbol}-EQ`, symbol, `${symbol}-BE`];
+    const hit = want.map((w) => (rows || []).find((r) => String(r.tradingsymbol).toUpperCase() === w)).find(Boolean);
+    if (!hit) throw new Error(`${symbol} not found on ${exchange}`);
+    tokenCache[key] = String(hit.symboltoken);
+    try { localStorage.setItem(TOKENS, JSON.stringify(tokenCache)); } catch (_) {}
+    return tokenCache[key];
+  }
+
+  // ---------------------------------------------------------------- history
+
+  /**
+   * Chart timeframe → SmartAPI interval, days of history, and the bar to resample to. The
+   * days stay inside SmartAPI's per-interval maximums (1m 30, 5m 100, 15m 200, 1h 400, 1d 2000).
+   */
+  const HISTORY = {
+    "1m": ["ONE_MINUTE", 5],
+    "5m": ["FIVE_MINUTE", 20],
+    "15m": ["FIFTEEN_MINUTE", 45],
+    "75m": ["FIFTEEN_MINUTE", 120, "75m"],
+    "125m": ["FIVE_MINUTE", 90, "125m"],
+    "1H": ["ONE_HOUR", 180],
+    "1D": ["ONE_DAY", 730],
+    "1W": ["ONE_DAY", 1990, "1W"],
+    "1M": ["ONE_DAY", 1990, "1M"],
+    "3M": ["ONE_DAY", 1990, "3M"]
+  };
+
+  const istStamp = (ms) => new Date(ms + IST_MS).toISOString().slice(0, 16).replace("T", " ");
+
+  async function candles(exchange, symbol, tf) {
+    const spec = HISTORY[tf];
+    if (!spec) throw new Error(`No Angel One history for ${tf}`);
+    const [interval, days, resampleTo] = spec;
+    const symboltoken = await token(exchange, symbol);
+    const now = Date.now();
+    const rows = await call("/rest/secure/angelbroking/historical/v1/getCandleData", {
+      exchange,
+      symboltoken,
+      interval,
+      fromdate: istStamp(now - days * 86400000),
+      todate: istStamp(now)
+    }, candleGate);
+    const out = (rows || []).map((r) => ({ time: Date.parse(r[0]), open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5] || 0 }))
+      .filter((c) => Number.isFinite(c.time) && [c.open, c.high, c.low, c.close].every(Number.isFinite) && c.close > 0);
+    const Z = root.PaperPulseZones;
+    return resampleTo && Z ? Z.resample(out, resampleTo, "NSE") : out;
+  }
+
+  /** Up to [days] (max 2000) of daily candles, unresampled, for scans that build their own bars. */
+  async function dailyCandles(exchange, symbol, days = 1990) {
+    const symboltoken = await token(exchange, symbol);
+    const now = Date.now();
+    const rows = await call("/rest/secure/angelbroking/historical/v1/getCandleData", {
+      exchange,
+      symboltoken,
+      interval: "ONE_DAY",
+      fromdate: istStamp(now - Math.min(days, 2000) * 86400000),
+      todate: istStamp(now)
+    }, candleGate);
+    return (rows || []).map((r) => ({ time: Date.parse(r[0]), open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5] || 0 }))
+      .filter((c) => Number.isFinite(c.time) && [c.open, c.high, c.low, c.close].every(Number.isFinite) && c.close > 0);
+  }
+
+  // ---------------------------------------------------------------- quotes
+
+  /**
+   * Last price, day open/high/low and previous close for up to 50 instruments a call.
+   * items: [{ exchange, symbol }]; returns Map("EXCHANGE:SYMBOL" → quote).
+   */
+  async function quotes(items) {
+    const byExchange = {};
+    const keyOf = {};
+    for (const it of items) {
+      try {
+        const t = await token(it.exchange, it.symbol);
+        (byExchange[it.exchange] = byExchange[it.exchange] || []).push(t);
+        keyOf[`${it.exchange}:${t}`] = `${it.exchange}:${it.symbol}`;
+      } catch (_) {}
+    }
+    const out = new Map();
+    const all = Object.entries(byExchange).flatMap(([ex, list]) => list.map((t) => [ex, t]));
+    for (let i = 0; i < all.length; i += 50) {
+      const chunk = {};
+      all.slice(i, i + 50).forEach(([ex, t]) => (chunk[ex] = chunk[ex] || []).push(t));
+      const data = await call("/rest/secure/angelbroking/market/v1/quote/", { mode: "OHLC", exchangeTokens: chunk }, quoteGate);
+      for (const q of (data && data.fetched) || []) {
+        const key = keyOf[`${q.exchange}:${q.symbolToken}`];
+        if (key && Number(q.ltp) > 0) {
+          out.set(key, { price: Number(q.ltp), open: Number(q.open), high: Number(q.high), low: Number(q.low), prevClose: Number(q.close) });
+        }
+      }
+    }
+    return out;
+  }
+
+  root.PaperPulseAngel = {
+    login,
+    logout,
+    fromPublisherRedirect,
+    connected,
+    status,
+    onChange: (fn) => listeners.add(fn),
+    token,
+    candles,
+    dailyCandles,
+    quotes,
+    HISTORY
+  };
+})(typeof globalThis !== "undefined" ? globalThis : this);
