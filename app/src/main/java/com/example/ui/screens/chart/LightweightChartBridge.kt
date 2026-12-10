@@ -421,5 +421,7 @@ object LightweightChartJsCommands {
 enum class LightweightChartStyle(val jsName: String) {
     CANDLES("candles"),
     HOLLOW("hollow"),
-    AREA("area")
+    AREA("area"),
+    /** Closing prices as a plain line: the area series with its fill turned off. */
+    LINE("line")
 }

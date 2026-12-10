@@ -18,7 +18,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -33,8 +32,6 @@ import com.example.domain.chart.CamarillaLevels
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.FibonacciLevels
 import com.example.domain.chart.TrendikaterrTtcResult
-import com.example.ui.theme.LocalTradingColors
-import com.example.ui.theme.MonoPriceSmall
 
 @Composable
 fun TradingViewChartPanel(
@@ -145,29 +142,14 @@ fun TradingViewChartPanel(
             )
         }
 
-        // OHLC of the bar under the crosshair, or the latest bar. The native canvas drew this as a
-        // HUD inside the chart; nothing may sit over the WebView's touch surface, so it lives here.
-        val crosshair by chartBridge.crosshairState.collectAsState()
-        val readout = if (crosshair.hasData) {
-            crosshair
-        } else {
-            analysis.candles.lastOrNull()?.let {
-                CrosshairState(it.timestamp.epochSecond, it.open, it.high, it.low, it.close, it.volume)
-            }
-        }
-        if (readout != null) {
-            Text(
-                text = "$symbol ${analysis.timeframe.label}   O ${fmtOhlc(readout.open)}  H ${fmtOhlc(readout.high)}  " +
-                    "L ${fmtOhlc(readout.low)}  C ${fmtOhlc(readout.close)}",
-                style = MonoPriceSmall,
-                color = if (readout.isBullish) LocalTradingColors.current.bullish else LocalTradingColors.current.bearish,
-                maxLines = 1,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-                    .testTag("tv_ohlc_readout")
-            )
-        }
+        // OHLC readout. The native canvas drew this as a HUD inside the chart.
+        ChartOhlcReadout(
+            symbol = symbol,
+            timeframeLabel = analysis.timeframe.label,
+            candles = analysis.candles,
+            bridge = chartBridge,
+            modifier = Modifier.testTag("tv_ohlc_readout")
+        )
 
         // TradingView Lightweight Charts. If the WebView cannot produce a chart — the reason this
         // panel used to be native-only — LightweightChartWebView draws the native canvas instead.

@@ -49,11 +49,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.domain.chart.CamarillaLevels
+import com.example.domain.chart.CompiledDrawingSet
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.ExoticChartType
 import com.example.domain.chart.FibonacciLevels
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.model.MarketSegment
+import com.example.domain.scripting.LipiPlotSeries
 import com.example.domain.signal.Candle
 import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.signal.Timeframe
@@ -107,6 +109,8 @@ fun LightweightChartWebView(
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     trendikaterrTtc: TrendikaterrTtcResult? = null,
     tradeLines: List<GoChartTradeLine> = emptyList(),
+    drawings: CompiledDrawingSet = CompiledDrawingSet(),
+    lipiOverlays: List<LipiPlotSeries> = emptyList(),
     chartStyle: LightweightChartStyle = LightweightChartStyle.CANDLES,
     heikinAshi: Boolean = false,
     logScale: Boolean = false,
@@ -116,11 +120,13 @@ fun LightweightChartWebView(
     fitContentSignal: Int = 0,
     bridge: PaperPulseBridgeImpl,
     webViewTestTag: String = "lightweight_chart_webview",
+    /** Overrides the app theme's dark/light flag, for a screen that decides it differently. */
+    isDarkTheme: Boolean? = null,
     modifier: Modifier = Modifier
         .fillMaxWidth()
         .height(360.dp)
 ) {
-    val isDark = LocalTradingColors.current.isDark
+    val isDark = isDarkTheme ?: LocalTradingColors.current.isDark
     val status by bridge.status.collectAsState()
 
     if (status == ChartRenderStatus.FAILED) {
@@ -129,7 +135,7 @@ fun LightweightChartWebView(
             isDark = isDark,
             chartStyle = when {
                 heikinAshi -> GoChartStyle.HEIKIN_ASHI
-                chartStyle == LightweightChartStyle.AREA -> GoChartStyle.LINE
+                chartStyle == LightweightChartStyle.AREA || chartStyle == LightweightChartStyle.LINE -> GoChartStyle.LINE
                 else -> GoChartStyle.CANDLES
             },
             sma20 = sma20,
@@ -145,6 +151,8 @@ fun LightweightChartWebView(
             engineeredLiquidity = engineeredLiquidity,
             trendikaterrTtc = trendikaterrTtc,
             tradeLines = tradeLines,
+            drawings = drawings,
+            lipiOverlays = lipiOverlays,
             fitContentSignal = fitContentSignal,
             bridge = bridge,
             modifier = modifier.testTag(webViewTestTag)
@@ -162,7 +170,10 @@ fun LightweightChartWebView(
             }
         }
     }
-    val overlays = remember(candles, isDark, camarillaLevels, fibonacciLevels, engineeredLiquidity, trendikaterrTtc, tradeLines) {
+    val overlays = remember(
+        candles, isDark, camarillaLevels, fibonacciLevels, engineeredLiquidity, trendikaterrTtc, tradeLines,
+        drawings, lipiOverlays
+    ) {
         LightweightChartOverlays.build(
             candles = candles,
             isDark = isDark,
@@ -170,7 +181,9 @@ fun LightweightChartWebView(
             fibonacci = fibonacciLevels,
             liquidity = engineeredLiquidity,
             trendikaterr = trendikaterrTtc,
-            tradeLines = tradeLines
+            tradeLines = tradeLines,
+            drawings = drawings,
+            lipiPlots = lipiOverlays
         )
     }
 
@@ -398,6 +411,8 @@ private fun NativeChartFallback(
     engineeredLiquidity: EngineeredLiquidityOverlay?,
     trendikaterrTtc: TrendikaterrTtcResult?,
     tradeLines: List<GoChartTradeLine>,
+    drawings: CompiledDrawingSet,
+    lipiOverlays: List<LipiPlotSeries>,
     fitContentSignal: Int,
     bridge: PaperPulseBridgeImpl,
     modifier: Modifier
@@ -416,6 +431,8 @@ private fun NativeChartFallback(
         priceLines = priceLines,
         zoneBoxes = zoneBoxes,
         tradeLines = tradeLines,
+        lipiOverlays = lipiOverlays,
+        compiledDrawings = drawings,
         camarillaLevels = camarillaLevels,
         fibonacciLevels = fibonacciLevels,
         engineeredLiquidity = engineeredLiquidity,
@@ -442,6 +459,40 @@ private fun NativeChartFallback(
             bridge.onVisibleRangeChanged(from, to)
         },
         modifier = modifier
+    )
+}
+
+/**
+ * One-line OHLC of the bar under the crosshair, or of the latest bar when there is no crosshair.
+ *
+ * The native canvas drew this as a HUD inside the chart. Nothing may sit over the WebView's touch
+ * surface, so with Lightweight Charts it is a row above the chart, fed by the bridge.
+ */
+@Composable
+fun ChartOhlcReadout(
+    symbol: String,
+    timeframeLabel: String,
+    candles: List<Candle>,
+    bridge: PaperPulseBridgeImpl,
+    modifier: Modifier = Modifier
+) {
+    val crosshair by bridge.crosshairState.collectAsState()
+    val readout: CrosshairState = when {
+        crosshair.hasData -> crosshair
+        else -> candles.lastOrNull()?.let {
+            CrosshairState(it.timestamp.epochSecond, it.open, it.high, it.low, it.close, it.volume)
+        } ?: return
+    }
+    val colors = LocalTradingColors.current
+    Text(
+        text = "$symbol $timeframeLabel   O ${fmtOhlc(readout.open)}  H ${fmtOhlc(readout.high)}  " +
+            "L ${fmtOhlc(readout.low)}  C ${fmtOhlc(readout.close)}",
+        style = MonoPriceSmall,
+        color = if (readout.isBullish) colors.bullish else colors.bearish,
+        maxLines = 1,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
     )
 }
 
