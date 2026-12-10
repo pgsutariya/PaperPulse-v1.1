@@ -58,6 +58,8 @@ object SessionCalendar {
     val NEW_YORK: ZoneId = ZoneId.of("America/New_York")
     private const val MINUTE = 60_000L
     private const val DAY_MILLIS = 86_400_000L
+    /** 15:30 IST, the end of NSE/BSE normal trading, as milliseconds after UTC midnight. */
+    private const val NSE_CLOSE_UTC_MILLIS = 10 * 60 * 60_000L
 
     /**
      * Calendar zone that defines a "day"/"week"/"month" bar and a session key for this segment.
@@ -302,8 +304,19 @@ object SessionCalendar {
                 // later than the day before. For bars that do divide a day (1m … 4H) this gives
                 // exactly the same buckets as before.
                 val dur = tf.durationMillis
-                val anchor = Math.floorDiv(timestampMillis, DAY_MILLIS) * DAY_MILLIS + intradayAnchorMillis(segment)
-                Math.floorDiv(timestampMillis - anchor, dur) * dur + anchor
+                val dayStart = Math.floorDiv(timestampMillis, DAY_MILLIS) * DAY_MILLIS
+                val anchor = dayStart + intradayAnchorMillis(segment)
+                // 75m and 125m bars end exactly at the 15:30 close, so a print stamped 15:30
+                // (Angel One history has one) joins the session's last bar instead of opening
+                // a stub bar of its own.
+                var t = timestampMillis
+                if ((tf == Timeframe.M75 || tf == Timeframe.M125) &&
+                    (segment == MarketSegment.NSE || segment == MarketSegment.BSE)
+                ) {
+                    val close = dayStart + NSE_CLOSE_UTC_MILLIS
+                    if (t >= close) t = close - 1
+                }
+                Math.floorDiv(t - anchor, dur) * dur + anchor
             }
         }
     }

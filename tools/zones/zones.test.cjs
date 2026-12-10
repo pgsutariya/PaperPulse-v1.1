@@ -274,3 +274,14 @@ test("MCX 75-minute bars start at 09:00 IST, NSE at 09:15", () => {
   const m15 = Array.from({ length: 10 }, (_, i) => ({ time: t + i * 15 * 60000, open: 1, high: 2, low: 0.5, close: 1.5 }));
   assert.deepEqual(Z.resample(m15, "75m", "MCX").map((c) => ist(c.time)), ["09:00", "10:15"]);
 });
+
+test("a 15:30 print joins the 14:15 75m bar and the 13:25 125m bar", () => {
+  const ist = (ms) => new Date(ms + 330 * 60000).toISOString().slice(11, 16);
+  const at = (h, m) => Date.UTC(2026, 0, 5, h - 5, m - 30); // IST → UTC
+  const bars = [[14, 15], [14, 30], [14, 45], [15, 0], [15, 15], [15, 30]].map(([h, m], i) => ({ time: at(h, m), open: 1, high: 2 + i, low: 0.5, close: 1 + i }));
+  const r75 = Z.resample(bars, "75m");
+  assert.deepEqual(r75.map((c) => ist(c.time)), ["14:15"]);
+  assert.equal(r75[0].close, 6);
+  assert.deepEqual(Z.resample(bars, "125m").map((c) => ist(c.time)), ["13:25"]);
+  assert.deepEqual(Z.resample(bars, "15m").map((c) => ist(c.time)).slice(-1), ["15:30"]); // 15m untouched
+});

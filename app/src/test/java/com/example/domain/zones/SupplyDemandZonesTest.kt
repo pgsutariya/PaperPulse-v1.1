@@ -68,6 +68,16 @@ class SupplyDemandZonesTest {
     }
 
     @Test
+    fun `a 15 30 print joins the last 75m and 125m bar of the NSE session`() {
+        val ist = ZoneId.of("Asia/Kolkata")
+        val t = LocalDateTime.of(2026, 1, 6, 15, 30).atZone(ist).toInstant().toEpochMilli()
+        fun startOf(tf: Timeframe) = Instant.ofEpochMilli(SessionCalendar.bucketStart(tf, t, MarketSegment.NSE)).atZone(ist).toLocalTime().toString()
+        assertEquals("14:15", startOf(Timeframe.M75))
+        assertEquals("13:25", startOf(Timeframe.M125))
+        assertEquals("15:30", startOf(Timeframe.M15))
+    }
+
+    @Test
     fun `quarterly bars start in January, April, July and October`() {
         val ist = ZoneId.of("Asia/Kolkata")
         val t = LocalDateTime.of(2026, 8, 19, 10, 0).atZone(ist).toInstant().toEpochMilli()

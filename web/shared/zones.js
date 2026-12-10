@@ -40,6 +40,8 @@
   const DAY = 24 * 60 * MINUTE;
   /** NSE and BSE open at 09:15 IST, which is 03:45 UTC. */
   const NSE_ANCHOR_UTC_MIN = 3 * 60 + 45;
+  /** NSE's normal session ends at 15:30 IST, 10:00 UTC. */
+  const NSE_CLOSE_UTC_MIN = 10 * 60;
   /** MCX opens at 09:00 IST, 03:30 UTC. */
   const MCX_ANCHOR_UTC_MIN = 3 * 60 + 30;
   const IST_OFFSET_MIN = 330;
@@ -344,7 +346,14 @@
     const dayStart = Math.floor(ms / DAY) * DAY;
     const anchorMin = session === "24x7" ? 0 : session === "MCX" ? MCX_ANCHOR_UTC_MIN : NSE_ANCHOR_UTC_MIN;
     const anchor = dayStart + anchorMin * MINUTE;
-    return anchor + Math.floor((ms - anchor) / dur) * dur;
+    let t = ms;
+    // 75m and 125m bars end exactly at the 15:30 close, so a print stamped 15:30 (Angel One
+    // sends one) belongs to the last bar of the session, not a sixth or fourth one.
+    if ((session === undefined || session === "NSE") && (tf === "75m" || tf === "125m")) {
+      const close = dayStart + NSE_CLOSE_UTC_MIN * MINUTE;
+      if (t >= close) t = close - 1;
+    }
+    return anchor + Math.floor((t - anchor) / dur) * dur;
   }
 
   function resample(candles, tf, session) {

@@ -47,7 +47,9 @@
     }
     return () => (chain = chain.then(wait, wait));
   }
-  const candleGate = gate(2, 40);
+  // Below SmartAPI's candle limit (2/s, 40/min) on purpose: the phone app may be using the same
+  // account at the same time, and the limit is per account.
+  const candleGate = gate(1, 30);
   const searchGate = gate(1);
   const quoteGate = gate(1);
 
@@ -108,12 +110,40 @@
 
   const stripBearer = (t) => String(t || "").replace(/^Bearer\s+/i, "").trim();
 
+  /** RFC 6238 TOTP (SHA-1, 30 s, 6 digits) from a base32 secret, computed in the page. */
+  async function totpFromSecret(secret, now = Date.now()) {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    const clean = String(secret).replace(/[\s=-]/g, "").toUpperCase();
+    let bits = "";
+    for (const ch of clean) {
+      const v = alphabet.indexOf(ch);
+      if (v < 0) throw new Error("That is not a valid TOTP secret.");
+      bits += v.toString(2).padStart(5, "0");
+    }
+    const key = new Uint8Array(bits.match(/.{8}/g).map((b) => parseInt(b, 2)));
+    const counter = new Uint8Array(8);
+    let c = Math.floor(now / 30000);
+    for (let i = 7; i >= 0; i--) { counter[i] = c & 0xff; c = Math.floor(c / 256); }
+    const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+    const h = new Uint8Array(await crypto.subtle.sign("HMAC", k, counter));
+    const o = h[h.length - 1] & 0xf;
+    const code = (((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3]) % 1000000;
+    return String(code).padStart(6, "0");
+  }
+
   async function login({ apiKey, clientCode, pin, totp }) {
     apiKey = String(apiKey || "").trim();
     clientCode = String(clientCode || "").trim().toUpperCase();
-    if (!apiKey || !clientCode || !pin || !/^\d{6}$/.test(String(totp || "").trim())) {
-      throw new Error("Enter the API key, client code, PIN and the current 6-digit TOTP code.");
+    let code = String(totp || "").trim();
+    if (!apiKey || !clientCode || !pin || !code) {
+      throw new Error("Enter the API key, client code, PIN and the 6-digit TOTP code (or your TOTP secret).");
     }
+    // A TOTP secret is turned into the current code here and not kept.
+    if (!/^\d{6}$/.test(code)) {
+      if (code.replace(/[\s=-]/g, "").length < 16) throw new Error("The TOTP code is 6 digits; a TOTP secret is 16 or more letters and digits.");
+      code = await totpFromSecret(code);
+    }
+    totp = code;
     const res = await fetch(`${API}/rest/auth/angelbroking/user/v1/loginByPassword`, {
       method: "POST",
       headers: headers(apiKey),
@@ -124,10 +154,12 @@
       const msg = body ? `${body.message || "Login failed"}${body.errorcode ? ` (${body.errorcode})` : ""}` : `Login failed (HTTP ${res.status})`;
       throw new Error(msg);
     }
+    const jwt = stripBearer(body.data.jwtToken);
+    if (!jwt) throw new Error("Angel One accepted the login but sent no session token. Try again.");
     session = {
       apiKey,
       clientCode,
-      jwt: stripBearer(body.data.jwtToken),
+      jwt,
       feedToken: body.data.feedToken || "",
       refreshToken: body.data.refreshToken || "",
       expiresAt: nextIstMidnight(),
@@ -159,11 +191,29 @@
     save();
   }
 
+  /** After a "too many requests" reply every call waits until this time. */
+  let pauseUntil = 0;
+  const isRateLimited = (res, body) => res.status === 403 || res.status === 429 || (body && body.errorcode === "AB1021");
+
   async function call(path, payload, gateFn) {
-    if (!connected()) throw new Error("Not logged in to Angel One");
-    await gateFn();
-    const res = await fetch(`${API}${path}`, { method: "POST", headers: headers(session.apiKey, session.jwt), body: JSON.stringify(payload) });
-    const body = await res.json().catch(() => null);
+    for (let attempt = 0; ; attempt++) {
+      if (!connected()) throw new Error("Not logged in to Angel One");
+      const wait = pauseUntil - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      await gateFn();
+      const res = await fetch(`${API}${path}`, { method: "POST", headers: headers(session.apiKey, session.jwt), body: JSON.stringify(payload) });
+      const body = await res.json().catch(() => null);
+      if (isRateLimited(res, body)) {
+        // Back off everything, not just this call: the limit is per account.
+        pauseUntil = Math.max(pauseUntil, Date.now() + 15000 * (attempt + 1));
+        if (attempt < 2) continue;
+        throw new Error("Angel One rate limit reached; retrying later.");
+      }
+      return handle(res, body);
+    }
+  }
+
+  function handle(res, body) {
     if (!body || !body.status) {
       const code = body && body.errorcode;
       if (code === "AG8001" || code === "AG8002" || code === "AG8003" || res.status === 401) {
@@ -247,12 +297,12 @@
    */
   const HISTORY = {
     "1m": ["ONE_MINUTE", 5],
-    "5m": ["FIVE_MINUTE", 20],
-    "15m": ["FIFTEEN_MINUTE", 45],
+    "5m": ["FIVE_MINUTE", 90], // shared with 125m
+    "15m": ["FIFTEEN_MINUTE", 120], // the same span 75m needs, so both share one request
     "75m": ["FIFTEEN_MINUTE", 120, "75m"],
     "125m": ["FIVE_MINUTE", 90, "125m"],
     "1H": ["ONE_HOUR", 180],
-    "1D": ["ONE_DAY", 730],
+    "1D": ["ONE_DAY", 1990], // also feeds 1W, 1M and 3M from one request
     "1W": ["ONE_DAY", 1990, "1W"],
     "1M": ["ONE_DAY", 1990, "1M"],
     "3M": ["ONE_DAY", 1990, "3M"]
@@ -260,12 +310,21 @@
 
   const istStamp = (ms) => new Date(ms + IST_MS).toISOString().slice(0, 16).replace("T", " ");
 
-  async function candles(exchange, symbol, tf) {
-    const spec = HISTORY[tf];
-    if (!spec) throw new Error(`No Angel One history for ${tf}`);
-    const [interval, days, resampleTo] = spec;
-    const symboltoken = await token(exchange, symbol);
+  /**
+   * Raw getCandleData replies, reused for a while: the 15m and 75m charts and the zone loop all
+   * ask for 15-minute bars, and one reply covering the most days serves all of them.
+   */
+  const rawCache = new Map(); // `${exchange}:${token}:${interval}` → { at, days, rows }
+  const RAW_TTL_MS = { ONE_MINUTE: 30000, FIVE_MINUTE: 60000, FIFTEEN_MINUTE: 120000, ONE_HOUR: 300000, ONE_DAY: 900000 };
+
+  async function rawCandles(exchange, symboltoken, interval, days) {
+    const key = `${exchange}:${symboltoken}:${interval}`;
+    const hit = rawCache.get(key);
     const now = Date.now();
+    if (hit && hit.days >= days && now - hit.at < (RAW_TTL_MS[interval] || 60000)) {
+      const from = now - days * 86400000;
+      return hit.rows.filter((r) => Date.parse(r[0]) >= from);
+    }
     const rows = await call("/rest/secure/angelbroking/historical/v1/getCandleData", {
       exchange,
       symboltoken,
@@ -273,6 +332,16 @@
       fromdate: istStamp(now - days * 86400000),
       todate: istStamp(now)
     }, candleGate);
+    rawCache.set(key, { at: now, days, rows: rows || [] });
+    return rows || [];
+  }
+
+  async function candles(exchange, symbol, tf) {
+    const spec = HISTORY[tf];
+    if (!spec) throw new Error(`No Angel One history for ${tf}`);
+    const [interval, days, resampleTo] = spec;
+    const symboltoken = await token(exchange, symbol);
+    const rows = await rawCandles(exchange, symboltoken, interval, days);
     const out = (rows || []).map((r) => ({ time: Date.parse(r[0]), open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5] || 0 }))
       .filter((c) => Number.isFinite(c.time) && [c.open, c.high, c.low, c.close].every(Number.isFinite) && c.close > 0);
     const Z = root.PaperPulseZones;
@@ -282,14 +351,7 @@
   /** Up to [days] (max 2000) of daily candles, unresampled, for scans that build their own bars. */
   async function dailyCandles(exchange, symbol, days = 1990) {
     const symboltoken = await token(exchange, symbol);
-    const now = Date.now();
-    const rows = await call("/rest/secure/angelbroking/historical/v1/getCandleData", {
-      exchange,
-      symboltoken,
-      interval: "ONE_DAY",
-      fromdate: istStamp(now - Math.min(days, 2000) * 86400000),
-      todate: istStamp(now)
-    }, candleGate);
+    const rows = await rawCandles(exchange, symboltoken, "ONE_DAY", Math.min(days, 2000));
     return (rows || []).map((r) => ({ time: Date.parse(r[0]), open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5] || 0 }))
       .filter((c) => Number.isFinite(c.time) && [c.open, c.high, c.low, c.close].every(Number.isFinite) && c.close > 0);
   }
@@ -330,6 +392,7 @@
     login,
     logout,
     fromPublisherRedirect,
+    totpFromSecret,
     connected,
     status,
     onChange: (fn) => listeners.add(fn),
