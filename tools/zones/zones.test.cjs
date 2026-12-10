@@ -267,3 +267,10 @@ test("scanCandles keeps the nearest zone within the distance limit", () => {
     assert.equal(Z.mtfaSetupSignal([{ preset: "DIT", frames: { htf, itf, ltf } }], 1471.3), null);
   });
 }
+
+test("MCX 75-minute bars start at 09:00 IST, NSE at 09:15", () => {
+  const ist = (ms) => new Date(ms + 330 * 60000).toISOString().slice(11, 16);
+  const t = Date.UTC(2026, 0, 5, 3, 30); // 09:00 IST
+  const m15 = Array.from({ length: 10 }, (_, i) => ({ time: t + i * 15 * 60000, open: 1, high: 2, low: 0.5, close: 1.5 }));
+  assert.deepEqual(Z.resample(m15, "75m", "MCX").map((c) => ist(c.time)), ["09:00", "10:15"]);
+});

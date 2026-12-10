@@ -40,6 +40,8 @@
   const DAY = 24 * 60 * MINUTE;
   /** NSE and BSE open at 09:15 IST, which is 03:45 UTC. */
   const NSE_ANCHOR_UTC_MIN = 3 * 60 + 45;
+  /** MCX opens at 09:00 IST, 03:30 UTC. */
+  const MCX_ANCHOR_UTC_MIN = 3 * 60 + 30;
   const IST_OFFSET_MIN = 330;
 
   // ---------------------------------------------------------------- candles
@@ -322,7 +324,7 @@
    * day's open, so a 75-minute bar starts at 09:15, 10:30, 11:45, 13:00 and 14:15 and a
    * 125-minute bar at 09:15, 11:20 and 13:25, every day. Anchoring to the epoch instead
    * would drift by 15 or 65 minutes a day, because a day is not a whole number of bars.
-   * session: "NSE" (default) or "24x7" (crypto, bars anchored at 00:00 UTC each day).
+   * session: "NSE" (default, 09:15 IST), "MCX" (09:00 IST) or "24x7" (crypto, 00:00 UTC).
    */
   function bucketStart(ms, tf, session) {
     const spec = TIMEFRAMES[tf];
@@ -340,7 +342,8 @@
     }
     const dur = spec * MINUTE;
     const dayStart = Math.floor(ms / DAY) * DAY;
-    const anchor = dayStart + (session === "24x7" ? 0 : NSE_ANCHOR_UTC_MIN * MINUTE);
+    const anchorMin = session === "24x7" ? 0 : session === "MCX" ? MCX_ANCHOR_UTC_MIN : NSE_ANCHOR_UTC_MIN;
+    const anchor = dayStart + anchorMin * MINUTE;
     return anchor + Math.floor((ms - anchor) / dur) * dur;
   }
 
