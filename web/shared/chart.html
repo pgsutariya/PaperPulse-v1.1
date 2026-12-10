@@ -100,6 +100,19 @@
        https://www.tradingview.com/ — see LIGHTWEIGHT_CHARTS_NOTICE.txt next to this file.
        Taken from the npm tarball for lightweight-charts@5.3.0 after checking its sha512
        against the registry. -->
+  <!-- Records every script error, from here on, for the health check below (PaperPulseHealth).
+       It runs first so a library that fails to load or parse is caught too. -->
+  <script>
+    window.__ppErrors = [];
+    window.addEventListener("error", function (e) {
+      var where = e && e.filename ? " @" + String(e.filename).split("/").pop() + ":" + e.lineno : "";
+      var what = e && e.message ? e.message : (e && e.target && e.target.src ? "could not load " + String(e.target.src).split("/").pop() : "error");
+      window.__ppErrors.push(String(what) + where);
+    }, true);
+    window.addEventListener("unhandledrejection", function (e) {
+      window.__ppErrors.push("rejected: " + (e && e.reason && e.reason.message ? e.reason.message : String(e && e.reason)));
+    });
+  </script>
   <script src="lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -768,6 +781,7 @@
               candleByTime.set(candleList[i].time, candleList[i]);
             }
             lastCandle = candleList.length > 0 ? candleList[candleList.length - 1] : null;
+            barCount = candleList.length;
             candleSeries.setData(candleList);
             if (areaSeries) {
               areaSeries.setData(candleList.map((c) => ({ time: c.time, value: c.close })));
@@ -1214,6 +1228,53 @@
       window.addEventListener("error", function (e) {
         if (!chart && !adapterReady) reportFailure(e && e.message ? e.message : "script error");
       });
+
+      // ---------------------------------------------------------------------------------------
+      // Health check. The app calls this a few seconds after loading the page. A page can report
+      // ready and still show nothing (no size, or a paint that throws), and the app cannot see
+      // inside the WebView any other way. `colours` counts distinct colours sampled from the
+      // canvases: a drawn chart has background, grid, candles and axis text; a blank one has at
+      // most one or two.
+      // ---------------------------------------------------------------------------------------
+      let barCount = null;
+      function sampledColours() {
+        const seen = new Set();
+        const canvases = document.querySelectorAll("canvas");
+        for (let k = 0; k < canvases.length && seen.size < 8; k++) {
+          const c = canvases[k];
+          if (!c.width || !c.height || c === zoneCanvas) continue;
+          let data = null;
+          try {
+            const ctx = c.getContext("2d"); // null for a WebGL canvas, which is skipped
+            if (ctx) data = ctx.getImageData(0, 0, c.width, c.height).data;
+          } catch (_) {}
+          if (!data) continue;
+          const stride = Math.max(1, Math.floor(data.length / 4 / 4000)) * 4;
+          for (let i = 0; i < data.length && seen.size < 8; i += stride) {
+            if (data[i + 3] > 0) seen.add(data[i] + "," + data[i + 1] + "," + data[i + 2]);
+          }
+        }
+        return seen.size;
+      }
+      window.PaperPulseHealth = function () {
+        const box = rootEl.getBoundingClientRect();
+        let canvases = 0;
+        document.querySelectorAll("canvas").forEach(function (c) {
+          if (c !== zoneCanvas && c.width > 0 && c.height > 0) canvases++;
+        });
+        const chrome = /Chrome\/([\d.]+)/.exec(navigator.userAgent || "");
+        return {
+          engine: engineId,
+          built: !!chart || adapterReady,
+          w: Math.round(box.width),
+          h: Math.round(box.height),
+          canvases: canvases,
+          colours: sampledColours(),
+          bars: barCount,
+          chrome: chrome ? chrome[1] : "",
+          errors: (window.__ppErrors || []).slice(-3)
+        };
+      };
 
       document.documentElement.setAttribute("data-engine", engineId);
       if (ADAPTER_ENGINES[engineId]) {

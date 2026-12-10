@@ -122,8 +122,17 @@ class PaperPulseBridgeImpl(
      */
     val status: StateFlow<ChartRenderStatus> = _status.asStateFlow()
 
-    /** Called by the host when the page never reported in, or the WebView could not be created. */
-    fun markFailed() {
+    private val _failureReason = MutableStateFlow<String?>(null)
+
+    /** Why the web chart was given up on, for the note shown over the native fallback. */
+    val failureReason: StateFlow<String?> = _failureReason.asStateFlow()
+
+    /**
+     * Called by the host when the page never reported in, drew nothing, or the WebView could not
+     * be created.
+     */
+    fun markFailed(reason: String? = null) {
+        if (reason != null) _failureReason.value = reason
         _status.value = ChartRenderStatus.FAILED
     }
 
@@ -132,6 +141,7 @@ class PaperPulseBridgeImpl(
      * page starts over, so a READY left behind by the last one cannot vouch for this one.
      */
     fun resetForNewPage() {
+        _failureReason.value = null
         _status.value = ChartRenderStatus.LOADING
     }
 
@@ -198,6 +208,9 @@ class PaperPulseBridgeImpl(
     @JavascriptInterface
     fun onChartFailed(reason: String?) {
         android.util.Log.w("PaperPulseChart", "Chart page could not build a chart: $reason")
+        val why = "the chart page could not start" + (reason?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "")
+        ChartHealthLog.record("FAILED · $why")
+        _failureReason.value = why
         _status.value = ChartRenderStatus.FAILED
     }
 }

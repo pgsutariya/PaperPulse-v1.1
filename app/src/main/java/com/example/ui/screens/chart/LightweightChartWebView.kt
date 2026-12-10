@@ -13,7 +13,11 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -73,6 +77,8 @@ const val DEFAULT_CHART_TIME_ZONE = "Asia/Kolkata"
  * asset normally reports in well under a second; this only has to outlast a cold WebView start.
  */
 private const val CHART_READY_TIMEOUT_MS = 8_000L
+private const val CHART_HEALTH_PROBE_DELAY_MS = 4_000L
+private const val CHART_HEALTH_PROBE_ATTEMPTS = 6
 
 /**
  * The app's web chart — TradingView Lightweight Charts by default, or whichever [ChartLibrary] is
@@ -143,33 +149,43 @@ fun LightweightChartWebView(
     }
 
     if (library == ChartLibrary.NATIVE || status == ChartRenderStatus.FAILED) {
-        NativeChartFallback(
-            candles = candles,
-            isDark = isDark,
-            chartStyle = when {
-                heikinAshi -> GoChartStyle.HEIKIN_ASHI
-                chartStyle == LightweightChartStyle.AREA || chartStyle == LightweightChartStyle.LINE -> GoChartStyle.LINE
-                else -> GoChartStyle.CANDLES
-            },
-            sma20 = sma20,
-            showSma20 = showSma20,
-            showVolume = showVolume,
-            showRenkoTrail = showRenkoTrail,
-            renkoBullLine = renkoBullLine,
-            renkoBearLine = renkoBearLine,
-            priceLines = priceLines,
-            zoneBoxes = zoneBoxes,
-            camarillaLevels = camarillaLevels,
-            fibonacciLevels = fibonacciLevels,
-            engineeredLiquidity = engineeredLiquidity,
-            trendikaterrTtc = trendikaterrTtc,
-            tradeLines = tradeLines,
-            drawings = drawings,
-            lipiOverlays = lipiOverlays,
-            fitContentSignal = fitContentSignal,
-            bridge = bridge,
-            modifier = modifier.testTag(webViewTestTag)
-        )
+        val failureReason by bridge.failureReason.collectAsState()
+        Box(modifier = modifier) {
+            NativeChartFallback(
+                candles = candles,
+                isDark = isDark,
+                chartStyle = when {
+                    heikinAshi -> GoChartStyle.HEIKIN_ASHI
+                    chartStyle == LightweightChartStyle.AREA || chartStyle == LightweightChartStyle.LINE -> GoChartStyle.LINE
+                    else -> GoChartStyle.CANDLES
+                },
+                sma20 = sma20,
+                showSma20 = showSma20,
+                showVolume = showVolume,
+                showRenkoTrail = showRenkoTrail,
+                renkoBullLine = renkoBullLine,
+                renkoBearLine = renkoBearLine,
+                priceLines = priceLines,
+                zoneBoxes = zoneBoxes,
+                camarillaLevels = camarillaLevels,
+                fibonacciLevels = fibonacciLevels,
+                engineeredLiquidity = engineeredLiquidity,
+                trendikaterrTtc = trendikaterrTtc,
+                tradeLines = tradeLines,
+                drawings = drawings,
+                lipiOverlays = lipiOverlays,
+                fitContentSignal = fitContentSignal,
+                bridge = bridge,
+                modifier = Modifier.fillMaxSize().testTag(webViewTestTag)
+            )
+            if (library != ChartLibrary.NATIVE) {
+                WebChartFallbackNote(
+                    library = library,
+                    reason = failureReason,
+                    modifier = Modifier.align(Alignment.TopStart)
+                )
+            }
+        }
         return
     }
 
@@ -258,6 +274,7 @@ fun LightweightChartWebView(
             dataScript = dataScript,
             overlayScript = overlayScript,
             fitContentSignal = fitContentSignal,
+            expectBars = displayCandles.isNotEmpty(),
             modifier = modifier.testTag(webViewTestTag)
         )
     }
@@ -277,9 +294,11 @@ private fun LightweightChartWebViewSurface(
     dataScript: String,
     overlayScript: String,
     fitContentSignal: Int,
+    expectBars: Boolean,
     modifier: Modifier
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val expectBarsNow by rememberUpdatedState(expectBars)
     var isPageLoaded by remember { mutableStateOf(false) }
 
     LaunchedEffect(isPageLoaded, appearanceScript) {
@@ -302,7 +321,34 @@ private fun LightweightChartWebViewSurface(
         delay(CHART_READY_TIMEOUT_MS)
         if (bridge.status.value == ChartRenderStatus.LOADING) {
             Log.w(CHART_LOG_TAG, "Lightweight Charts page did not report ready; using the native chart")
-            bridge.markFailed()
+            ChartHealthLog.record("FAILED · the chart page never reported ready")
+            bridge.markFailed("the chart page never reported ready")
+        }
+    }
+
+    // A page can report ready and still show nothing: no size, or a paint that throws. So a few
+    // seconds after it loads, ask it what it actually drew (PaperPulseHealth in chart.html) and
+    // fall back if the answer is nothing. The result also goes to Settings, so a phone where web
+    // charts fail can say why.
+    //
+    // Only a chart that is on screen is judged: one scrolled out of view gets no frames, paints
+    // nothing, and would otherwise be failed for it.
+    LaunchedEffect(isPageLoaded) {
+        if (!isPageLoaded) return@LaunchedEffect
+        repeat(CHART_HEALTH_PROBE_ATTEMPTS) {
+            delay(CHART_HEALTH_PROBE_DELAY_MS)
+            val view = webViewRef ?: return@LaunchedEffect
+            if (bridge.status.value == ChartRenderStatus.FAILED) return@LaunchedEffect
+            if (!view.isShown || !view.getGlobalVisibleRect(android.graphics.Rect())) return@repeat
+            view.evaluateJavascript("window.PaperPulseHealth ? window.PaperPulseHealth() : null") { raw ->
+                val verdict = judgeChartHealth(raw, expectBarsNow, view.width, view.height)
+                ChartHealthLog.record(verdict.summary)
+                if (verdict.failure != null && bridge.status.value != ChartRenderStatus.FAILED) {
+                    Log.w(CHART_LOG_TAG, "Web chart unhealthy (${verdict.summary}); using the native chart")
+                    bridge.markFailed(verdict.failure)
+                }
+            }
+            return@LaunchedEffect
         }
     }
 
@@ -324,7 +370,8 @@ private fun LightweightChartWebViewSurface(
             val created = runCatching { WebView(context) }.getOrElse { error ->
                 // No WebView provider, or it failed to initialise: nothing to show here.
                 Log.w(CHART_LOG_TAG, "WebView unavailable; using the native chart", error)
-                bridge.markFailed()
+                ChartHealthLog.record("FAILED · no working WebView: ${error.javaClass.simpleName}")
+                bridge.markFailed("this phone has no working WebView")
                 return@AndroidView View(context)
             }
             created.apply {
@@ -395,7 +442,8 @@ private fun LightweightChartWebViewSurface(
                         Log.w(CHART_LOG_TAG, "Chart WebView renderer gone; using the native chart")
                         if (webViewRef === view) webViewRef = null
                         view?.destroy()
-                        bridge.markFailed()
+                        ChartHealthLog.record("FAILED · the WebView's renderer stopped")
+                        bridge.markFailed("the WebView's renderer stopped")
                         return true
                     }
                 }
@@ -407,6 +455,23 @@ private fun LightweightChartWebViewSurface(
 }
 
 private const val CHART_LOG_TAG = "PaperPulseChart"
+
+/** Says, over the native fallback, that the chosen library is not what is drawing, and why. */
+@Composable
+private fun WebChartFallbackNote(library: ChartLibrary, reason: String?, modifier: Modifier = Modifier) {
+    Text(
+        text = "${library.label} unavailable" + (reason?.let { ": $it" } ?: "") + ". Showing the built-in chart.",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .padding(6.dp)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+            .testTag("web_chart_fallback_note")
+    )
+}
 
 /** The native canvas, wired to the same bridge so the crosshair readout and taps keep working. */
 @Composable
