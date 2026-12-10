@@ -58,7 +58,7 @@
     { symbol: "TCS", name: "Tata Consultancy Services", segment: "NSE", type: "EQUITY", category: "STOCK", currency: "₹", lotSize: 1, tickSize: 0.05, ltp: 4128.75, prevClose: 4096.20, yahooSym: "TCS.NS", volPct: 0.0007 },
     { symbol: "HDFCBANK", name: "HDFC Bank Ltd", segment: "NSE", type: "EQUITY", category: "STOCK", currency: "₹", lotSize: 1, tickSize: 0.05, ltp: 1742.50, prevClose: 1730.00, yahooSym: "HDFCBANK.NS", volPct: 0.0007 },
     { symbol: "INFY", name: "Infosys Ltd", segment: "NSE", type: "EQUITY", category: "STOCK", currency: "₹", lotSize: 1, tickSize: 0.05, ltp: 1864.20, prevClose: 1848.60, yahooSym: "INFY.NS", volPct: 0.0008 },
-    { symbol: "TATAMOTORS", name: "Tata Motors Ltd", segment: "NSE", type: "EQUITY", category: "STOCK", currency: "₹", lotSize: 1, tickSize: 0.05, ltp: 896.30, prevClose: 904.10, yahooSym: "TATAMOTORS.NS", volPct: 0.0011 },
+    { symbol: "TATAMOTORS", name: "Tata Motors Passenger Vehicles (TMPV)", segment: "NSE", type: "EQUITY", category: "STOCK", currency: "₹", lotSize: 1, tickSize: 0.05, ltp: 896.30, prevClose: 904.10, yahooSym: "TMPV.NS", exchangeSymbol: "TMPV", volPct: 0.0011 },
     // NSE F&O (Anchored to live ^NSEI / ^NSEBANK spot quotes!)
     { symbol: "NIFTY-FUT", name: "NIFTY Current Month Fut", segment: "NSE", type: "FUTURES", category: "FNO", currency: "₹", lotSize: 75, tickSize: 0.05, ltp: 24445.00, prevClose: 24315.00, underlyingSym: "NIFTY50", basisPoints: 65, volPct: 0.0006 },
     { symbol: "BANKNIFTY-FUT", name: "BANKNIFTY Current Fut", segment: "NSE", type: "FUTURES", category: "FNO", currency: "₹", lotSize: 30, tickSize: 0.05, ltp: 52290.00, prevClose: 52040.00, underlyingSym: "BANKNIFTY", basisPoints: 150, volPct: 0.0007 },
@@ -130,7 +130,9 @@
     if (inst.segment === "MCX" && inst.type === "FUTURES") {
       return { exchange: "MCX", symbol: `FUT:${inst.symbol.replace(/-FUT$/, "")}` };
     }
-    if (inst.segment === "NSE" && (inst.type === "EQUITY" || inst.type === "INDEX")) return { exchange: "NSE", symbol: inst.symbol };
+    // exchangeSymbol: the listing's current name where it has changed (TATAMOTORS now trades as
+    // TMPV after the demerger); the app keeps the old name so saved positions still match.
+    if (inst.segment === "NSE" && (inst.type === "EQUITY" || inst.type === "INDEX")) return { exchange: "NSE", symbol: inst.exchangeSymbol || inst.symbol };
     if (inst.segment === "BSE" && (inst.type === "EQUITY" || inst.type === "INDEX")) return { exchange: "BSE", symbol: inst.symbol.replace(/-BSE$/, "") };
     return null;
   }
@@ -240,7 +242,7 @@
     { key: "TCS", label: "TCS (F&O)", nseSym: "TCS", kind: "equity", marketSym: "TCS", yahooSym: "TCS.NS", strikeStep: 50, lotSize: 175, baseIv: 20.5, fallbackSpot: 4128.75 },
     { key: "HDFCBANK", label: "HDFCBANK (F&O)", nseSym: "HDFCBANK", kind: "equity", marketSym: "HDFCBANK", yahooSym: "HDFCBANK.NS", strikeStep: 20, lotSize: 550, baseIv: 19.2, fallbackSpot: 1742.5 },
     { key: "INFY", label: "INFY (F&O)", nseSym: "INFY", kind: "equity", marketSym: "INFY", yahooSym: "INFY.NS", strikeStep: 20, lotSize: 400, baseIv: 23.0, fallbackSpot: 1864.2 },
-    { key: "TATAMOTORS", label: "TATAMOTORS (F&O)", nseSym: "TATAMOTORS", kind: "equity", marketSym: "TATAMOTORS", yahooSym: "TATAMOTORS.NS", strikeStep: 10, lotSize: 550, baseIv: 28.5, fallbackSpot: 896.3 },
+    { key: "TATAMOTORS", label: "TMPV (F&O)", nseSym: "TMPV", kind: "equity", marketSym: "TATAMOTORS", yahooSym: "TMPV.NS", strikeStep: 10, lotSize: 550, baseIv: 28.5, fallbackSpot: 896.3 },
     { key: "SBIN", label: "SBIN (F&O)", nseSym: "SBIN", kind: "equity", marketSym: "SBIN-BSE", yahooSym: "SBIN.NS", strikeStep: 10, lotSize: 750, baseIv: 24.0, fallbackSpot: 824.8 },
     { key: "BHARTIARTL", label: "BHARTIARTL (F&O)", nseSym: "BHARTIARTL", kind: "equity", marketSym: "BHARTIARTL-BSE", yahooSym: "BHARTIARTL.NS", strikeStep: 20, lotSize: 475, baseIv: 21.5, fallbackSpot: 1654.1 },
   ];
