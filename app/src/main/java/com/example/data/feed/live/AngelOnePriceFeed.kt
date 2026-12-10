@@ -572,6 +572,7 @@ class AngelOnePriceFeed : PriceFeed {
                 val exchanges = chooseSearchExchanges(query, segmentFilter, typeFilter)
                 val normalizedQuery = normalizeSearchQuery(query)
                 for (exchange in exchanges) {
+                    searchGate.acquire()
                     val res = executeSearchScrip(
                         creds = creds,
                         session = session,
@@ -1465,7 +1466,8 @@ class AngelOnePriceFeed : PriceFeed {
         symbol: String,
         interval: String,
         fromMillis: Long,
-        toMillis: Long
+        toMillis: Long,
+        background: Boolean = false
     ): Result<List<com.example.domain.signal.Candle>> = withContext(Dispatchers.IO) {
         val creds = credentialsStore.getCurrent()
         if (!creds.hasAngelOneCredentials()) {
@@ -1495,6 +1497,7 @@ class AngelOnePriceFeed : PriceFeed {
             creds = creds,
             session = session
         )
+        candleGate.acquire(reserve = if (background) BACKGROUND_CANDLE_RESERVE else 0)
         runCatching {
             restClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
@@ -1530,6 +1533,15 @@ class AngelOnePriceFeed : PriceFeed {
 
     companion object {
         private const val TAG = "AngelOnePriceFeed"
+
+        // Angel One throttles per client code, so these are shared by every feed instance.
+        // https://smartapi.angelbroking.com/docs/RateLimit
+        /** getCandleData: 2 a second, 40 a minute. */
+        internal val candleGate = SmartApiRateGate(perSecond = 2, perMinute = 40)
+        /** searchScrip: 1 a second. */
+        internal val searchGate = SmartApiRateGate(perSecond = 1)
+        /** Per-minute candle slots the startup backfill leaves free for charts the user opens. */
+        internal const val BACKGROUND_CANDLE_RESERVE = 10
         private const val SESSION_CACHE_TTL_MS = 4 * 60 * 60 * 1000L // 4 hours
         internal const val CORRELATION_ID = "ppulse0001" // Strictly 10-char alphanumeric per SmartStream V2 spec
 
