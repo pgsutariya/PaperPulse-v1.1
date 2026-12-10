@@ -326,9 +326,10 @@ class CandleAggregator @Inject constructor(
     }
 
     private fun bucketBack(tf: Timeframe, latestBucket: Long, stepsBack: Int, segment: MarketSegment?): Long {
-        return if (tf == Timeframe.MN1) {
+        return if (tf == Timeframe.MN1 || tf == Timeframe.Q1) {
             val zone = SessionCalendar.zoneFor(segment)
-            Instant.ofEpochMilli(latestBucket).atZone(zone).minusMonths(stepsBack.toLong()).toInstant().toEpochMilli()
+            val months = if (tf == Timeframe.Q1) 3L * stepsBack else stepsBack.toLong()
+            Instant.ofEpochMilli(latestBucket).atZone(zone).minusMonths(months).toInstant().toEpochMilli()
         } else {
             latestBucket - stepsBack.toLong() * tf.durationMillis
         }

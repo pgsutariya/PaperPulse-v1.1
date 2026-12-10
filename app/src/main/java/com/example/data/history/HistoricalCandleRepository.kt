@@ -22,7 +22,7 @@ import javax.inject.Singleton
  * synthetic warm-up bars:
  *  - CRYPTO: Binance public klines (no key needed), including taker-buy volume → true delta.
  *  - NSE / BSE / MCX: Angel One SmartAPI getCandleData (needs Angel One credentials in Feed Settings).
- * Timeframes the exchange does not serve directly (10m/45m/4H/1W/1Mo) are resampled from a finer series.
+ * Timeframes the exchange does not serve directly (10m/45m/75m/125m/4H/1W/1Mo/3Mo) are resampled from a finer series.
  */
 @Singleton
 class HistoricalCandleRepository @Inject constructor(
@@ -77,10 +77,13 @@ class HistoricalCandleRepository @Inject constructor(
             Timeframe.M30 -> "30m" to null
             Timeframe.M45 -> "15m" to Timeframe.M45
             Timeframe.H1 -> "1h" to null
+            Timeframe.M75 -> "15m" to Timeframe.M75
+            Timeframe.M125 -> "5m" to Timeframe.M125
             Timeframe.H4 -> "4h" to null
             Timeframe.D1 -> "1d" to null
             Timeframe.W1 -> "1w" to null
             Timeframe.MN1 -> "1M" to null
+            Timeframe.Q1 -> "1M" to Timeframe.Q1
         }
         val limit = if (resampleTo != null) 1000 else 600
         return withContext(Dispatchers.IO) {
@@ -117,10 +120,15 @@ class HistoricalCandleRepository @Inject constructor(
             Timeframe.M30 -> Triple("THIRTY_MINUTE", 90L, null)
             Timeframe.M45 -> Triple("FIFTEEN_MINUTE", 90L, Timeframe.M45)
             Timeframe.H1 -> Triple("ONE_HOUR", 180L, null)
+            // 75m and 125m are built from bars that divide them and start at 09:15. Angel One
+            // serves 15-minute history for up to 200 days and 5-minute for up to 100.
+            Timeframe.M75 -> Triple("FIFTEEN_MINUTE", 150L, Timeframe.M75)
+            Timeframe.M125 -> Triple("FIVE_MINUTE", 95L, Timeframe.M125)
             Timeframe.H4 -> Triple("ONE_HOUR", 365L, Timeframe.H4)
             Timeframe.D1 -> Triple("ONE_DAY", 730L, null)
             Timeframe.W1 -> Triple("ONE_DAY", 1900L, Timeframe.W1)
             Timeframe.MN1 -> Triple("ONE_DAY", 1900L, Timeframe.MN1)
+            Timeframe.Q1 -> Triple("ONE_DAY", 1990L, Timeframe.Q1)
         }
         val from = nowMillis - TimeUnit.DAYS.toMillis(days)
         return angel.fetchHistoricalCandles(instrument.symbol, interval, from, nowMillis, background).map { base ->

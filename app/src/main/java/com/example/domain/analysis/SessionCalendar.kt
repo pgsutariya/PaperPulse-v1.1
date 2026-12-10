@@ -57,6 +57,7 @@ object SessionCalendar {
     val IST: ZoneId = ZoneId.of("Asia/Kolkata")
     val NEW_YORK: ZoneId = ZoneId.of("America/New_York")
     private const val MINUTE = 60_000L
+    private const val DAY_MILLIS = 86_400_000L
 
     /**
      * Calendar zone that defines a "day"/"week"/"month" bar and a session key for this segment.
@@ -289,9 +290,19 @@ object SessionCalendar {
                     .withDayOfMonth(1)
                     .atStartOfDay(zone).toInstant().toEpochMilli()
             }
+            Timeframe.Q1 -> {
+                val zone = zoneFor(segment)
+                val date = Instant.ofEpochMilli(timestampMillis).atZone(zone).toLocalDate()
+                date.withDayOfMonth(1).minusMonths(((date.monthValue - 1) % 3).toLong())
+                    .atStartOfDay(zone).toInstant().toEpochMilli()
+            }
             else -> {
+                // Anchored at each day's open, not the epoch: a 75- or 125-minute bar does not
+                // divide a day, so an epoch anchor would start every session 15 or 65 minutes
+                // later than the day before. For bars that do divide a day (1m … 4H) this gives
+                // exactly the same buckets as before.
                 val dur = tf.durationMillis
-                val anchor = intradayAnchorMillis(segment)
+                val anchor = Math.floorDiv(timestampMillis, DAY_MILLIS) * DAY_MILLIS + intradayAnchorMillis(segment)
                 Math.floorDiv(timestampMillis - anchor, dur) * dur + anchor
             }
         }
