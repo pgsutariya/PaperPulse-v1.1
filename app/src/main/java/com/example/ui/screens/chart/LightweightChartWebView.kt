@@ -75,8 +75,9 @@ const val DEFAULT_CHART_TIME_ZONE = "Asia/Kolkata"
 private const val CHART_READY_TIMEOUT_MS = 8_000L
 
 /**
- * TradingView Lightweight Charts (v5, bundled in `app/src/main/assets`) in a WebView, with the
- * native canvas as an automatic fallback.
+ * The app's web chart — TradingView Lightweight Charts by default, or whichever [ChartLibrary] is
+ * chosen in Settings — in a WebView, with the native canvas as an automatic fallback. The page and
+ * every library live in `web/shared`, packaged as app assets and served as-is by the web app.
  *
  * The app moved off this WebView once before, because a WebView chart could come up black. So it
  * now keeps watching: if the page reports that it could not build a chart, never reports in at
@@ -122,6 +123,10 @@ fun LightweightChartWebView(
     webViewTestTag: String = "lightweight_chart_webview",
     /** Overrides the app theme's dark/light flag, for a screen that decides it differently. */
     isDarkTheme: Boolean? = null,
+    /** Instrument on screen, so drawings made with the Candlekit library are saved per symbol. */
+    symbol: String = "",
+    /** Which library draws the chart; Settings sets it app-wide through [LocalChartLibrary]. */
+    library: ChartLibrary = LocalChartLibrary.current,
     modifier: Modifier = Modifier
         .fillMaxWidth()
         .height(360.dp)
@@ -129,7 +134,15 @@ fun LightweightChartWebView(
     val isDark = isDarkTheme ?: LocalTradingColors.current.isDark
     val status by bridge.status.collectAsState()
 
-    if (status == ChartRenderStatus.FAILED) {
+    // Choosing another library in Settings deserves a fresh attempt even if the last one fell back
+    // to native. Only a *change* resets: resetting on the first run could land after the page had
+    // already reported ready and send a working chart to the native fallback eight seconds later.
+    val firstLibraryRun = remember(bridge) { mutableStateOf(true) }
+    LaunchedEffect(bridge, library) {
+        if (firstLibraryRun.value) firstLibraryRun.value = false else bridge.resetForNewPage()
+    }
+
+    if (library == ChartLibrary.NATIVE || status == ChartRenderStatus.FAILED) {
         NativeChartFallback(
             candles = candles,
             isDark = isDark,
@@ -222,8 +235,9 @@ fun LightweightChartWebView(
             appendLine(LightweightChartJsCommands.setMarkersJs(LightweightChartJsCommands.markersJson(overlays.markers)))
         }
     }
-    val appearanceScript = remember(isDark, chartStyle, logScale, magnetCrosshair, timeZoneId, watermark) {
+    val appearanceScript = remember(isDark, chartStyle, logScale, magnetCrosshair, timeZoneId, watermark, symbol) {
         buildString {
+            appendLine(LightweightChartJsCommands.setSymbolJs(symbol))
             appendLine(LightweightChartJsCommands.setThemeJs(isDark))
             appendLine(LightweightChartJsCommands.setTimeZoneJs(timeZoneId))
             appendLine(LightweightChartJsCommands.setChartStyleJs(chartStyle))
@@ -235,9 +249,10 @@ fun LightweightChartWebView(
 
     // The page registers with one bridge when it is created and reports only to that one. If the
     // caller hands over a different bridge, a fresh page is the only way it will ever hear "ready".
-    key(bridge) {
+    key(bridge, library) {
         LightweightChartWebViewSurface(
             bridge = bridge,
+            pageUrl = LightweightChartJsCommands.pageUrl(library),
             isDark = isDark,
             appearanceScript = appearanceScript,
             dataScript = dataScript,
@@ -256,6 +271,7 @@ fun LightweightChartWebView(
 @Composable
 private fun LightweightChartWebViewSurface(
     bridge: PaperPulseBridgeImpl,
+    pageUrl: String,
     isDark: Boolean,
     appearanceScript: String,
     dataScript: String,
@@ -383,7 +399,7 @@ private fun LightweightChartWebViewSurface(
                         return true
                     }
                 }
-                loadUrl("file:///android_asset/chart.html")
+                loadUrl(pageUrl)
                 webViewRef = this
             }
         }

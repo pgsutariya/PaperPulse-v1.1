@@ -101,6 +101,7 @@ fun GoChartingWebView(
             fitContentSignal = fitSignal,
             bridge = bridge,
             webViewTestTag = "gocharting_lightweight_chart",
+            symbol = symbol,
             isDarkTheme = isDarkTheme,
             modifier = Modifier
                 .fillMaxWidth()

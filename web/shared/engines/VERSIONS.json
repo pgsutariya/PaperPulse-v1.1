@@ -1,0 +1,22 @@
+{
+  "generatedBy": "tools/chart-vendor/build.mjs",
+  "versions": {
+    "lightweight-charts": "5.3.0",
+    "@getcandlekit/charts": "0.2.1",
+    "klinecharts": "10.1.1",
+    "openalgo-charts": "2.7.5",
+    "echarts": "6.1.0",
+    "uplot": "1.6.32",
+    "@tanstack/table-core": "9.3.1"
+  },
+  "files": {
+    "web/shared/lightweight-charts.standalone.production.js": 198600,
+    "web/shared/engines/candlekit.iife.js": 21442,
+    "web/shared/engines/klinecharts.iife.js": 244690,
+    "web/shared/engines/openalgo-charts.standalone.js": 631385,
+    "web/shared/engines/echarts.custom.iife.js": 629607,
+    "web/shared/engines/uplot.iife.min.js": 51081,
+    "web/shared/engines/uplot.min.css": 1857,
+    "web/vendor/tanstack-table-core.iife.js": 115275
+  }
+}

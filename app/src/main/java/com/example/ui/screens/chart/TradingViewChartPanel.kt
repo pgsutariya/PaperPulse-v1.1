@@ -179,6 +179,7 @@ fun TradingViewChartPanel(
                 fitContentSignal = fitNonce,
                 bridge = chartBridge,
                 webViewTestTag = "tradingview_lightweight_chart",
+                symbol = symbol,
                 modifier = Modifier.fillMaxSize()
             )
         }

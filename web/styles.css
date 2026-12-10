@@ -2379,3 +2379,55 @@ body {
 
 
 
+
+
+/* ---- Chart library (shared chart page in an iframe) ---------------------------------------- */
+.chart-engine-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: none;
+}
+
+/* ---- Settings ------------------------------------------------------------------------------ */
+.settings-card {
+  max-width: 760px;
+  margin: 16px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.2));
+  background: var(--panel, rgba(15, 23, 42, 0.6));
+}
+.settings-title { margin: 0 0 6px; font-size: 15px; }
+.chart-library-options { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+.chart-library-option {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.chart-library-option:hover { background: rgba(148, 163, 184, 0.08); }
+.chart-library-option input { margin-top: 3px; }
+.chart-library-option .cl-label { font-weight: 600; }
+.chart-library-option .cl-summary { font-size: 12px; opacity: 0.8; }
+.chart-library-option .cl-license { font-size: 11px; opacity: 0.55; }
+.chart-library-option .cl-failed { font-size: 11px; color: #f59e0b; }
+
+/* ---- Sortable, searchable tables (TanStack Table) ------------------------------------------ */
+.table-search {
+  min-width: 220px;
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.25));
+  background: transparent;
+  color: inherit;
+}
+th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+th.sortable::after { content: " ↕"; opacity: 0.3; font-size: 0.85em; }
+th.sortable.sort-asc::after { content: " ▲"; opacity: 0.85; }
+th.sortable.sort-desc::after { content: " ▼"; opacity: 0.85; }

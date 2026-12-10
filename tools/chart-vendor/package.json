@@ -1,0 +1,20 @@
+{
+  "name": "paperpulse-chart-vendor",
+  "private": true,
+  "description": "Builds the pinned third-party chart engines shipped to both the Android app and the web app. Run `npm ci && npm run build` here; outputs land in web/shared/engines.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@getcandlekit/charts": "0.2.1",
+    "@tanstack/table-core": "9.3.1",
+    "echarts": "6.1.0",
+    "esbuild": "0.28.2",
+    "klinecharts": "10.1.1",
+    "lightweight-charts": "5.3.0",
+    "openalgo-charts": "2.7.5",
+    "uplot": "1.6.32"
+  }
+}

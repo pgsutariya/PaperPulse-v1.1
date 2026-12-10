@@ -27,6 +27,7 @@ import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.TradingConfig
 import com.example.domain.notifications.NotificationPreferences
+import com.example.ui.screens.chart.ChartLibrary
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -298,6 +300,18 @@ class FeedSettingsViewModel @Inject constructor(
         viewModelScope.launch {
             prefsRepository.updateSignalNotificationsEnabled(enabled)
             _messages.emit(if (enabled) "Signal alerts enabled" else "Signal alerts muted")
+        }
+    }
+
+    /** The library that draws the app's web charts; see [ChartLibrary]. */
+    val chartLibrary: StateFlow<ChartLibrary> = prefsRepository.chartLibraryFlow
+        .map { ChartLibrary.fromStored(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChartLibrary.DEFAULT)
+
+    fun updateChartLibrary(library: ChartLibrary) {
+        viewModelScope.launch {
+            prefsRepository.updateChartLibrary(library.name)
+            _messages.emit("Charts now drawn with ${library.label}")
         }
     }
 
