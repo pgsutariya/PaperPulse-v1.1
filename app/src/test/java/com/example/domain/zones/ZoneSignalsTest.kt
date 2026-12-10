@@ -3,6 +3,7 @@ package com.example.domain.zones
 import com.example.domain.alerts.AlertCondition
 import com.example.domain.alerts.AlertConditionEvaluator
 import com.example.domain.alerts.AlertEvaluationContext
+import com.example.domain.alerts.AlertRuleCodec
 import com.example.domain.alerts.ZoneEntrySide
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderSide
@@ -149,6 +150,6 @@ class ZoneSignalsTest {
     @Test
     fun `zone-entry alert survives storage`() {
         val c = AlertCondition.ZoneEntry(ZoneEntrySide.SUPPLY, 6.5)
-        assertEquals(c, AlertConditionEvaluator.decodeCondition(AlertConditionEvaluator.encodeCondition(c)))
+        assertEquals(c, AlertRuleCodec.decodeCondition(AlertRuleCodec.encodeCondition(c)))
     }
 }
