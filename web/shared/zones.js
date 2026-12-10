@@ -306,17 +306,19 @@
     "1H": 60, "4H": 240, "1D": "D", "1W": "W", "1M": "M", "3M": "Q"
   };
 
-  function istParts(ms) {
-    const d = new Date(ms + IST_OFFSET_MIN * MINUTE);
+  /** Calendar date of [ms] in the session's zone: IST, or UTC for a 24x7 market. */
+  function localParts(ms, offsetMin) {
+    const d = new Date(ms + offsetMin * MINUTE);
     return { y: d.getUTCFullYear(), m: d.getUTCMonth(), d: d.getUTCDate(), dow: d.getUTCDay() };
   }
 
-  function istMidnight(y, m, d) {
-    return Date.UTC(y, m, d) - IST_OFFSET_MIN * MINUTE;
+  function localMidnight(y, m, d, offsetMin) {
+    return Date.UTC(y, m, d) - offsetMin * MINUTE;
   }
 
   /**
-   * Start of the bar holding [ms]. Intraday bars on a session market are anchored at that
+   * Start of the bar holding [ms]. Days, weeks, months and quarters follow the IST calendar,
+   * or UTC for a 24x7 market. Intraday bars on a session market are anchored at that
    * day's open, so a 75-minute bar starts at 09:15, 10:30, 11:45, 13:00 and 14:15 and a
    * 125-minute bar at 09:15, 11:20 and 13:25, every day. Anchoring to the epoch instead
    * would drift by 15 or 65 minutes a day, because a day is not a whole number of bars.
@@ -326,14 +328,15 @@
     const spec = TIMEFRAMES[tf];
     if (spec === undefined) throw new Error(`Unknown timeframe ${tf}`);
     if (spec === "D" || spec === "W" || spec === "M" || spec === "Q") {
-      const p = istParts(ms);
-      if (spec === "D") return istMidnight(p.y, p.m, p.d);
+      const off = session === "24x7" ? 0 : IST_OFFSET_MIN;
+      const p = localParts(ms, off);
+      if (spec === "D") return localMidnight(p.y, p.m, p.d, off);
       if (spec === "W") {
         const back = (p.dow + 6) % 7; // Monday = 0
-        return istMidnight(p.y, p.m, p.d - back);
+        return localMidnight(p.y, p.m, p.d - back, off);
       }
-      if (spec === "M") return istMidnight(p.y, p.m, 1);
-      return istMidnight(p.y, p.m - (p.m % 3), 1);
+      if (spec === "M") return localMidnight(p.y, p.m, 1, off);
+      return localMidnight(p.y, p.m - (p.m % 3), 1, off);
     }
     const dur = spec * MINUTE;
     const dayStart = Math.floor(ms / DAY) * DAY;

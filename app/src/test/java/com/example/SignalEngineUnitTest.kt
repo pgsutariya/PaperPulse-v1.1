@@ -365,7 +365,7 @@ class SignalEngineUnitTest {
         val completedDayRoll = aggregator.onTick(
             PriceTick("BTCUSDT", BigDecimal("92000.00"), t0 + Timeframe.D1.durationMillis + 60_000L, volume = 500L)
         )
-        val expectedRoll = Timeframe.entries.filter { !it.isSubMinute && it != Timeframe.W1 && it != Timeframe.MN1 }.toSet()
+        val expectedRoll = Timeframe.entries.filter { !it.isSubMinute && it != Timeframe.W1 && it != Timeframe.MN1 && it != Timeframe.Q1 }.toSet()
         assertEquals(expectedRoll, completedDayRoll.map { it.timeframe }.toSet())
         val stored = aggregator.getCandles("BTCUSDT")
         assertEquals(2, stored[Timeframe.M1]?.size)

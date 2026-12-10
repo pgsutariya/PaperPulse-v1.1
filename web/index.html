@@ -153,8 +153,12 @@
                 <button class="tf-btn" data-tf="1m">1m</button>
                 <button class="tf-btn active" data-tf="5m">5m</button>
                 <button class="tf-btn" data-tf="15m">15m</button>
+                <button class="tf-btn" data-tf="75m" title="75-minute bars: five per NSE session from 09:15">75m</button>
+                <button class="tf-btn" data-tf="125m" title="125-minute bars: three per NSE session from 09:15">125m</button>
                 <button class="tf-btn" data-tf="1H">1H</button>
                 <button class="tf-btn" data-tf="1D">1D</button>
+                <button class="tf-btn" data-tf="1W">1W</button>
+                <button class="tf-btn" data-tf="1M">1M</button>
               </div>
               <div class="tool-group">
                 <button class="btn btn-ghost btn-xs" id="chartZoomOutBtn" title="Zoom Out">−</button>
@@ -166,6 +170,8 @@
               </div>
               <label class="toggle-chip"><input type="checkbox" id="toggleEma" checked /> EMA 9/21/50</label>
               <label class="toggle-chip"><input type="checkbox" id="toggleVwap" checked /> VWAP</label>
+              <label class="toggle-chip" title="Demand and supply zones with pattern, score out of 7 and freshness"><input type="checkbox" id="toggleZones" /> D/S Zones</label>
+              <button class="btn btn-ghost btn-sm" id="chartMtfaBtn" title="Multi-timeframe analysis: location, trend and entry zone">MTFA</button>
               <button class="btn btn-ghost btn-sm" id="chartOptionChainBtn" title="Open Option Chain for this instrument">⛓ Option Chain</button>
               <button class="btn btn-buy btn-sm" id="chartBuyBtn">Buy</button>
               <button class="btn btn-sell btn-sm" id="chartSellBtn">Sell</button>
@@ -749,6 +755,31 @@
   </div>
 
   <!-- ORDER TICKET MODAL -->
+  <div class="modal-backdrop" id="mtfaModalBackdrop" aria-hidden="true">
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="mtfaModalTitle">
+      <div class="modal-header">
+        <div>
+          <h3 id="mtfaModalTitle">Multi-timeframe analysis</h3>
+          <div class="modal-sub" id="mtfaModalSub">Higher timeframe for location, middle for trend, lower for the entry zone.</div>
+        </div>
+        <button class="icon-close" id="closeMtfaModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="mtfa-field">
+          <span class="mtfa-label">Timeframes</span>
+          <div class="mtfa-chips" id="mtfaPresetChips" role="radiogroup" aria-label="Timeframe preset"></div>
+        </div>
+        <div class="mtfa-field">
+          <span class="mtfa-label">Scan side</span>
+          <div class="mtfa-chips" id="mtfaSideChips" role="radiogroup" aria-label="Scan side"></div>
+        </div>
+        <button class="btn btn-primary" id="mtfaRunBtn">Analyse</button>
+        <div class="mtfa-status" id="mtfaStatus" aria-live="polite"></div>
+        <div class="mtfa-report" id="mtfaReport" hidden></div>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="orderModalBackdrop" aria-hidden="true">
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="orderModalTitle">
       <div class="modal-header">
@@ -1148,7 +1179,9 @@
   <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
   <!-- TanStack Table v9 (MIT), bundled by tools/chart-vendor: sorting and search for Orders and Journal. -->
   <script src="./vendor/tanstack-table-core.iife.js"></script>
+  <script src="./shared/zones.js"></script>
   <script src="./strategy.js"></script>
   <script src="./app.js"></script>
+  <script src="./mtfa-ui.js"></script>
 </body>
 </html>

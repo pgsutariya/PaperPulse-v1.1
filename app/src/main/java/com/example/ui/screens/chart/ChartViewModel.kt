@@ -96,6 +96,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.domain.zones.MtfaEngine
+import com.example.domain.zones.MtfaPreset
+import com.example.domain.zones.MtfaReport
+import com.example.domain.zones.MtfaSide
 import java.math.BigDecimal
 import java.math.RoundingMode
 import javax.inject.Inject
@@ -998,6 +1002,62 @@ class ChartViewModel @Inject constructor(
                 onFailure = { AiUiState.Error(it.message ?: "AI chart analysis failed.") }
             )
         }
+    }
+
+    // ---------------------------------------------------------------- D/S zones and MTFA
+
+    private val _sdZonesOn = MutableStateFlow(false)
+
+    /** Whether the demand/supply zone overlay (pattern, score out of 7, freshness) is drawn. */
+    val sdZonesOn: StateFlow<Boolean> = _sdZonesOn.asStateFlow()
+
+    fun toggleSdZones() {
+        _sdZonesOn.update { !it }
+    }
+
+    private val _mtfa = MutableStateFlow(MtfaUiState())
+    val mtfa: StateFlow<MtfaUiState> = _mtfa.asStateFlow()
+    private var mtfaJob: Job? = null
+
+    /**
+     * Loads exchange history for the preset's three timeframes and runs the analysis. Frames
+     * that only hold the simulator's warm-up candles are refused rather than analysed: a
+     * verdict on made-up bars would look real and mean nothing.
+     */
+    fun runMtfa(preset: MtfaPreset, side: MtfaSide) {
+        mtfaJob?.cancel()
+        val sym = symbol
+        _mtfa.value = MtfaUiState(preset = preset, side = side, running = true, symbol = sym)
+        mtfaJob = viewModelScope.launch {
+            val failures = ArrayList<String>()
+            val lists = preset.frames.map { tf ->
+                signalRepository.loadHistory(sym, tf).onFailure { e ->
+                    failures += "${MtfaEngine.frameLabel(tf)}: ${e.message ?: e.javaClass.simpleName}"
+                }
+                tf to signalRepository.getRecentCandles(sym, tf)
+            }
+            val missing = lists.filter { (tf, _) -> !signalRepository.hasRealHistory(sym, tf) }.map { MtfaEngine.frameLabel(it.first) }
+            if (missing.isNotEmpty()) {
+                _mtfa.value = MtfaUiState(
+                    preset = preset,
+                    side = side,
+                    symbol = sym,
+                    error = "No exchange history for ${missing.joinToString(", ")} on $sym. " +
+                        "Connect a data feed in Feed Settings, then run it again." +
+                        (failures.firstOrNull()?.let { " ($it)" } ?: "")
+                )
+                return@launch
+            }
+            val report = withContext(Dispatchers.Default) {
+                MtfaEngine.run(preset, lists[0].second, lists[1].second, lists[2].second, side)
+            }
+            _mtfa.value = MtfaUiState(preset = preset, side = side, symbol = sym, report = report)
+        }
+    }
+
+    fun clearMtfa() {
+        mtfaJob?.cancel()
+        _mtfa.update { it.copy(running = false, report = null, error = null) }
     }
 
     fun setTimeframe(tf: Timeframe) {
@@ -1946,3 +2006,13 @@ class ChartViewModel @Inject constructor(
         private const val REFRESH_MS = 4_000L
     }
 }
+
+/** State of the multi-timeframe analysis sheet. */
+data class MtfaUiState(
+    val preset: MtfaPreset = MtfaPreset.DIT,
+    val side: MtfaSide = MtfaSide.BOTH,
+    val running: Boolean = false,
+    val symbol: String = "",
+    val report: MtfaReport? = null,
+    val error: String? = null
+)

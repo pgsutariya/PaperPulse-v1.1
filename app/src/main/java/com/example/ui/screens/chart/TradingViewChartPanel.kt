@@ -52,6 +52,8 @@ fun TradingViewChartPanel(
     modifier: Modifier = Modifier,
     tradeOverlayLines: List<ChartTradeOverlayLine> = emptyList(),
     camarillaLevels: CamarillaLevels? = null,
+    /** Demand/supply zone boxes (D/S Zones toggle), drawn by either renderer. */
+    sdZoneBoxes: List<ChartZoneBoxSpec> = emptyList(),
     fibonacciLevels: FibonacciLevels? = null,
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     trendikaterrTtc: TrendikaterrTtcResult? = null
@@ -167,6 +169,7 @@ fun TradingViewChartPanel(
                 showSma20 = overlays.sma20,
                 showVolume = overlays.volume,
                 tradeLines = mappedTradeLines,
+                zoneBoxes = sdZoneBoxes,
                 camarillaLevels = if (overlays.camarillaLevels) camarillaLevels else null,
                 fibonacciLevels = if (overlays.fibonacciLevels) fibonacciLevels else null,
                 engineeredLiquidity = if (overlays.engineeredLiquidity) engineeredLiquidity else null,
