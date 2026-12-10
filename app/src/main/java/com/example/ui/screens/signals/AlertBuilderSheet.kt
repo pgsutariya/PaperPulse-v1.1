@@ -50,6 +50,7 @@ import com.example.domain.alerts.IndicatorRef
 import com.example.domain.alerts.IndicatorType
 import com.example.domain.alerts.Op
 import com.example.domain.alerts.ScanScope
+import com.example.domain.alerts.ZoneEntrySide
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderSide
 import com.example.domain.pattern.PatternType
@@ -65,6 +66,7 @@ private enum class ConditionKind(val label: String) {
     DELTA_THRESHOLD("Delta Threshold"),
     PRICE_CROSS("Price Cross"),
     PATTERN("Pattern Detected"),
+    ZONE_ENTRY("D/S Zone Entry"),
     CUSTOM_DSL("Custom DSL")
 }
 
@@ -99,7 +101,7 @@ private val BUILDER_INDICATORS = listOf(
 /**
  * Material 3 declarative Alert Rule Builder bottom sheet.
  *
- * Supports all 6 [AlertCondition] types, scope selection, timeframe selection, and config-only
+ * Supports all 7 [AlertCondition] types, scope selection, timeframe selection, and config-only
  * actions (In-App Notification, Scanner Signal, and OpenAlgo-compatible HTTP POST webhook).
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -124,6 +126,8 @@ fun AlertBuilderSheet(
     var thresholdText by remember { mutableStateOf("70") }
     var selectedPattern by remember { mutableStateOf(PatternType.BLOCK) }
     var customExpression by remember { mutableStateOf("RSI(14) > 65 AND CLOSE > EMA(20)") }
+    var zoneSide by remember { mutableStateOf(ZoneEntrySide.ANY) }
+    var zoneMinScore by remember { mutableStateOf("5") }
 
     var timeframe by remember { mutableStateOf(Timeframe.M5) }
     var scopeKind by remember { mutableStateOf(ScopeKind.WATCHLIST) }
@@ -308,6 +312,34 @@ fun AlertBuilderSheet(
                     }
                 }
 
+                ConditionKind.ZONE_ENTRY -> {
+                    Text(
+                        "Fires when a closed candle's body reaches the proximal line of a fresh or once-tested zone. " +
+                            "Needs real exchange history on the chosen timeframe.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(ZoneEntrySide.DEMAND to "Demand", ZoneEntrySide.SUPPLY to "Supply", ZoneEntrySide.ANY to "Either").forEach { (side, label) ->
+                            FilterChip(
+                                selected = zoneSide == side,
+                                onClick = { zoneSide = side },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("alert_builder_zone_${side.name.lowercase(Locale.US)}")
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = zoneMinScore,
+                        onValueChange = { zoneMinScore = it; validationError = null },
+                        label = { Text("Minimum zone score (0–7)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("alert_builder_zone_min_score")
+                    )
+                }
+
                 ConditionKind.CUSTOM_DSL -> {
                     OutlinedTextField(
                         value = customExpression,
@@ -478,7 +510,9 @@ fun AlertBuilderSheet(
                             direction = crossDirection,
                             thresholdText = thresholdText,
                             pattern = selectedPattern,
-                            customExpression = customExpression
+                            customExpression = customExpression,
+                            zoneSide = zoneSide,
+                            zoneMinScore = zoneMinScore
                         ).getOrElse { err ->
                             validationError = err.message
                             return@Button
@@ -626,7 +660,9 @@ private fun buildCondition(
     direction: CrossDirection,
     thresholdText: String,
     pattern: PatternType,
-    customExpression: String
+    customExpression: String,
+    zoneSide: ZoneEntrySide = ZoneEntrySide.ANY,
+    zoneMinScore: String = "5"
 ): Result<AlertCondition> = when (kind) {
     ConditionKind.INDICATOR_CROSS -> Result.success(AlertCondition.IndicatorCross(ind1, ind2, direction))
     ConditionKind.INDICATOR_THRESHOLD -> {
@@ -646,6 +682,14 @@ private fun buildCondition(
         Result.success(AlertCondition.PriceCross(bd, direction))
     }
     ConditionKind.PATTERN -> Result.success(AlertCondition.PatternDetected(pattern))
+    ConditionKind.ZONE_ENTRY -> {
+        val score = zoneMinScore.trim().toDoubleOrNull()
+        if (score == null || score < 0.0 || score > 7.0) {
+            Result.failure(IllegalArgumentException("Minimum zone score must be between 0 and 7."))
+        } else {
+            Result.success(AlertCondition.ZoneEntry(zoneSide, score))
+        }
+    }
     ConditionKind.CUSTOM_DSL -> {
         AlertConditionEvaluator.validateCustomExpression(customExpression).map {
             AlertCondition.Custom(customExpression.trim())

@@ -683,7 +683,114 @@
     };
   }
 
+  // ---------------------------------------------------------------- signals
+  // JS twins of ZoneSignals.kt and evaluators/ZoneSignalEvaluators.kt.
+
+  /** Zones the last candle has just retested (body at the proximal line), best first. */
+  function latestRetests(candles, maxPriorTests) {
+    const maxPrior = Number.isFinite(maxPriorTests) ? maxPriorTests : 1;
+    if (!candles || candles.length < 10) return [];
+    const last = candles.length - 1;
+    return detectZones(candles, { maxTests: maxPrior + 1 })
+      .filter((z) => z.lastTestIndex === last)
+      .map((z) => {
+        const prior = Math.max(0, z.tests - 1);
+        return { zone: z, priorTests: prior, scoreBefore: freshnessPoints(prior) + z.score.legOut + z.score.base };
+      })
+      .sort((a, b) => b.scoreBefore - a.scoreBefore || b.zone.startTime - a.zone.startTime);
+  }
+
+  function stillTradeable(long, ltp, entry, stop, risk) {
+    return long ? ltp > stop && ltp < entry + risk : ltp < stop && ltp > entry - risk;
+  }
+
+  const MIN_RETEST_SCORE = 5;
+
+  /**
+   * D/S Zone retest: plans = [{ tf, preset, frames: { htf, itf, ltf } }] in priority order.
+   * Fires on the first retest of a zone that scored ≥ 5/7 fresh, when MTFA on the preset rates
+   * that side Strong or Moderate and price is still between the stop and 1R past the entry.
+   */
+  function zoneRetestSignal(plans, ltp) {
+    if (!(ltp > 0)) return null;
+    for (const plan of plans) {
+      const f = plan.frames;
+      if (!f || !f.htf || !f.itf || !f.ltf) continue;
+      const hit = latestRetests(f.ltf, 0).find((h) => h.scoreBefore >= MIN_RETEST_SCORE);
+      if (!hit) continue;
+      const z = hit.zone;
+      const side = z.kind === "demand" ? "buy" : "short";
+      const report = runMtfa(plan.preset, f, side);
+      if (report.verdict !== "Strong" && report.verdict !== "Moderate") continue;
+      const p = tradePlan(z, 2);
+      const long = p.side === "BUY";
+      if (!stillTradeable(long, ltp, p.entry, p.stop, p.risk)) continue;
+      const sign = long ? 1 : -1;
+      return {
+        strategy: "DS_ZONE_RETEST",
+        direction: long ? "LONG" : "SHORT",
+        tf: plan.tf,
+        preset: plan.preset,
+        zoneStart: z.startTime,
+        entry: p.entry,
+        stop: p.stop,
+        t1: p.entry + sign * 2 * p.risk,
+        t2: p.entry + sign * 3 * p.risk,
+        rr: 2,
+        confidence: report.verdict === "Strong" && hit.scoreBefore >= 6 ? "HIGH" : "MEDIUM",
+        reasons: [
+          `First retest of a fresh ${z.pattern} ${z.context} ${z.kind} zone on ${plan.tf} (${formatScore(hit.scoreBefore)}/7 when fresh)`,
+          `Zone ${fmt(Math.min(z.proximal, z.distal))}–${fmt(Math.max(z.proximal, z.distal))}; stop beyond the distal line`,
+          `MTFA ${plan.preset}: ${report.verdict}`
+        ].concat(report.steps.slice(0, 2).map((st) => `${st.title}: ${st.label}`))
+      };
+    }
+    return null;
+  }
+
+  /**
+   * MTFA setup: candidates = [{ preset, frames }]. Fires on a Strong read (either side) with
+   * price still between the stop and 1R past the entry; the best-scoring preset wins.
+   */
+  function mtfaSetupSignal(candidates, ltp) {
+    if (!(ltp > 0)) return null;
+    let best = null;
+    for (const c of candidates) {
+      const f = c.frames;
+      if (!f || !f.htf || !f.itf || !f.ltf) continue;
+      const r = runMtfa(c.preset, f, "both");
+      if (r.verdict !== "Strong" || !r.levels) continue;
+      const long = r.side === "buy";
+      if (!stillTradeable(long, ltp, r.levels.entry, r.levels.stop, r.levels.risk)) continue;
+      if (!best || r.points > best.r.points) best = { preset: c.preset, r };
+    }
+    if (!best) return null;
+    const r = best.r;
+    const l = r.levels;
+    const long = r.side === "buy";
+    const sign = long ? 1 : -1;
+    return {
+      strategy: "MTFA_SETUP",
+      direction: long ? "LONG" : "SHORT",
+      tf: r.frames[2],
+      preset: best.preset,
+      zoneStart: r.zone.startTime,
+      entry: l.entry,
+      stop: l.stop,
+      t1: l.target,
+      t2: l.rr >= 2 ? l.entry + sign * 3 * l.risk : l.target,
+      rr: l.rr,
+      confidence: r.coinciding !== "Non-coinciding" && l.rr >= 2 ? "HIGH" : "MEDIUM",
+      reasons: [`MTFA ${best.preset} (${r.frames.join(" → ")}): Strong ${long ? "buy" : "short"}`, r.reason]
+        .concat(r.steps.map((st) => `${st.title}: ${st.label}`))
+        .concat(r.warnings.slice(0, 2).map((w) => `Caution: ${w}`))
+    };
+  }
+
   return {
+    latestRetests: latestRetests,
+    zoneRetestSignal: zoneRetestSignal,
+    mtfaSetupSignal: mtfaSetupSignal,
     classify: classify,
     detectZones: detectZones,
     zoneLabel: zoneLabel,

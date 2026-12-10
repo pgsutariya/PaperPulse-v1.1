@@ -1415,8 +1415,117 @@
       }
     });
 
-    activeSignals = nextSignals.sort((a, b) => b.confidence - a.confidence);
+    const now = Date.now();
+    const zoneLive = Array.from(zoneSignals.values()).filter((z) => z.expiresAt > now && !resolvedZoneSignalIds.has(z.id));
+    activeSignals = nextSignals.concat(zoneLive).sort((a, b) => b.confidence - a.confidence);
     evaluateSignalOutcomes();
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // D/S Zone retest and MTFA setup signals (shared/zones.js). They need 15m, 75m and daily history,
+  // so they run in their own background loop, only on real exchange history: Binance for crypto,
+  // Angel One for NSE/BSE while logged in. Never on the simulator's seeded candles.
+  // ---------------------------------------------------------------------------------------------
+  const zoneSignals = new Map(); // `${symbol}_${kind}` → signal
+  const resolvedZoneSignalIds = new Set();
+  const zoneHistory = new Map(); // `${symbol}_${tf}` → { at, candles }
+  const ZONE_TTL_MS = { "15m": 5 * 60000, "75m": 15 * 60000, "1D": 60 * 60000 };
+  const ZONE_TF_MS = { "15m": 15 * 60000, "75m": 75 * 60000, "1D": 86400000 };
+  const ZONE_SIGNAL_LIFE_MS = { "15m": 3 * 3600000, "75m": 24 * 3600000, "1D": 5 * 86400000 };
+  let zoneScanBusy = false;
+
+  /** Closed bars only: a retest "on the last candle" must not be half a candle. */
+  async function zoneFrame(inst, tf) {
+    const key = `${inst.symbol}_${tf}`;
+    const cached = zoneHistory.get(key);
+    if (cached && Date.now() - cached.at < ZONE_TTL_MS[tf]) return cached.candles;
+    let candles = null;
+    try {
+      candles = await fetchHistoryCandles(inst, tf);
+    } catch (_) {}
+    if (candles) {
+      const now = Date.now();
+      candles = candles.filter((c) => c.time + ZONE_TF_MS[tf] <= now);
+    }
+    zoneHistory.set(key, { at: Date.now(), candles });
+    return candles;
+  }
+
+  function upsertZoneSignal(inst, kind, s) {
+    if (!s) return; // an existing signal stays until it hits a level or expires
+    const key = `${inst.symbol}_${kind}`;
+    const id = `${kind.toLowerCase()}_${inst.symbol}_${s.tf}_${s.zoneStart}_${s.direction}`;
+    if (resolvedZoneSignalIds.has(id)) return;
+    const prev = zoneSignals.get(key);
+    if (prev && prev.id === id) return;
+    const tick = inst.tickSize;
+    const sig = {
+      id,
+      symbol: inst.symbol,
+      name: inst.name,
+      segment: inst.segment,
+      category: inst.category,
+      lotSize: inst.lotSize,
+      strategy: kind === "DSZONE" ? "D/S Zone Retest" : `MTFA ${s.preset} Setup`,
+      isBtst: false,
+      zoneKind: kind,
+      direction: s.direction,
+      confidence: s.confidence === "HIGH" ? 85 : 72,
+      entry: roundTick(s.entry, tick),
+      sl: roundTick(s.stop, tick),
+      t1: roundTick(s.t1, tick),
+      t2: roundTick(s.t2, tick),
+      reasons: s.reasons,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + (ZONE_SIGNAL_LIFE_MS[s.tf] || 3 * 3600000),
+    };
+    zoneSignals.set(key, sig);
+    activeSignals = activeSignals
+      .filter((x) => !(x.zoneKind === kind && x.symbol === inst.symbol))
+      .concat([sig])
+      .sort((a, b) => b.confidence - a.confidence);
+    showToast(`${sig.strategy}: ${sig.direction} ${sig.symbol} @ ${fmtPrice(sig.entry, inst.currency)}`, "info");
+    sendBrowserNotification(`${sig.strategy}: ${sig.direction} ${sig.symbol}`,
+      `Entry ${fmtPrice(sig.entry, inst.currency)} | T1 ${fmtPrice(sig.t1, inst.currency)} | SL ${fmtPrice(sig.sl, inst.currency)}`, true);
+    if (currentTab === "signals") renderSignals();
+  }
+
+  async function scanZoneSignals() {
+    if (!Zones || zoneScanBusy) return;
+    zoneScanBusy = true;
+    try {
+      for (const inst of market.values()) {
+        if (inst.underlyingSym) continue;
+        // Indian instruments only through Angel One: the public relays rarely answer, and each
+        // failure costs a timeout.
+        if (!(inst.binanceSym || (angelRef(inst) && angelLive()))) continue;
+        const d1 = await zoneFrame(inst, "1D");
+        const m75 = d1 ? await zoneFrame(inst, "75m") : null;
+        const m15 = m75 ? await zoneFrame(inst, "15m") : null;
+        if (!d1 || !m75 || !m15) continue;
+        const session = inst.binanceSym ? "24x7" : "NSE";
+        const w1 = Zones.resample(d1, "1W", session);
+        const mn = Zones.resample(d1, "1M", session);
+        const dit = { htf: d1, itf: m75, ltf: m15 };
+        const wit = { htf: w1, itf: d1, ltf: m75 };
+        const mit = { htf: mn, itf: w1, ltf: d1 };
+        const ltp = inst.ltp;
+        upsertZoneSignal(inst, "DSZONE", Zones.zoneRetestSignal([
+          { tf: "15m", preset: "DIT", frames: dit },
+          { tf: "75m", preset: "WIT", frames: wit },
+          { tf: "1D", preset: "MIT", frames: mit },
+        ], ltp));
+        upsertZoneSignal(inst, "MTFA", Zones.mtfaSetupSignal([
+          { preset: "DIT", frames: dit },
+          { preset: "WIT", frames: wit },
+          { preset: "MIT", frames: mit },
+        ], ltp));
+      }
+    } catch (e) {
+      console.warn("Zone signal scan:", e && e.message);
+    } finally {
+      zoneScanBusy = false;
+    }
   }
 
   // Live monitor: Remove active signals immediately upon SL / Target hit or Expiry, and track accuracy
@@ -1449,6 +1558,10 @@
       }
 
       if (outcome) {
+        if (sig.zoneKind) {
+          resolvedZoneSignalIds.add(sig.id);
+          zoneSignals.delete(`${sig.symbol}_${sig.zoneKind}`);
+        }
         const record = {
           id: sig.id,
           symbol: sig.symbol,
@@ -4081,6 +4194,7 @@
     renderAngelStatus();
     pollAngelQuotes();
     loadRealCandlesForChart(currentChartSymbol, currentTf);
+    scanZoneSignals();
   }
 
   async function connectAngel() {
@@ -7040,6 +7154,10 @@
       scanSignals(true);
       if (currentTab === "signals") renderSignals();
     }, 25000);
+
+    // Zone and MTFA signals: history is cached per timeframe, so a pass after the first is cheap.
+    setTimeout(scanZoneSignals, 8000);
+    setInterval(scanZoneSignals, 60000);
   }
 
   if (document.readyState === "loading") {

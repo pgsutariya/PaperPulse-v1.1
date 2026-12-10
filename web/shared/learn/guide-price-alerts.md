@@ -17,7 +17,8 @@ For more than a price level, the **Alert Scanner** in Signals builds rules such 
 - price crossing a level;
 - one indicator crossing another, or crossing a value;
 - order-flow delta beyond a threshold;
-- a chart pattern being detected.
+- a chart pattern being detected;
+- **price entering a D/S zone**: a closed candle's body reaching the proximal line of a demand or supply zone, with a minimum score you choose (real exchange history only).
 
 Each rule can show an in-app notification, emit a paper-trading signal, or call a webhook, for one stock, the watchlist or all instruments.
 

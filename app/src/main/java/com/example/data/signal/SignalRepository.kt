@@ -611,7 +611,8 @@ class SignalRepository @Inject constructor(
             instrumentType = instrument.type,
             astroFilterConfig = _astroFilterConfig.value,
             calibrationConfig = _calibrationConfig.value,
-            rsiFilterConfig = _rsiFilterConfig.value
+            rsiFilterConfig = _rsiFilterConfig.value,
+            realHistory = Timeframe.entries.filter { candleAggregator.hasRealHistory(instrument.symbol, it) }.toSet()
         )
         val generated = signalEngine.evaluate(context)
         if (generated.isEmpty()) return

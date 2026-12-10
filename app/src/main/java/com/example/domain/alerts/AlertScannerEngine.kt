@@ -31,6 +31,7 @@ class AlertScannerEngine(
     private val depthCapabilityProvider: (MarketSegment) -> DepthCapability,
     private val hasRealDeltaProvider: (MarketSegment) -> Boolean,
     private val patternLookup: (symbol: String, timeframe: Timeframe) -> Set<PatternType> = { _, _ -> emptySet() },
+    private val realHistoryLookup: (symbol: String, timeframe: Timeframe) -> Boolean = { _, _ -> true },
     private val webhookDispatcher: AlertWebhookDispatcher? = null,
     private val nowMillisProvider: () -> Long = { System.currentTimeMillis() },
     private val rsiFilterConfigProvider: () -> RsiScannerFilterConfig = { RsiScannerFilterConfig() }
@@ -114,7 +115,8 @@ class AlertScannerEngine(
             closedCandles = closedCandles,
             depthCapability = depthCapabilityProvider(segment),
             hasRealDelta = hasRealDeltaProvider(segment),
-            detectedPatterns = patternLookup(canonicalSymbol, timeframe)
+            detectedPatterns = patternLookup(canonicalSymbol, timeframe),
+            hasRealHistory = realHistoryLookup(symbol, timeframe)
         )
 
         val triggeredEvents = mutableListOf<AlertEvent>()

@@ -120,7 +120,9 @@ enum class SignalStrategy(val label: String, val shortLabel: String) {
     QUANT_DESK_ALPHA("Quant Multi-Factor Alpha", "QUANT ALPHA"),
     GROWTHVISTA_CONFLUENCE("Growthvista Multi-MA & Confluence", "GROWTHVISTA"),
     ASTRO_CYCLE("Astro Cycle + Price Action Confluence", "ASTRO"),
-    AMD_POC_RETEST("AMD + FRVP POC Retest + Delta", "AMD POC");
+    AMD_POC_RETEST("AMD + FRVP POC Retest + Delta", "AMD POC"),
+    DS_ZONE_RETEST("D/S Zone Retest (fresh zone + MTFA)", "DS ZONE"),
+    MTFA_SETUP("MTFA Strong Setup (location + trend + zone)", "MTFA");
 
     /** Suggested paper-trading product for this strategy family. */
     val prefersCarryForward: Boolean
@@ -270,7 +272,12 @@ data class SignalContext(
     val instrumentType: com.example.domain.model.InstrumentType = com.example.domain.model.InstrumentType.STOCK,
     val astroFilterConfig: AstroTrendFilterConfig = AstroTrendFilterConfig(),
     val calibrationConfig: StrategyCalibrationConfig = StrategyCalibrationConfig(),
-    val rsiFilterConfig: RsiScannerFilterConfig = RsiScannerFilterConfig()
+    val rsiFilterConfig: RsiScannerFilterConfig = RsiScannerFilterConfig(),
+    /**
+     * Timeframes whose candles are real exchange history rather than the simulator's warm-up
+     * bars. Zone and MTFA signals run only on these; the default (none) keeps them silent.
+     */
+    val realHistory: Set<Timeframe> = emptySet()
 ) {
     /**
      * Indicator series shared across the evaluators reading this context.

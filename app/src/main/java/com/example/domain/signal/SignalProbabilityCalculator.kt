@@ -29,6 +29,9 @@ object SignalProbabilityCalculator {
         SignalStrategy.ASTRO_CYCLE -> 62.0
         SignalStrategy.AMD_POC_RETEST -> 67.0
         SignalStrategy.EMA50_RSI_MACD -> 61.0
+        // New strategies start mid-table until their own resolved history moves the estimate.
+        SignalStrategy.DS_ZONE_RETEST,
+        SignalStrategy.MTFA_SETUP -> 60.0
         SignalStrategy.ASR_TRADING -> 60.0
         SignalStrategy.NCL_TRADING -> 60.0
         SignalStrategy.EMA_50_200_SWING,

@@ -57,6 +57,7 @@ object AlertConditionEvaluator {
             is AlertCondition.DeltaThreshold -> evaluateDeltaThreshold(condition, candles)
             is AlertCondition.PriceCross -> evaluatePriceCross(condition, candles)
             is AlertCondition.PatternDetected -> evaluatePattern(condition, context)
+            is AlertCondition.ZoneEntry -> evaluateZoneEntry(condition, context)
             is AlertCondition.Custom -> evaluateCustomDsl(condition.expression, candles)
         }
     }
@@ -181,6 +182,39 @@ object AlertConditionEvaluator {
             "Pattern ${condition.patternType.shortLabel} not active"
         }
         return AlertEvaluationResult(triggered = hit, conditionSnapshot = snapshot, suggestedSide = side)
+    }
+
+    private fun evaluateZoneEntry(
+        condition: AlertCondition.ZoneEntry,
+        context: AlertEvaluationContext
+    ): AlertEvaluationResult {
+        if (!context.hasRealHistory) {
+            return AlertEvaluationResult(
+                triggered = false,
+                conditionSnapshot = condition.describe(),
+                blockedReason = "Zone alerts need real exchange history on ${context.timeframe.label}."
+            )
+        }
+        val hit = com.example.domain.zones.ZoneSignals.latestRetests(context.closedCandles, maxPriorTests = 1)
+            .filter { it.scoreBefore >= condition.minScore }
+            .firstOrNull {
+                when (condition.side) {
+                    ZoneEntrySide.DEMAND -> it.zone.isDemand
+                    ZoneEntrySide.SUPPLY -> !it.zone.isDemand
+                    ZoneEntrySide.ANY -> true
+                }
+            }
+            ?: return AlertEvaluationResult(triggered = false, conditionSnapshot = "No ${condition.side.label} zone entered on ${context.timeframe.label}")
+        val z = hit.zone
+        val snapshot = "Entered ${z.pattern.label} ${if (z.isDemand) "demand" else "supply"} zone " +
+            "${fmt(z.bottom)}–${fmt(z.top)} " +
+            "(${com.example.domain.zones.SupplyDemandZones.formatScore(hit.scoreBefore)}/7, " +
+            "${if (hit.priorTests == 0) "first retest" else "second test"}) on ${context.timeframe.label}"
+        return AlertEvaluationResult(
+            triggered = true,
+            conditionSnapshot = snapshot,
+            suggestedSide = if (z.isDemand) OrderSide.BUY else OrderSide.SELL
+        )
     }
 
     private fun evaluateCustomDsl(expression: String, candles: List<Candle>): AlertEvaluationResult {
@@ -408,6 +442,11 @@ object AlertRuleCodec {
                 kind = "PATTERN_DETECTED",
                 patternType = condition.patternType.name
             )
+            is AlertCondition.ZoneEntry -> ConditionDto(
+                kind = "ZONE_ENTRY",
+                direction = condition.side.name,
+                value = condition.minScore.toString()
+            )
             is AlertCondition.Custom -> ConditionDto(
                 kind = "CUSTOM",
                 expression = condition.expression
@@ -448,6 +487,10 @@ object AlertRuleCodec {
             )
             "PATTERN_DETECTED" -> AlertCondition.PatternDetected(
                 patternType = PatternType.valueOf(dto.patternType ?: PatternType.BLOCK.name)
+            )
+            "ZONE_ENTRY" -> AlertCondition.ZoneEntry(
+                side = ZoneEntrySide.entries.firstOrNull { it.name == dto.direction } ?: ZoneEntrySide.ANY,
+                minScore = dto.value?.toDoubleOrNull() ?: 5.0
             )
             else -> AlertCondition.Custom(dto.expression.orEmpty())
         }

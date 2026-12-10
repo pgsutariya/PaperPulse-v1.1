@@ -69,6 +69,7 @@ class AlertScannerService @Inject constructor(
         patternLookup = { sym, tf ->
             latestPatternsByKey.value["${sym.uppercase(Locale.US)}|${tf.name}"].orEmpty()
         },
+        realHistoryLookup = { sym, tf -> candleAggregator.hasRealHistory(sym, tf) },
         webhookDispatcher = webhookDispatcher,
         rsiFilterConfigProvider = { _rsiFilterConfig.value }
     )

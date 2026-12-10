@@ -29,6 +29,8 @@ import com.example.domain.signal.evaluators.ReversalConfluenceEvaluator
 import com.example.domain.signal.evaluators.ScalpStrategyEvaluator
 import com.example.domain.signal.evaluators.SwigHybridEvaluator
 import com.example.domain.signal.evaluators.SwingHeikinAshiEvaluator
+import com.example.domain.signal.evaluators.DsZoneRetestEvaluator
+import com.example.domain.signal.evaluators.MtfaSetupEvaluator
 import java.math.BigDecimal
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -43,6 +45,8 @@ class CompositeSignalEngine(
     constructor() : this(
         listOf(
             AmdPocRetestEvaluator(),
+            DsZoneRetestEvaluator(),
+            MtfaSetupEvaluator(),
             GrowthvistaConfluenceSignalEvaluator(),
             QuantDeskAlphaEvaluator(),
             DoubleConfirmationEvaluator(),
