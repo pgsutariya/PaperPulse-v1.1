@@ -345,7 +345,7 @@ object TradingCalculators {
         val nf = java.text.NumberFormat.getNumberInstance(java.util.Locale.forLanguageTag("en-IN"))
         nf.minimumFractionDigits = 2
         nf.maximumFractionDigits = 2
-        return "₹" + nf.format(v)
+        return (if (v < 0) "-" else "") + "₹" + nf.format(kotlin.math.abs(v))
     }
 
     fun planText(p: TradePlanResult, writtenAt: java.time.Instant = java.time.Instant.now()): String = buildString {

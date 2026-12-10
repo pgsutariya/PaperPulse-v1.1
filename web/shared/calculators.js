@@ -252,7 +252,9 @@
     return out;
   }
 
-  const money = (v) => (fin(v) ? `₹${v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—");
+  const money = (v) => (fin(v)
+    ? `${v < 0 ? "-" : ""}₹${Math.abs(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    : "—");
 
   /** Plain-text plan for copying or downloading. */
   function planText(p, when) {

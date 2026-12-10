@@ -104,6 +104,13 @@ jobs:
       - name: Run unit tests
         run: gradle :app:testDebugUnitTest --stacktrace
 
+      # The zone engine and calculators are shared with the web app; their JS twins have their own
+      # tests, and the Kotlin golden test reads a fixture the JS writes, which must be current.
+      - name: Zone engine and calculator tests (JS)
+        run: |
+          node --test tools/zones/zones.test.cjs tools/zones/calculators.test.cjs
+          node tools/zones/make-golden.cjs --check
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v6
