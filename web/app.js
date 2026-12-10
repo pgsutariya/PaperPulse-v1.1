@@ -107,6 +107,19 @@
   };
   const RESAMPLED_TF = new Set(["75m", "125m", "3M"]);
   const Zones = window.PaperPulseZones || null;
+  const Angel = window.PaperPulseAngel || null;
+
+  /**
+   * The Angel One exchange and symbol for an NSE or BSE cash instrument or index, or null for
+   * anything Angel One does not cover here (crypto, MCX contracts, derived F&O).
+   */
+  function angelRef(inst) {
+    if (!inst || inst.underlyingSym) return null;
+    if (inst.segment === "NSE" && (inst.type === "EQUITY" || inst.type === "INDEX")) return { exchange: "NSE", symbol: inst.symbol };
+    if (inst.segment === "BSE" && (inst.type === "EQUITY" || inst.type === "INDEX")) return { exchange: "BSE", symbol: inst.symbol.replace(/-BSE$/, "") };
+    return null;
+  }
+  const angelLive = () => Boolean(Angel && Angel.connected());
 
   // Declared before loadState() runs: a const read before its line throws, and that stopped
   // the whole app from starting.
@@ -942,6 +955,38 @@
   }
 
   let isPollingYahoo = false;
+  let isPollingAngel = false;
+
+  /** NSE and BSE quotes from Angel One while logged in; one request covers every instrument. */
+  async function pollAngelQuotes() {
+    if (!angelLive() || isPollingAngel) return;
+    isPollingAngel = true;
+    try {
+      const refs = [];
+      market.forEach((inst) => {
+        const ref = angelRef(inst);
+        if (ref) refs.push({ inst, ref });
+      });
+      const q = await Angel.quotes(refs.map((x) => x.ref));
+      refs.forEach(({ inst, ref }) => {
+        const quote = q.get(`${ref.exchange}:${ref.symbol}`);
+        if (!quote) return;
+        applyPriceUpdate(inst.symbol, quote.price, {
+          prevClose: quote.prevClose > 0 ? quote.prevClose : undefined,
+          high: quote.high > 0 ? quote.high : undefined,
+          low: quote.low > 0 ? quote.low : undefined,
+          isLive: true,
+          source: `Angel One ${ref.exchange}`,
+        });
+      });
+      updateFeedStatusPill();
+    } catch (e) {
+      console.warn("Angel One quotes:", e && e.message);
+    } finally {
+      isPollingAngel = false;
+    }
+  }
+
   async function pollPublicIndiaAndMcxQuotes(showToastOnComplete = false) {
     if (isPollingYahoo) return;
     isPollingYahoo = true;
@@ -955,7 +1000,9 @@
       }
 
       // 2. Fetch all instruments with yahooSym in controlled batches of 4
-      const yahooInsts = Array.from(market.values()).filter((i) => Boolean(i.yahooSym));
+      const yahooInsts = Array.from(market.values())
+        .filter((i) => Boolean(i.yahooSym))
+        .filter((i) => !(angelLive() && angelRef(i)));
       for (let i = 0; i < yahooInsts.length; i += 4) {
         const batch = yahooInsts.slice(i, i + 4);
         await Promise.all(
@@ -1054,6 +1101,15 @@
         volume: Math.max(1, parseFloat(r[5]) || 1),
       })), "24x7");
     }
+    const ref = angelRef(inst);
+    if (ref && angelLive()) {
+      try {
+        const candles = await Angel.candles(ref.exchange, ref.symbol, tf);
+        if (candles.length > 10) return candles;
+      } catch (e) {
+        console.warn(`Angel One history for ${inst.symbol} ${tf}:`, e && e.message);
+      }
+    }
     const targetYahoo = inst.yahooSym || (inst.underlyingSym && market.get(inst.underlyingSym)?.yahooSym);
     if (!targetYahoo || !inst.yahooSym) return null;
     const cfg = YAHOO_TF[tf] || YAHOO_TF["5m"];
@@ -1100,7 +1156,8 @@
       ? ` • ${state.broker.provider}`
       : "";
     if (liveCount > 0) {
-      el.textContent = `LIVE ${liveCount}/${all.length} quotes • Binance + NSE/BSE/MCX${brokerTag}`;
+      const india = angelLive() ? "Angel One NSE/BSE + MCX" : "NSE/BSE/MCX";
+      el.textContent = `LIVE ${liveCount}/${all.length} quotes • Binance + ${india}${angelLive() ? "" : brokerTag}`;
       el.classList.add("live-ok");
     } else {
       el.textContent = `Connecting live public feeds… (fallback active)`;
@@ -3978,6 +4035,7 @@
     document.getElementById("brokerApiKey").value = state.broker.apiKey || "";
     document.getElementById("brokerAccessToken").value = state.broker.accessToken || "";
     renderBrokerStatusBox();
+    renderAngelStatus();
     document.getElementById("brokerModalBackdrop").classList.add("open");
   }
 
@@ -3989,6 +4047,68 @@
       <div class="preview-row"><span>Live Instruments Active</span><strong class="mono text-pos">${liveCount} / ${market.size}</strong></div>
       <div class="hint-text">Clicking 1-Click Login opens the broker's official OAuth portal with your redirect callback automatically attached.</div>
     `;
+  }
+
+  function renderAngelStatus() {
+    if (!Angel) return;
+    const st = Angel.status();
+    const apiEl = document.getElementById("angelApiKey");
+    const ccEl = document.getElementById("angelClientCode");
+    if (apiEl && !apiEl.value) apiEl.value = st.apiKey || state.broker.apiKey || "";
+    if (ccEl && !ccEl.value) ccEl.value = st.clientCode || "";
+    const el = document.getElementById("angelStatus");
+    if (!el) return;
+    el.classList.remove("ok", "error");
+    if (st.connected) {
+      el.textContent = `Connected${st.clientCode ? ` as ${st.clientCode}` : ""} until ${new Date(st.expiresAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })} IST`;
+      el.classList.add("ok");
+    } else if (st.lastError) {
+      el.textContent = st.lastError;
+      el.classList.add("error");
+    } else {
+      el.textContent = "Not connected: Indian charts use the public relays.";
+    }
+    document.getElementById("angelLogoutBtn").hidden = !st.connected;
+  }
+
+  /** After logging in or out, Indian charts and quotes switch source, so refetch them. */
+  function onAngelSessionChanged() {
+    market.forEach((inst) => {
+      if (!angelRef(inst)) return;
+      Object.keys(TF_SECONDS).concat(["3M"]).forEach((tf) => liveHistoryFetched.delete(`${inst.symbol}_${tf}`));
+    });
+    updateFeedStatusPill();
+    renderAngelStatus();
+    pollAngelQuotes();
+    loadRealCandlesForChart(currentChartSymbol, currentTf);
+  }
+
+  async function connectAngel() {
+    const btn = document.getElementById("angelConnectBtn");
+    const el = document.getElementById("angelStatus");
+    btn.disabled = true;
+    el.classList.remove("ok", "error");
+    el.textContent = "Logging in…";
+    try {
+      await Angel.login({
+        apiKey: document.getElementById("angelApiKey").value,
+        clientCode: document.getElementById("angelClientCode").value,
+        pin: document.getElementById("angelPin").value,
+        totp: document.getElementById("angelTotp").value,
+      });
+      state.broker.provider = "ANGEL_ONE";
+      state.broker.apiKey = document.getElementById("angelApiKey").value.trim();
+      saveState();
+      showToast("Angel One connected: NSE and BSE data now come from your SmartAPI session.", "success");
+    } catch (e) {
+      el.textContent = e && e.message ? e.message : String(e);
+      el.classList.add("error");
+    } finally {
+      document.getElementById("angelPin").value = "";
+      document.getElementById("angelTotp").value = "";
+      btn.disabled = false;
+      onAngelSessionChanged();
+    }
   }
 
   function launchBrokerOAuth(provider) {
@@ -4015,6 +4135,16 @@
   function checkOAuthCallbackParams() {
     try {
       const params = new URLSearchParams(window.location.search);
+      if (params.get("auth_token") && Angel && state.broker.apiKey &&
+          Angel.fromPublisherRedirect(state.broker.apiKey, params)) {
+        state.broker.provider = "ANGEL_ONE";
+        state.broker.accessToken = "";
+        state.broker.connectedAt = Date.now();
+        saveState();
+        window.history.replaceState({}, document.title, window.location.pathname);
+        showToast("Angel One connected: NSE and BSE data now come from your SmartAPI session.", "success");
+        return;
+      }
       const token = params.get("auth_token") || params.get("request_token") || params.get("code") || params.get("access_token");
       if (token) {
         state.broker.accessToken = token;
@@ -5510,6 +5640,16 @@
 
     // Broker Modal bindings
     const closeBrokerModal = () => document.getElementById("brokerModalBackdrop").classList.remove("open");
+    if (Angel) {
+      document.getElementById("angelConnectBtn").addEventListener("click", connectAngel);
+      document.getElementById("angelTotp").addEventListener("keydown", (e) => { if (e.key === "Enter") connectAngel(); });
+      document.getElementById("angelLogoutBtn").addEventListener("click", () => {
+        Angel.logout();
+        onAngelSessionChanged();
+        showToast("Logged out of Angel One. Indian data uses the public relays again.", "info");
+      });
+      Angel.onChange(() => renderAngelStatus());
+    }
     document.getElementById("closeBrokerModal").addEventListener("click", closeBrokerModal);
     document.querySelectorAll("[data-broker-oauth]").forEach((btn) => {
       btn.addEventListener("click", () => launchBrokerOAuth(btn.dataset.brokerOauth));
@@ -6874,6 +7014,8 @@
     // Periodic live polling & evaluation timers
     setInterval(pollBinanceRest, 3500);
     setInterval(() => pollPublicIndiaAndMcxQuotes(false), 15000);
+    pollAngelQuotes();
+    setInterval(pollAngelQuotes, 5000);
     setInterval(() => {
       if (currentTab === "chart") loadIndicesStopChart(iscState.selectedIndex, true);
     }, 30000);

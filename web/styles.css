@@ -2472,3 +2472,11 @@ th.sortable.sort-desc::after { content: " ▼"; opacity: 0.85; }
 .mtfa-warnings { margin: 0; padding-left: 18px; font-size: 12px; color: var(--warn-text); }
 .mtfa-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .mtfa-note { font-size: 11px; color: var(--text-muted); }
+
+/* ---------- Angel One login in the broker dialog ---------- */
+.angel-login { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--surface-2); }
+.angel-login h4 { margin: 0; font-size: 14px; }
+.angel-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.angel-status { font-size: 12px; color: var(--text-muted); }
+.angel-status.ok { color: var(--buy-text); }
+.angel-status.error { color: var(--sell-text); }
