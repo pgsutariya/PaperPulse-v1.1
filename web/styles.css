@@ -717,6 +717,10 @@ body {
   pointer-events: none;
 }
 
+.chart-legend.beside-draw-toolbar {
+  left: 50px;
+}
+
 [data-theme="light"] .chart-legend {
   background: rgba(255, 255, 255, 0.88);
 }
