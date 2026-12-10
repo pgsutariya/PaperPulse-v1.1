@@ -6,6 +6,7 @@ import androidx.work.Configuration
 import com.example.data.alerts.AlertScannerService
 import com.example.data.alerts.PriceAlertRepository
 import com.example.data.engine.ExecutionEngine
+import com.example.data.notifications.PriceBreakoutAudioMonitor
 import com.example.data.notifications.TradeNotificationManager
 import com.example.data.notifications.WebAudioCueEngine
 import com.example.data.pattern.PatternSignalService
@@ -14,8 +15,11 @@ import com.example.data.scan.MarketScanScheduler
 import com.example.data.scan.MarketScanService
 import com.example.data.scan.ScheduledScanRunner
 import com.example.data.signal.SignalRepository
+import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -23,76 +27,93 @@ import javax.inject.Inject
 class PaperPulseApplication : Application(), Configuration.Provider {
 
     @Inject
-    lateinit var executionEngine: ExecutionEngine
+    lateinit var executionEngine: Lazy<ExecutionEngine>
 
     @Inject
-    lateinit var priceAlertRepository: PriceAlertRepository
+    lateinit var priceAlertRepository: Lazy<PriceAlertRepository>
 
     /**
      * Both services below subscribe to [com.example.data.signal.CandleAggregator] from their
      * constructors, so they only ever observe candles once Hilt has actually built them.
      * They used to be reachable from `SignalsViewModel` alone, which meant user alert rules and
      * pattern setups silently stopped being evaluated until the Signals screen had been opened
-     * at least once per process. Injecting them here makes both genuinely application-scoped.
+     * at least once per process. Resolving them lazily off the main thread keeps both genuinely
+     * application-scoped without blocking cold start.
      */
     @Inject
-    lateinit var patternSignalService: PatternSignalService
+    lateinit var patternSignalService: Lazy<PatternSignalService>
 
     @Inject
-    lateinit var alertScannerService: AlertScannerService
+    lateinit var alertScannerService: Lazy<AlertScannerService>
 
     @Inject
-    lateinit var marketScanScheduler: MarketScanScheduler
+    lateinit var marketScanScheduler: Lazy<MarketScanScheduler>
 
     @Inject
-    lateinit var scheduledScanRunner: ScheduledScanRunner
+    lateinit var scheduledScanRunner: Lazy<ScheduledScanRunner>
 
     @Inject
-    lateinit var webAudioCueEngine: WebAudioCueEngine
+    lateinit var webAudioCueEngine: Lazy<WebAudioCueEngine>
 
     @Inject
-    lateinit var tradingPreferencesRepository: TradingPreferencesRepository
+    lateinit var priceBreakoutAudioMonitor: Lazy<PriceBreakoutAudioMonitor>
 
     @Inject
-    lateinit var signalRepository: SignalRepository
+    lateinit var tradingPreferencesRepository: Lazy<TradingPreferencesRepository>
 
     @Inject
-    lateinit var tradeNotificationManager: TradeNotificationManager
+    lateinit var signalRepository: Lazy<SignalRepository>
+
+    @Inject
+    lateinit var tradeNotificationManager: Lazy<TradeNotificationManager>
 
     @Inject
     lateinit var appScope: CoroutineScope
 
     /** Supplied to WorkManager so `@HiltWorker` workers can take constructor dependencies. */
     @Inject
-    lateinit var workerFactory: HiltWorkerFactory
+    lateinit var workerFactory: Lazy<HiltWorkerFactory>
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
-            .setWorkerFactory(workerFactory)
+            .setWorkerFactory(workerFactory.get())
             .build()
 
     override fun onCreate() {
         super.onCreate()
-        webAudioCueEngine.warmUp()
-        executionEngine.start()
-        priceAlertRepository.startMonitoring()
-        patternSignalService.ensureStarted()
-        alertScannerService.ensureStarted()
-        appScope.launch {
-            tradingPreferencesRepository.rsiScannerFilterFlow.collect { config ->
-                signalRepository.updateRsiFilterConfig(config)
-                alertScannerService.updateRsiFilterConfig(config)
+        // Keep Application.onCreate() non-blocking so MainActivity delivers its first rendered
+        // frame well within Android's 1000ms SurfaceSyncGroup window. All background engines,
+        // WorkManager scheduling, and WebAudio warm-up initialize asynchronously off the UI thread.
+        appScope.launch(Dispatchers.IO) {
+            delay(350L)
+            val prefsRepo = tradingPreferencesRepository.get()
+            val sigRepo = signalRepository.get()
+            val alertScanner = alertScannerService.get()
+            val notifManager = tradeNotificationManager.get()
+
+            appScope.launch {
+                prefsRepo.rsiScannerFilterFlow.collect { config ->
+                    sigRepo.updateRsiFilterConfig(config)
+                    alertScanner.updateRsiFilterConfig(config)
+                }
             }
-        }
-        appScope.launch {
-            tradingPreferencesRepository.notificationPreferencesFlow.collect { prefs ->
-                tradeNotificationManager.updateCachedPreferences(prefs)
+            appScope.launch {
+                prefsRepo.notificationPreferencesFlow.collect { prefs ->
+                    notifManager.updateCachedPreferences(prefs)
+                }
             }
+
+            executionEngine.get().start()
+            priceAlertRepository.get().startMonitoring()
+            patternSignalService.get().ensureStarted()
+            alertScanner.ensureStarted()
+            priceBreakoutAudioMonitor.get().start()
+            scheduledScanRunner.get().startLiveBridge(appScope)
+            // Register the watchdog, then start scanning straight away if a market is already open:
+            // WorkManager's first periodic run can be up to its interval away.
+            marketScanScheduler.get().ensureScheduled()
+            MarketScanService.startIfMarketOpen(this@PaperPulseApplication)
+            webAudioCueEngine.get().warmUp()
         }
-        scheduledScanRunner.startLiveBridge(appScope)
-        // Register the watchdog, then start scanning straight away if a market is already open:
-        // WorkManager's first periodic run can be up to its interval away.
-        marketScanScheduler.ensureScheduled()
-        MarketScanService.startIfMarketOpen(this)
     }
 }

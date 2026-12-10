@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -72,9 +73,6 @@ import com.example.data.signal.SignalUiItem
 import com.example.domain.analysis.RiskRewardLadder
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import com.example.domain.signal.AiSignalSecondOpinion
 import com.example.domain.signal.AiUiState
 import com.example.domain.signal.InstrumentSignalPerformance
@@ -117,223 +115,334 @@ fun SignalsScreen(
             )
         }
     }
+    var showAudioCueSheet by remember { mutableStateOf(false) }
     var showRsiSettingsSheet by remember { mutableStateOf(false) }
     var showNotificationPrefsSheet by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // Advisory header + notification toggle + scan button
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, tradingColors.border)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+    val mainTabScrollState = rememberScrollState()
+    val assetCategoryScrollState = rememberScrollState()
+    val secondaryFilterScrollState = rememberScrollState()
+    val historySubTabScrollState = rememberScrollState()
+
+    val orderedStrategies = remember {
+        val featured = listOf(
+            SignalStrategy.AMD_POC_RETEST,
+            SignalStrategy.GROWTHVISTA_CONFLUENCE,
+            SignalStrategy.QUANT_DESK_ALPHA,
+            SignalStrategy.DATA_DRIVEN_QUANT,
+            SignalStrategy.DOUBLE_CONFIRMATION,
+            SignalStrategy.PULLBACK_SNIPER,
+            SignalStrategy.STOCK_OPTIONS_FLOW,
+            SignalStrategy.ASTRO_CYCLE,
+            SignalStrategy.AI_RENKO_SUPERTREND,
+            SignalStrategy.RED_BAR_BREAKOUT
+        )
+        featured + SignalStrategy.entries.filterNot { it in featured }
+    }
+
+    val signalsContentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 24.dp)
+
+    // Single vertical scroll unit for the entire Signals screen (matching WatchlistScreenContent):
+    // advisory header, tab switcher, astro panel, RSI bar, filter chips, and signal/tab cards all
+    // scroll smoothly together inside ONE LazyColumn.
+    val topHeaderItems: LazyListScope.() -> Unit = {
+        // Advisory header + audio/RSI/notification/refresh actions
+        item(key = "signals_advisory_header") {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, tradingColors.border)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Bolt,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Column {
-                        Text(
-                            text = "High-Accuracy Trade Signals",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "${state.highAccuracyCount} signals ≥60% Acc • ${state.stockOptionsCount} Stock Options • Double Conf & Sniper",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                var showAudioCueSheet by remember { mutableStateOf(false) }
-                IconButton(
-                    onClick = { showAudioCueSheet = true },
-                    modifier = Modifier.testTag("signals_audio_cues_button")
-                ) {
-                    Icon(
-                        imageVector = if (state.audioCueSettings.masterEnabled) {
-                            Icons.Rounded.GraphicEq
-                        } else {
-                            Icons.AutoMirrored.Rounded.VolumeOff
-                        },
-                        contentDescription = "Customize Web Audio Cues",
-                        tint = if (state.audioCueSettings.masterEnabled) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-                if (showAudioCueSheet) {
-                    ModalBottomSheet(
-                        onDismissRequest = { showAudioCueSheet = false },
-                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                        containerColor = MaterialTheme.colorScheme.surface
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp)
-                                .padding(bottom = 28.dp)
-                        ) {
-                            com.example.ui.screens.settings.AudioCueSettingsCard(
-                                settings = state.audioCueSettings,
-                                engineStatus = state.audioEngineStatus,
-                                onUpdateSettings = viewModel::updateAudioCueSettings,
-                                onPreviewEvent = viewModel::previewAudioCue,
-                                onResetDefaults = viewModel::resetAudioCueSettings
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text(
+                                text = "High-Accuracy Trade Signals",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${state.highAccuracyCount} signals ≥60% Acc • ${state.stockOptionsCount} Stock Options • Double Conf & Sniper",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                }
-                IconButton(
-                    onClick = { showRsiSettingsSheet = true },
-                    modifier = Modifier.testTag("signals_toolbar_rsi_settings_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = "RSI Period, Thresholds & Bypass Settings",
-                        tint = when {
-                            state.rsiFilterConfig.enabled && state.rsiFilterConfig.bypassAll -> tradingColors.amber
-                            state.rsiFilterConfig.enabled -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-                IconButton(
-                    onClick = { showNotificationPrefsSheet = true },
-                    modifier = Modifier.testTag("signals_notif_toggle")
-                ) {
-                    val anyNotifOn = state.notificationPreferences.allNotificationsEnabled &&
-                        state.notificationPreferences.enabledCategoryCount > 0
-                    Icon(
-                        imageVector = if (anyNotifOn) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
-                        contentDescription = "Notification Preferences & Ranges",
-                        tint = if (anyNotifOn) tradingColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (showNotificationPrefsSheet) {
-                    ModalBottomSheet(
-                        onDismissRequest = { showNotificationPrefsSheet = false },
-                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                        containerColor = MaterialTheme.colorScheme.surface
+                    IconButton(
+                        onClick = { showAudioCueSheet = true },
+                        modifier = Modifier.testTag("signals_audio_cues_button")
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp)
-                                .padding(bottom = 28.dp)
-                        ) {
-                            com.example.ui.screens.settings.NotificationPreferencesCard(
-                                preferences = state.notificationPreferences,
-                                onUpdatePreferences = viewModel::updateNotificationPreferences,
-                                onResetDefaults = viewModel::resetNotificationPreferences,
-                                onRequestNotificationPermission = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    }
-                                }
-                            )
-                        }
-                    }
-                }
-                if (showRsiSettingsSheet) {
-                    ModalBottomSheet(
-                        onDismissRequest = { showRsiSettingsSheet = false },
-                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        RsiSettingsSheetContent(
-                            currentConfig = state.rsiFilterConfig,
-                            onApply = { updated ->
-                                viewModel.updateRsiScannerConfig(updated)
-                                showRsiSettingsSheet = false
+                        Icon(
+                            imageVector = if (state.audioCueSettings.masterEnabled) {
+                                Icons.Rounded.GraphicEq
+                            } else {
+                                Icons.AutoMirrored.Rounded.VolumeOff
                             },
-                            onDismiss = { showRsiSettingsSheet = false }
+                            contentDescription = "Customize Web Audio Cues",
+                            tint = if (state.audioCueSettings.masterEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                     }
-                }
-                IconButton(
-                    onClick = viewModel::refreshSignals,
-                    enabled = !state.isRefreshing,
-                    modifier = Modifier.testTag("signals_refresh_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Rescan Signals"
-                    )
+                    IconButton(
+                        onClick = { showRsiSettingsSheet = true },
+                        modifier = Modifier.testTag("signals_toolbar_rsi_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "RSI Period, Thresholds & Bypass Settings",
+                            tint = when {
+                                state.rsiFilterConfig.enabled && state.rsiFilterConfig.bypassAll -> tradingColors.amber
+                                state.rsiFilterConfig.enabled -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    IconButton(
+                        onClick = { showNotificationPrefsSheet = true },
+                        modifier = Modifier.testTag("signals_notif_toggle")
+                    ) {
+                        val anyNotifOn = state.notificationPreferences.allNotificationsEnabled &&
+                            state.notificationPreferences.enabledCategoryCount > 0
+                        Icon(
+                            imageVector = if (anyNotifOn) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                            contentDescription = "Notification Preferences & Ranges",
+                            tint = if (anyNotifOn) tradingColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = viewModel::refreshSignals,
+                        enabled = !state.isRefreshing,
+                        modifier = Modifier.testTag("signals_refresh_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Rescan Signals"
+                        )
+                    }
                 }
             }
         }
 
-        // Active / Saved / Performance / Volatility / Astro Alerts tab row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SignalsTab.entries.forEach { tab ->
-                val tabText = when (tab) {
-                    SignalsTab.ACTIVE -> "${tab.label} (${state.activeCount})"
-                    SignalsTab.AMD_POC -> "${tab.label} (${state.amdPocTab.actionableCount})"
-                    SignalsTab.QUANT_GROWTHVISTA -> "${tab.label} (${state.quantGrowthvistaCount})"
-                    SignalsTab.SETUPS -> "${tab.label} (${state.patternSetupsCount})"
-                    SignalsTab.SCANNER -> "${tab.label} (${state.alertScanner.events.size})"
-                    SignalsTab.SAVED -> "${tab.label} (${state.savedCount})"
-                    SignalsTab.HISTORY -> "${tab.label} (${state.historyCount})"
-                    SignalsTab.VOLATILITY -> "${tab.label} • ${state.volatilityDashboard.snapshot.regime.shortLabel}"
-                    SignalsTab.ASTRO_EVENTS -> "${tab.label} (${state.astroAlerts.upcomingCount})"
-                }
-                val selected = state.filters.tab == tab
-                FilterChip(
-                    selected = selected,
-                    onClick = { viewModel.setTab(tab) },
-                    label = { Text(tabText, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    modifier = Modifier.testTag("signals_tab_${tab.name.lowercase()}"),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = when (tab) {
-                            SignalsTab.AMD_POC -> tradingColors.amberContainer
-                            SignalsTab.QUANT_GROWTHVISTA -> tradingColors.bullishContainer
-                            SignalsTab.ASTRO_EVENTS -> tradingColors.amberContainer
-                            SignalsTab.VOLATILITY -> tradingColors.violetContainer
-                            else -> MaterialTheme.colorScheme.primaryContainer
-                        },
-                        selectedLabelColor = when (tab) {
-                            SignalsTab.AMD_POC -> tradingColors.amber
-                            SignalsTab.QUANT_GROWTHVISTA -> tradingColors.bullish
-                            SignalsTab.ASTRO_EVENTS -> tradingColors.amber
-                            SignalsTab.VOLATILITY -> tradingColors.violet
-                            else -> MaterialTheme.colorScheme.primary
-                        }
+        // Active / AMD+POC / Quant / Setups / Scanner / Saved / Performance / Volatility / Astro Alerts tab row
+        item(key = "signals_main_tabs") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(mainTabScrollState),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SignalsTab.entries.forEach { tab ->
+                    val tabText = when (tab) {
+                        SignalsTab.ACTIVE -> "${tab.label} (${state.activeCount})"
+                        SignalsTab.AMD_POC -> "${tab.label} (${state.amdPocTab.actionableCount})"
+                        SignalsTab.QUANT_GROWTHVISTA -> "${tab.label} (${state.quantGrowthvistaCount})"
+                        SignalsTab.SETUPS -> "${tab.label} (${state.patternSetupsCount})"
+                        SignalsTab.SCANNER -> "${tab.label} (${state.alertScanner.events.size})"
+                        SignalsTab.SAVED -> "${tab.label} (${state.savedCount})"
+                        SignalsTab.HISTORY -> "${tab.label} (${state.historyCount})"
+                        SignalsTab.VOLATILITY -> "${tab.label} • ${state.volatilityDashboard.snapshot.regime.shortLabel}"
+                        SignalsTab.ASTRO_EVENTS -> "${tab.label} (${state.astroAlerts.upcomingCount})"
+                    }
+                    val selected = state.filters.tab == tab
+                    FilterChip(
+                        selected = selected,
+                        onClick = { viewModel.setTab(tab) },
+                        label = { Text(tabText, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("signals_tab_${tab.name.lowercase()}"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = when (tab) {
+                                SignalsTab.AMD_POC -> tradingColors.amberContainer
+                                SignalsTab.QUANT_GROWTHVISTA -> tradingColors.bullishContainer
+                                SignalsTab.ASTRO_EVENTS -> tradingColors.amberContainer
+                                SignalsTab.VOLATILITY -> tradingColors.violetContainer
+                                else -> MaterialTheme.colorScheme.primaryContainer
+                            },
+                            selectedLabelColor = when (tab) {
+                                SignalsTab.AMD_POC -> tradingColors.amber
+                                SignalsTab.QUANT_GROWTHVISTA -> tradingColors.bullish
+                                SignalsTab.ASTRO_EVENTS -> tradingColors.amber
+                                SignalsTab.VOLATILITY -> tradingColors.violet
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                        )
                     )
+                }
+            }
+        }
+    }
+
+    val mainFiltersHeaderItems: LazyListScope.() -> Unit = {
+        topHeaderItems()
+
+        // Interactive Astrological Trend Filters Panel (Lunar Cycles + Planetary Positions/Aspects)
+        item(key = "signals_astro_panel") {
+            AstroTrendFiltersPanel(
+                astro = state.astroSnapshot,
+                config = state.astroFilterConfig,
+                astroMatchedCount = state.astroMatchedCount,
+                isRefreshing = state.isRefreshing,
+                onToggleEnabled = viewModel::toggleAstroFilterEnabled,
+                onSelectLunarFilter = viewModel::setAstroLunarFilter,
+                onSelectPlanetaryFilter = viewModel::setAstroPlanetaryFilter,
+                onToggleAlignDirection = viewModel::toggleAstroAlignDirection,
+                onToggleAvoidMercuryRx = viewModel::toggleAstroAvoidMercuryRx,
+                onSelectMinTurnScore = viewModel::setAstroMinTurningScore,
+                onApplyAndRescan = viewModel::applyAstroFiltersAndRescan
+            )
+        }
+
+        // RSI Overbought / Oversold Filter Toggle (Active & Quant & Growthvista signal scanner)
+        if (state.filters.tab == SignalsTab.ACTIVE || state.filters.tab == SignalsTab.QUANT_GROWTHVISTA) {
+            item(key = "signals_rsi_bar") {
+                RsiScannerFilterBar(
+                    config = state.rsiFilterConfig,
+                    filteredCount = state.rsiFilteredOutCount,
+                    filteredLabel = "OB/OS hidden",
+                    onToggleEnabled = viewModel::toggleRsiScannerFilter,
+                    onSelectBand = viewModel::setRsiScannerBand,
+                    onOpenSettings = { showRsiSettingsSheet = true },
+                    onToggleBypassAll = viewModel::toggleRsiBypassAll,
+                    testTagPrefix = "signal_scanner_rsi"
                 )
             }
         }
 
-        if (state.filters.tab == SignalsTab.AMD_POC) {
+        // Asset-Class Filter Row (All, Stock, Stock Options, Index, F&O, MCX, Crypto, Crypto F&O, BTST / STBT)
+        item(key = "signals_asset_categories") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(assetCategoryScrollState),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SignalAssetCategory.entries.forEach { cat ->
+                    FilterChip(
+                        selected = state.filters.assetCategory == cat,
+                        onClick = { viewModel.setAssetCategory(cat) },
+                        label = { Text(cat.label) },
+                        modifier = Modifier.testTag("signal_cat_${cat.name.lowercase()}"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary
+                        )
+                    )
+                }
+            }
+        }
+
+        // Secondary Filter Strip: Accuracy Gate (60%+/55%+/50%+/All), Direction, Winning Strategies, Confidence
+        item(key = "signals_secondary_filters") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(secondaryFilterScrollState),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MinWinProbFilter.entries.forEach { probFilter ->
+                    FilterChip(
+                        selected = state.filters.minWinProb == probFilter,
+                        onClick = { viewModel.setMinWinProbFilter(probFilter) },
+                        label = { Text(probFilter.label) },
+                        modifier = Modifier.testTag("signal_acc_${probFilter.name.lowercase()}"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = tradingColors.bullishContainer,
+                            selectedLabelColor = tradingColors.bullish
+                        )
+                    )
+                }
+                SignalDirection.entries.forEach { dir ->
+                    FilterChip(
+                        selected = state.filters.direction == dir,
+                        onClick = { viewModel.setDirectionFilter(dir) },
+                        label = { Text(dir.name) }
+                    )
+                }
+                orderedStrategies.forEach { strategy ->
+                    FilterChip(
+                        selected = state.filters.strategy == strategy,
+                        onClick = { viewModel.setStrategyFilter(strategy) },
+                        label = { Text(strategy.shortLabel) },
+                        modifier = Modifier.testTag("signal_strat_${strategy.name.lowercase()}")
+                    )
+                }
+                SignalConfidence.entries.forEach { conf ->
+                    FilterChip(
+                        selected = state.filters.confidence == conf,
+                        onClick = { viewModel.setConfidenceFilter(conf) },
+                        label = { Text("${conf.label} Conf") }
+                    )
+                }
+            }
+        }
+
+        if (state.filters.tab == SignalsTab.HISTORY) {
+            item(key = "signals_history_subtabs") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(historySubTabScrollState),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = state.historySubTab == HistorySubTab.BACKTESTER,
+                        onClick = { viewModel.setHistorySubTab(HistorySubTab.BACKTESTER) },
+                        label = { Text("Strategy Backtester") },
+                        modifier = Modifier.testTag("signals_perf_backtester_tab"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = tradingColors.bullishContainer,
+                            selectedLabelColor = tradingColors.bullish
+                        )
+                    )
+                    FilterChip(
+                        selected = state.historySubTab == HistorySubTab.BY_INSTRUMENT,
+                        onClick = { viewModel.setHistorySubTab(HistorySubTab.BY_INSTRUMENT) },
+                        label = { Text("By Instrument (${state.instrumentPerformance.size})") },
+                        modifier = Modifier.testTag("signals_perf_by_instrument_tab"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary
+                        )
+                    )
+                    FilterChip(
+                        selected = state.historySubTab == HistorySubTab.SIGNAL_LOG,
+                        onClick = { viewModel.setHistorySubTab(HistorySubTab.SIGNAL_LOG) },
+                        label = { Text("Signal Log (${state.historyRecords.size})") },
+                        modifier = Modifier.testTag("signals_perf_log_tab"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    when {
+        state.filters.tab == SignalsTab.AMD_POC -> {
             AmdPocSignalsTab(
                 state = state.amdPocTab,
                 onSelectMarketFilter = viewModel::setAmdMarketFilter,
@@ -348,14 +457,13 @@ fun SignalsScreen(
                 onTradeOption = { analysis, strike, optType ->
                     onCreateOrderFromSignal(viewModel.resolveAmdOptionOrderRoute(analysis, strike, optType))
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = signalsContentPadding,
+                headerContent = topHeaderItems
             )
-            return@Column
         }
 
-        if (state.filters.tab == SignalsTab.SETUPS) {
+        state.filters.tab == SignalsTab.SETUPS -> {
             PatternSetupsTab(
                 setups = state.patternSetups,
                 selectedFilter = state.selectedPatternFilter,
@@ -370,14 +478,13 @@ fun SignalsScreen(
                     onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(setup, useT2))
                 },
                 onOpenChart = onOpenChart,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = signalsContentPadding,
+                headerContent = topHeaderItems
             )
-            return@Column
         }
 
-        if (state.filters.tab == SignalsTab.SCANNER) {
+        state.filters.tab == SignalsTab.SCANNER -> {
             AlertScannerTab(
                 state = state.alertScanner,
                 onScanNow = viewModel::runAlertScannerNow,
@@ -392,14 +499,13 @@ fun SignalsScreen(
                 onSelectRsiBand = viewModel::setRsiScannerBand,
                 onOpenRsiSettings = { showRsiSettingsSheet = true },
                 onToggleRsiBypassAll = viewModel::toggleRsiBypassAll,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = signalsContentPadding,
+                headerContent = topHeaderItems
             )
-            return@Column
         }
 
-        if (state.filters.tab == SignalsTab.VOLATILITY) {
+        state.filters.tab == SignalsTab.VOLATILITY -> {
             VolatilityDashboardTab(
                 state = state.volatilityDashboard,
                 onSelectSymbol = viewModel::selectAnalyticsSymbol,
@@ -409,14 +515,13 @@ fun SignalsScreen(
                 onApplyAutoCalibration = viewModel::applyAutoCalibrationFromVolatility,
                 onApplyAndRescan = viewModel::applyCalibrationAndRescanSignals,
                 onOpenBacktester = viewModel::openBacktesterFromVolatility,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = signalsContentPadding,
+                headerContent = topHeaderItems
             )
-            return@Column
         }
 
-        if (state.filters.tab == SignalsTab.ASTRO_EVENTS) {
+        state.filters.tab == SignalsTab.ASTRO_EVENTS -> {
             PlanetaryLunarAlertsTab(
                 state = state.astroAlerts,
                 onPreviousMonth = viewModel::previousAstroMonth,
@@ -426,259 +531,164 @@ fun SignalsScreen(
                 onSelectCategory = viewModel::selectAstroEventCategory,
                 onToggleEventAlert = viewModel::toggleAstroEventAlert,
                 onApplyEventFilter = viewModel::applyAstroEventFilterToSignals,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = signalsContentPadding,
+                headerContent = topHeaderItems
+            )
+        }
+
+        state.filters.tab == SignalsTab.HISTORY && state.historySubTab == HistorySubTab.BACKTESTER -> {
+            StrategyBacktesterSection(
+                state = state.strategyBacktester,
+                onSelectSymbol = viewModel::selectAnalyticsSymbol,
+                onSelectTimeframe = viewModel::selectAnalyticsTimeframe,
+                onRunBacktest = { viewModel.refreshVolatilityAndBacktest(forceHistoryFetch = true) },
+                onOpenVolatilityCalibrator = viewModel::openVolatilityFromBacktester,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = signalsContentPadding,
+                headerContent = mainFiltersHeaderItems
+            )
+        }
+
+        else -> {
+            LazyColumn(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            )
-            return@Column
-        }
-
-        // Interactive Astrological Trend Filters Panel (Lunar Cycles + Planetary Positions/Aspects)
-        AstroTrendFiltersPanel(
-            astro = state.astroSnapshot,
-            config = state.astroFilterConfig,
-            astroMatchedCount = state.astroMatchedCount,
-            isRefreshing = state.isRefreshing,
-            onToggleEnabled = viewModel::toggleAstroFilterEnabled,
-            onSelectLunarFilter = viewModel::setAstroLunarFilter,
-            onSelectPlanetaryFilter = viewModel::setAstroPlanetaryFilter,
-            onToggleAlignDirection = viewModel::toggleAstroAlignDirection,
-            onToggleAvoidMercuryRx = viewModel::toggleAstroAvoidMercuryRx,
-            onSelectMinTurnScore = viewModel::setAstroMinTurningScore,
-            onApplyAndRescan = viewModel::applyAstroFiltersAndRescan
-        )
-
-        // RSI Overbought / Oversold Filter Toggle (Active & Quant & Growthvista signal scanner)
-        if (state.filters.tab == SignalsTab.ACTIVE || state.filters.tab == SignalsTab.QUANT_GROWTHVISTA) {
-            RsiScannerFilterBar(
-                config = state.rsiFilterConfig,
-                filteredCount = state.rsiFilteredOutCount,
-                filteredLabel = "OB/OS hidden",
-                onToggleEnabled = viewModel::toggleRsiScannerFilter,
-                onSelectBand = viewModel::setRsiScannerBand,
-                onOpenSettings = { showRsiSettingsSheet = true },
-                onToggleBypassAll = viewModel::toggleRsiBypassAll,
-                testTagPrefix = "signal_scanner_rsi"
-            )
-        }
-
-        // Asset-Class Filter Row (All, Stock, Stock Options, Index, F&O, MCX, Crypto, Crypto F&O, BTST / STBT)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SignalAssetCategory.entries.forEach { cat ->
-                FilterChip(
-                    selected = state.filters.assetCategory == cat,
-                    onClick = { viewModel.setAssetCategory(cat) },
-                    label = { Text(cat.label) },
-                    modifier = Modifier.testTag("signal_cat_${cat.name.lowercase()}"),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.primary
-                    )
-                )
-            }
-        }
-
-        // Secondary Filter Strip: Accuracy Gate (60%+/55%+/50%+/All), Direction, Winning Strategies, Confidence
-        val orderedStrategies = remember {
-            val featured = listOf(
-                SignalStrategy.AMD_POC_RETEST,
-                SignalStrategy.GROWTHVISTA_CONFLUENCE,
-                SignalStrategy.QUANT_DESK_ALPHA,
-                SignalStrategy.DATA_DRIVEN_QUANT,
-                SignalStrategy.DOUBLE_CONFIRMATION,
-                SignalStrategy.PULLBACK_SNIPER,
-                SignalStrategy.STOCK_OPTIONS_FLOW,
-                SignalStrategy.ASTRO_CYCLE,
-                SignalStrategy.AI_RENKO_SUPERTREND,
-                SignalStrategy.RED_BAR_BREAKOUT
-            )
-            featured + SignalStrategy.entries.filterNot { it in featured }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            MinWinProbFilter.entries.forEach { probFilter ->
-                FilterChip(
-                    selected = state.filters.minWinProb == probFilter,
-                    onClick = { viewModel.setMinWinProbFilter(probFilter) },
-                    label = { Text(probFilter.label) },
-                    modifier = Modifier.testTag("signal_acc_${probFilter.name.lowercase()}"),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = tradingColors.bullishContainer,
-                        selectedLabelColor = tradingColors.bullish
-                    )
-                )
-            }
-            SignalDirection.entries.forEach { dir ->
-                FilterChip(
-                    selected = state.filters.direction == dir,
-                    onClick = { viewModel.setDirectionFilter(dir) },
-                    label = { Text(dir.name) }
-                )
-            }
-            orderedStrategies.forEach { strategy ->
-                FilterChip(
-                    selected = state.filters.strategy == strategy,
-                    onClick = { viewModel.setStrategyFilter(strategy) },
-                    label = { Text(strategy.shortLabel) },
-                    modifier = Modifier.testTag("signal_strat_${strategy.name.lowercase()}")
-                )
-            }
-            SignalConfidence.entries.forEach { conf ->
-                FilterChip(
-                    selected = state.filters.confidence == conf,
-                    onClick = { viewModel.setConfidenceFilter(conf) },
-                    label = { Text("${conf.label} Conf") }
-                )
-            }
-        }
-
-        if (state.filters.tab == SignalsTab.HISTORY) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .fillMaxSize()
+                    .testTag("signals_lazy_column"),
+                contentPadding = signalsContentPadding,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilterChip(
-                    selected = state.historySubTab == HistorySubTab.BACKTESTER,
-                    onClick = { viewModel.setHistorySubTab(HistorySubTab.BACKTESTER) },
-                    label = { Text("Strategy Backtester") },
-                    modifier = Modifier.testTag("signals_perf_backtester_tab"),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = tradingColors.bullishContainer,
-                        selectedLabelColor = tradingColors.bullish
-                    )
-                )
-                FilterChip(
-                    selected = state.historySubTab == HistorySubTab.BY_INSTRUMENT,
-                    onClick = { viewModel.setHistorySubTab(HistorySubTab.BY_INSTRUMENT) },
-                    label = { Text("By Instrument (${state.instrumentPerformance.size})") },
-                    modifier = Modifier.testTag("signals_perf_by_instrument_tab"),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.primary
-                    )
-                )
-                FilterChip(
-                    selected = state.historySubTab == HistorySubTab.SIGNAL_LOG,
-                    onClick = { viewModel.setHistorySubTab(HistorySubTab.SIGNAL_LOG) },
-                    label = { Text("Signal Log (${state.historyRecords.size})") },
-                    modifier = Modifier.testTag("signals_perf_log_tab"),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.primary
-                    )
-                )
-            }
+                mainFiltersHeaderItems()
 
-            if (state.historySubTab == HistorySubTab.BACKTESTER) {
-                StrategyBacktesterSection(
-                    state = state.strategyBacktester,
-                    onSelectSymbol = viewModel::selectAnalyticsSymbol,
-                    onSelectTimeframe = viewModel::selectAnalyticsTimeframe,
-                    onRunBacktest = { viewModel.refreshVolatilityAndBacktest(forceHistoryFetch = true) },
-                    onOpenVolatilityCalibrator = viewModel::openVolatilityFromBacktester,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
-            } else {
-                SignalAccuracySummaryCard(
-                    stats = state.accuracyStats,
-                    onClearHistory = viewModel::clearSignalHistory
-                )
-
-                if (state.historyRecords.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        EmptyStatePanel(
-                            icon = Icons.Rounded.Bolt,
-                            title = "No Resolved Signal Records Yet",
-                            subtitle = "When active signals hit Target 1, Target 2, Stop Loss, or Expire, they are removed from Active and tracked here for live accuracy."
+                if (state.filters.tab == SignalsTab.HISTORY) {
+                    item(key = "signals_accuracy_summary") {
+                        SignalAccuracySummaryCard(
+                            stats = state.accuracyStats,
+                            onClearHistory = viewModel::clearSignalHistory
                         )
                     }
-                } else if (state.historySubTab == HistorySubTab.BY_INSTRUMENT) {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+
+                    if (state.historyRecords.isEmpty()) {
+                        item(key = "signals_history_empty") {
+                            EmptyStatePanel(
+                                icon = Icons.Rounded.Bolt,
+                                title = "No Resolved Signal Records Yet",
+                                subtitle = "When active signals hit Target 1, Target 2, Stop Loss, or Expire, they are removed from Active and tracked here for live accuracy.",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 24.dp)
+                            )
+                        }
+                    } else if (state.historySubTab == HistorySubTab.BY_INSTRUMENT) {
                         items(state.instrumentPerformance, key = { it.symbol }) { perf ->
                             InstrumentSignalPerformanceCard(perf = perf)
                         }
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                    } else {
                         items(state.historyRecords, key = { it.id }) { rec ->
                             SignalRecordCard(record = rec)
                         }
                     }
+                } else if (state.items.isEmpty()) {
+                    item(key = "signals_empty_state") {
+                        EmptyStatePanel(
+                            icon = Icons.Rounded.Bolt,
+                            title = if (state.filters.tab == SignalsTab.SAVED) "No Saved Signals" else "No Matching Active Signals",
+                            subtitle = if (state.rsiFilterConfig.enabled && state.rsiFilteredOutCount > 0 && state.filters.tab != SignalsTab.SAVED) {
+                                "${state.rsiFilteredOutCount} overbought/oversold signal(s) hidden by RSI filter (${state.rsiFilterConfig.bandLabel}). Disable the RSI filter or adjust the band to view them."
+                            } else {
+                                "Signals auto-archive once SL or Target hits to reduce noise. Tap Refresh or switch filters to inspect more markets."
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp)
+                        )
+                    }
+                } else {
+                    items(state.items, key = { it.signal.id }) { item ->
+                        SignalCard(
+                            item = item,
+                            liveInstrument = com.example.ui.components.resolveLiveInstrument(
+                                symbol = item.signal.symbol,
+                                quotesBySymbol = state.quotesBySymbol
+                            ),
+                            onClick = { viewModel.selectSignal(item) },
+                            onToggleSave = { viewModel.toggleSave(item) },
+                            onCreateOrder = {
+                                viewModel.acceptSignal(item.signal.id)
+                                onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(item.signal))
+                            }
+                        )
+                    }
                 }
             }
-        } else if (state.items.isEmpty()) {
-            Box(
+        }
+    }
+
+    if (showAudioCueSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAudioCueSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp)
             ) {
-                EmptyStatePanel(
-                    icon = Icons.Rounded.Bolt,
-                    title = if (state.filters.tab == SignalsTab.SAVED) "No Saved Signals" else "No Matching Active Signals",
-                    subtitle = if (state.rsiFilterConfig.enabled && state.rsiFilteredOutCount > 0 && state.filters.tab != SignalsTab.SAVED) {
-                        "${state.rsiFilteredOutCount} overbought/oversold signal(s) hidden by RSI filter (${state.rsiFilterConfig.bandLabel}). Disable the RSI filter or adjust the band to view them."
-                    } else {
-                        "Signals auto-archive once SL or Target hits to reduce noise. Tap Refresh or switch filters to inspect more markets."
+                com.example.ui.screens.settings.AudioCueSettingsCard(
+                    settings = state.audioCueSettings,
+                    engineStatus = state.audioEngineStatus,
+                    onUpdateSettings = viewModel::updateAudioCueSettings,
+                    onPreviewEvent = viewModel::previewAudioCue,
+                    onResetDefaults = viewModel::resetAudioCueSettings
+                )
+            }
+        }
+    }
+
+    if (showNotificationPrefsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showNotificationPrefsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                com.example.ui.screens.settings.NotificationPreferencesCard(
+                    preferences = state.notificationPreferences,
+                    onUpdatePreferences = viewModel::updateNotificationPreferences,
+                    onResetDefaults = viewModel::resetNotificationPreferences,
+                    onRequestNotificationPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
                     }
                 )
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(state.items, key = { it.signal.id }) { item ->
-                    SignalCard(
-                        item = item,
-                        liveInstrument = com.example.ui.components.resolveLiveInstrument(
-                            symbol = item.signal.symbol,
-                            quotesBySymbol = state.quotesBySymbol
-                        ),
-                        onClick = { viewModel.selectSignal(item) },
-                        onToggleSave = { viewModel.toggleSave(item) },
-                        onCreateOrder = {
-                            viewModel.acceptSignal(item.signal.id)
-                            onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(item.signal))
-                        }
-                    )
-                }
-            }
+        }
+    }
+
+    if (showRsiSettingsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showRsiSettingsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            RsiSettingsSheetContent(
+                currentConfig = state.rsiFilterConfig,
+                onApply = { updated ->
+                    viewModel.updateRsiScannerConfig(updated)
+                    showRsiSettingsSheet = false
+                },
+                onDismiss = { showRsiSettingsSheet = false }
+            )
         }
     }
 

@@ -2,12 +2,18 @@ package com.example.data.ai
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Looper
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -120,6 +126,9 @@ data class AiProviderConfig(
 class SecureAiConfigStore @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val updatedByUser = AtomicBoolean(false)
+
     private val prefs: SharedPreferences by lazy {
         runCatching {
             val masterKey = MasterKey.Builder(context)
@@ -137,8 +146,26 @@ class SecureAiConfigStore @Inject constructor(
         }
     }
 
-    private val _config = MutableStateFlow(load())
+    private val _config = MutableStateFlow(AiProviderConfig())
     val config: StateFlow<AiProviderConfig> = _config.asStateFlow()
+
+    init {
+        val isMainThread = runCatching {
+            val main = Looper.getMainLooper()
+            main != null && Looper.myLooper() == main
+        }.getOrDefault(false)
+
+        if (isMainThread) {
+            ioScope.launch {
+                val loaded = runCatching { load() }.getOrDefault(AiProviderConfig())
+                if (!updatedByUser.get()) {
+                    _config.value = loaded
+                }
+            }
+        } else {
+            _config.value = runCatching { load() }.getOrDefault(AiProviderConfig())
+        }
+    }
 
     fun getCurrent(): AiProviderConfig = _config.value
 
@@ -162,6 +189,7 @@ class SecureAiConfigStore @Inject constructor(
     }
 
     fun save(newConfig: AiProviderConfig) {
+        updatedByUser.set(true)
         val rawModel = newConfig.modelName.trim()
         val safeModel = if (newConfig.provider == AiProvider.FIREBASE_AI_LOGIC && rawModel.startsWith("gemini-2.")) {
             newConfig.provider.defaultModel
@@ -175,17 +203,28 @@ class SecureAiConfigStore @Inject constructor(
             customBaseUrl = newConfig.customBaseUrl.trim(),
             autoConnect = newConfig.autoConnect
         )
-        prefs.edit()
-            .putString(KEY_PROVIDER, sanitized.provider.name)
-            .putString(KEY_API_KEY, sanitized.apiKey)
-            .putString(KEY_MODEL, sanitized.modelName)
-            .putString(KEY_BASE_URL, sanitized.customBaseUrl)
-            .putBoolean(KEY_AUTO_CONNECT, sanitized.autoConnect)
-            .putString(keyForProvider(sanitized.provider), sanitized.apiKey)
-            .putString(modelForProvider(sanitized.provider), sanitized.modelName)
-            .putString(baseUrlForProvider(sanitized.provider), sanitized.customBaseUrl)
-            .apply()
         _config.value = sanitized
+        val persistBlock = {
+            prefs.edit()
+                .putString(KEY_PROVIDER, sanitized.provider.name)
+                .putString(KEY_API_KEY, sanitized.apiKey)
+                .putString(KEY_MODEL, sanitized.modelName)
+                .putString(KEY_BASE_URL, sanitized.customBaseUrl)
+                .putBoolean(KEY_AUTO_CONNECT, sanitized.autoConnect)
+                .putString(keyForProvider(sanitized.provider), sanitized.apiKey)
+                .putString(modelForProvider(sanitized.provider), sanitized.modelName)
+                .putString(baseUrlForProvider(sanitized.provider), sanitized.customBaseUrl)
+                .apply()
+        }
+        val isMainThread = runCatching {
+            val main = Looper.getMainLooper()
+            main != null && Looper.myLooper() == main
+        }.getOrDefault(false)
+        if (isMainThread) {
+            ioScope.launch { runCatching { persistBlock() } }
+        } else {
+            persistBlock()
+        }
     }
 
     fun switchProvider(provider: AiProvider): AiProviderConfig {

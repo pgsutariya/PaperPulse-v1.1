@@ -31,6 +31,18 @@ enum class AudioCueEvent(
     SIGNAL_OUTCOME(
         label = "Signal Target / SL Update",
         subtitle = "Active signals resolving at T1, T2, or Stop Loss"
+    ),
+    INTRADAY_HIGH_BREAKOUT(
+        label = "Intraday High Breakout",
+        subtitle = "LTP crosses above the running intraday session high"
+    ),
+    INTRADAY_LOW_BREAKDOWN(
+        label = "Intraday Low Breakdown",
+        subtitle = "LTP crosses below the running intraday session low"
+    ),
+    PRICE_VOLATILITY_SPIKE(
+        label = "Price Volatility Spike",
+        subtitle = "Rapid LTP surge or drop exceeding your volatility threshold"
     )
 }
 
@@ -124,6 +136,36 @@ enum class AudioCuePreset(
             AudioToneNote(frequencyHz = 1318.51, startOffsetMs = 110, durationMs = 120, gain = 0.55)
         )
     ),
+    BREAKOUT_SURGE(
+        label = "Breakout Surge",
+        defaultWaveform = AudioWaveform.TRIANGLE,
+        notes = listOf(
+            AudioToneNote(frequencyHz = 659.25, startOffsetMs = 0, durationMs = 85, gain = 0.72),
+            AudioToneNote(frequencyHz = 880.0, startOffsetMs = 70, durationMs = 90, gain = 0.80),
+            AudioToneNote(frequencyHz = 1318.51, startOffsetMs = 145, durationMs = 110, gain = 0.88),
+            AudioToneNote(frequencyHz = 1567.98, startOffsetMs = 235, durationMs = 220, gain = 0.95)
+        )
+    ),
+    BREAKDOWN_DROP(
+        label = "Breakdown Drop",
+        defaultWaveform = AudioWaveform.SAWTOOTH,
+        notes = listOf(
+            AudioToneNote(frequencyHz = 698.46, startOffsetMs = 0, durationMs = 90, gain = 0.68),
+            AudioToneNote(frequencyHz = 523.25, startOffsetMs = 85, durationMs = 95, gain = 0.74),
+            AudioToneNote(frequencyHz = 392.0, startOffsetMs = 175, durationMs = 110, gain = 0.80),
+            AudioToneNote(frequencyHz = 311.13, startOffsetMs = 275, durationMs = 230, gain = 0.85)
+        )
+    ),
+    VOLATILITY_SIREN(
+        label = "Volatility Pulse",
+        defaultWaveform = AudioWaveform.SQUARE,
+        notes = listOf(
+            AudioToneNote(frequencyHz = 880.0, startOffsetMs = 0, durationMs = 75, gain = 0.55),
+            AudioToneNote(frequencyHz = 1174.66, startOffsetMs = 80, durationMs = 75, gain = 0.62),
+            AudioToneNote(frequencyHz = 880.0, startOffsetMs = 165, durationMs = 75, gain = 0.55),
+            AudioToneNote(frequencyHz = 1318.51, startOffsetMs = 245, durationMs = 160, gain = 0.68)
+        )
+    ),
     SILENT(
         label = "Muted",
         defaultWaveform = AudioWaveform.SINE,
@@ -153,6 +195,10 @@ data class AudioCueSettings(
     val masterVolume: Float = 0.80f,
     /** Minimum signal win-probability percentage required to fire the high-probability audio cue. */
     val minHighProbPercent: Int = 65,
+    /** Minimum rapid price swing (%) within the short volatility window to fire a volatility alert. */
+    val volatilityThresholdPct: Double = 0.75,
+    /** Per-symbol cooldown (seconds) between repeated breakout or volatility sound alerts. */
+    val breakoutCooldownSec: Int = 45,
     val orderFilled: AudioCueProfile = AudioCueProfile(
         enabled = true,
         preset = AudioCuePreset.BELL_CHIME,
@@ -182,6 +228,24 @@ data class AudioCueSettings(
         preset = AudioCuePreset.CRYSTAL_PULSE,
         waveform = AudioWaveform.TRIANGLE,
         pitchMultiplier = 1.0f
+    ),
+    val intradayHighBreakout: AudioCueProfile = AudioCueProfile(
+        enabled = true,
+        preset = AudioCuePreset.BREAKOUT_SURGE,
+        waveform = AudioWaveform.TRIANGLE,
+        pitchMultiplier = 1.0f
+    ),
+    val intradayLowBreakdown: AudioCueProfile = AudioCueProfile(
+        enabled = true,
+        preset = AudioCuePreset.BREAKDOWN_DROP,
+        waveform = AudioWaveform.SAWTOOTH,
+        pitchMultiplier = 1.0f
+    ),
+    val priceVolatilitySpike: AudioCueProfile = AudioCueProfile(
+        enabled = true,
+        preset = AudioCuePreset.VOLATILITY_SIREN,
+        waveform = AudioWaveform.SQUARE,
+        pitchMultiplier = 1.0f
     )
 ) {
     fun profileFor(event: AudioCueEvent): AudioCueProfile = when (event) {
@@ -190,6 +254,9 @@ data class AudioCueSettings(
         AudioCueEvent.STOP_LOSS_HIT -> stopLossHit
         AudioCueEvent.HIGH_PROB_SIGNAL -> highProbSignal
         AudioCueEvent.SIGNAL_OUTCOME -> signalOutcome
+        AudioCueEvent.INTRADAY_HIGH_BREAKOUT -> intradayHighBreakout
+        AudioCueEvent.INTRADAY_LOW_BREAKDOWN -> intradayLowBreakdown
+        AudioCueEvent.PRICE_VOLATILITY_SPIKE -> priceVolatilitySpike
     }
 
     fun withProfile(event: AudioCueEvent, profile: AudioCueProfile): AudioCueSettings = when (event) {
@@ -198,6 +265,9 @@ data class AudioCueSettings(
         AudioCueEvent.STOP_LOSS_HIT -> copy(stopLossHit = profile)
         AudioCueEvent.HIGH_PROB_SIGNAL -> copy(highProbSignal = profile)
         AudioCueEvent.SIGNAL_OUTCOME -> copy(signalOutcome = profile)
+        AudioCueEvent.INTRADAY_HIGH_BREAKOUT -> copy(intradayHighBreakout = profile)
+        AudioCueEvent.INTRADAY_LOW_BREAKDOWN -> copy(intradayLowBreakdown = profile)
+        AudioCueEvent.PRICE_VOLATILITY_SPIKE -> copy(priceVolatilitySpike = profile)
     }
 
     /**
@@ -218,6 +288,7 @@ data class AudioCueSettings(
     companion object {
         val DEFAULT = AudioCueSettings()
         val HIGH_PROB_THRESHOLDS = listOf(55, 60, 65, 70, 75, 80)
+        val VOLATILITY_THRESHOLDS_PCT = listOf(0.35, 0.50, 0.75, 1.0, 1.5, 2.0)
     }
 }
 

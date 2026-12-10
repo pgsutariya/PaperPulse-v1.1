@@ -228,6 +228,39 @@ fun AudioCueSettingsCard(
                         }
                     }
 
+                    // Price Volatility Spike % Threshold
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Volatility Spike Alert Threshold (${String.format(Locale.US, "%.2f", settings.volatilityThresholdPct)}% / 30s)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AudioCueSettings.VOLATILITY_THRESHOLDS_PCT.forEach { pct ->
+                                val selected = kotlin.math.abs(settings.volatilityThresholdPct - pct) < 0.001
+                                val tagKey = String.format(Locale.US, "%.2f", pct).replace(".", "_")
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        onUpdateSettings(settings.copy(volatilityThresholdPct = pct))
+                                    },
+                                    label = { Text("${String.format(Locale.US, "%.2f", pct)}%") },
+                                    modifier = Modifier.testTag("audio_volatility_threshold_$tagKey"),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = tradingColors.amber.copy(alpha = 0.18f),
+                                        selectedLabelColor = tradingColors.amber
+                                    )
+                                )
+                            }
+                        }
+                    }
+
                     HorizontalDivider(color = tradingColors.border.copy(alpha = 0.6f))
 
                     // Per-Event Sound Customizer Rows

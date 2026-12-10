@@ -199,6 +199,16 @@
   let binanceWs = null;
   let binanceConnected = false;
 
+  const DEFAULT_SOUND_ALERTS = {
+    enabled: true,
+    highBreakout: true,
+    lowBreakdown: true,
+    volatilitySpike: true,
+    volatilityThresholdPct: 0.75,
+    cooldownSec: 45,
+    volume: 0.80,
+  };
+
   function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -216,6 +226,7 @@
           signalRecords: Array.isArray(parsed.signalRecords) ? parsed.signalRecords : [],
           notificationsEnabled: Boolean(parsed.notificationsEnabled),
           signalNotificationsEnabled: parsed.signalNotificationsEnabled !== false,
+          soundAlerts: Object.assign({}, DEFAULT_SOUND_ALERTS, parsed.soundAlerts || {}),
           broker: parsed.broker || { provider: "PUBLIC_FREE", apiKey: "", accessToken: "", connectedAt: null },
           theme: parsed.theme || "dark",
           chartLibrary: typeof parsed.chartLibrary === "string" ? parsed.chartLibrary : "native",
@@ -240,6 +251,7 @@
       signalRecords: [],
       notificationsEnabled: false,
       signalNotificationsEnabled: true,
+      soundAlerts: Object.assign({}, DEFAULT_SOUND_ALERTS),
       broker: { provider: "PUBLIC_FREE", apiKey: "", accessToken: "", connectedAt: null },
       theme: "dark",
       chartLibrary: "native",
@@ -364,6 +376,206 @@
       try {
         new Notification(title, { body, tag: isSignal ? "pp_signal" : "pp_trade" });
       } catch (_) { /* ignore blocked notification */ }
+    }
+  }
+
+  // =========================================================================
+  // 3B. WEB AUDIO API — PRICE VOLATILITY & INTRADAY BREAKOUT SOUND ALERTS
+  // =========================================================================
+  let ppAudioCtx = null;
+  const volatilityTracker = new Map(); // symbol -> { seeded, samples: [{t,p}], lastAlertAt: {} }
+  const recentSoundAlerts = [];
+
+  const WEB_AUDIO_PATTERNS = {
+    HIGH_BREAKOUT: {
+      waveform: "triangle",
+      notes: [
+        { freq: 659.25, offsetMs: 0, durationMs: 85, gain: 0.72 },
+        { freq: 880.0, offsetMs: 70, durationMs: 90, gain: 0.80 },
+        { freq: 1318.51, offsetMs: 145, durationMs: 110, gain: 0.88 },
+        { freq: 1567.98, offsetMs: 235, durationMs: 220, gain: 0.95 },
+      ],
+    },
+    LOW_BREAKDOWN: {
+      waveform: "sawtooth",
+      notes: [
+        { freq: 698.46, offsetMs: 0, durationMs: 90, gain: 0.65 },
+        { freq: 523.25, offsetMs: 85, durationMs: 95, gain: 0.72 },
+        { freq: 392.0, offsetMs: 175, durationMs: 110, gain: 0.78 },
+        { freq: 311.13, offsetMs: 275, durationMs: 230, gain: 0.84 },
+      ],
+    },
+    VOLATILITY_SPIKE: {
+      waveform: "square",
+      notes: [
+        { freq: 880.0, offsetMs: 0, durationMs: 75, gain: 0.52 },
+        { freq: 1174.66, offsetMs: 80, durationMs: 75, gain: 0.58 },
+        { freq: 880.0, offsetMs: 165, durationMs: 75, gain: 0.52 },
+        { freq: 1318.51, offsetMs: 245, durationMs: 160, gain: 0.65 },
+      ],
+    },
+  };
+
+  function ensureWebAudioContext() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!ppAudioCtx) {
+      ppAudioCtx = new AudioCtx();
+    }
+    if (ppAudioCtx.state === "suspended" && typeof ppAudioCtx.resume === "function") {
+      ppAudioCtx.resume().catch(() => {});
+    }
+    return ppAudioCtx;
+  }
+
+  function unlockWebAudioOnce() {
+    ensureWebAudioContext();
+  }
+  window.addEventListener("pointerdown", unlockWebAudioOnce, { once: true, passive: true });
+  window.addEventListener("keydown", unlockWebAudioOnce, { once: true, passive: true });
+
+  function playWebAudioCue(kind, forcePreview = false) {
+    const cfg = state.soundAlerts || DEFAULT_SOUND_ALERTS;
+    if (!forcePreview && !cfg.enabled) return false;
+    const vol = Math.max(0, Math.min(1, Number(cfg.volume) || 0));
+    if (vol <= 0.005) return false;
+    const pattern = WEB_AUDIO_PATTERNS[kind];
+    if (!pattern) return false;
+
+    const ctx = ensureWebAudioContext();
+    if (!ctx) return false;
+
+    try {
+      const now = ctx.currentTime + 0.015;
+      const masterGain = ctx.createGain();
+      masterGain.gain.setValueAtTime(vol * 0.55, now);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(
+        pattern.waveform === "square" || pattern.waveform === "sawtooth" ? 2800 : 6500,
+        now
+      );
+      filter.connect(masterGain);
+      masterGain.connect(ctx.destination);
+
+      pattern.notes.forEach((n) => {
+        const start = now + n.offsetMs / 1000;
+        const dur = Math.max(0.03, n.durationMs / 1000);
+        const end = start + dur;
+        const osc = ctx.createOscillator();
+        const env = ctx.createGain();
+        osc.type = pattern.waveform;
+        osc.frequency.setValueAtTime(n.freq, start);
+        env.gain.setValueAtTime(0.0001, start);
+        env.gain.linearRampToValueAtTime(n.gain, start + Math.min(0.014, dur * 0.2));
+        env.gain.exponentialRampToValueAtTime(0.0001, end);
+        osc.connect(env);
+        env.connect(filter);
+        osc.start(start);
+        osc.stop(end + 0.02);
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function renderSoundAlertLog() {
+    const el = document.getElementById("soundAlertLog");
+    if (!el) return;
+    if (recentSoundAlerts.length === 0) {
+      el.textContent = "Waiting for live LTP high/low breakout or volatility events…";
+      return;
+    }
+    el.innerHTML = recentSoundAlerts
+      .slice(0, 5)
+      .map((a) => `<div>[${fmtIstTime(a.time)} IST] ${esc(a.text)}</div>`)
+      .join("");
+  }
+
+  function recordAndFireSoundAlert(kind, symbol, title, body, toastType) {
+    playWebAudioCue(kind, false);
+    recentSoundAlerts.unshift({ time: Date.now(), kind, symbol, text: `${title} — ${body}` });
+    if (recentSoundAlerts.length > 15) recentSoundAlerts.length = 15;
+    renderSoundAlertLog();
+    showToast(`${title}: ${body}`, toastType);
+    sendBrowserNotification(title, body, true);
+  }
+
+  function evaluateBreakoutAndVolatilityAlerts(symbol, prevLtp, prevHigh, prevLow, price, inst) {
+    const cfg = state.soundAlerts || DEFAULT_SOUND_ALERTS;
+    const now = Date.now();
+    let track = volatilityTracker.get(symbol);
+    if (!track) {
+      volatilityTracker.set(symbol, {
+        seeded: true,
+        samples: [{ t: now, p: price }],
+        lastAlertAt: {},
+      });
+      return;
+    }
+
+    const cooldownMs = Math.max(5, Number(cfg.cooldownSec) || 45) * 1000;
+    const canFire = (k) => !track.lastAlertAt[k] || (now - track.lastAlertAt[k]) >= cooldownMs;
+    const eps = Math.max((inst.tickSize || 0.05) * 0.25, 1e-6);
+
+    // 1. Intraday High Breakout
+    if (cfg.enabled && cfg.highBreakout && Number.isFinite(prevHigh) && prevHigh > 0 &&
+        price > prevHigh + eps && prevLtp <= prevHigh + eps && canFire("HIGH_BREAKOUT")) {
+      track.lastAlertAt.HIGH_BREAKOUT = now;
+      recordAndFireSoundAlert(
+        "HIGH_BREAKOUT",
+        symbol,
+        `High Breakout: ${symbol}`,
+        `LTP ${fmtPrice(price, inst.currency)} crossed intraday high ${fmtPrice(prevHigh, inst.currency)}`,
+        "success"
+      );
+    }
+
+    // 2. Intraday Low Breakdown
+    if (cfg.enabled && cfg.lowBreakdown && Number.isFinite(prevLow) && prevLow > 0 &&
+        price < prevLow - eps && prevLtp >= prevLow - eps && canFire("LOW_BREAKDOWN")) {
+      track.lastAlertAt.LOW_BREAKDOWN = now;
+      recordAndFireSoundAlert(
+        "LOW_BREAKDOWN",
+        symbol,
+        `Low Breakdown: ${symbol}`,
+        `LTP ${fmtPrice(price, inst.currency)} broke below intraday low ${fmtPrice(prevLow, inst.currency)}`,
+        "warn"
+      );
+    }
+
+    // 3. Price Volatility Spike (rolling 30s window)
+    track.samples.push({ t: now, p: price });
+    const cutoff = now - 30000;
+    while (track.samples.length > 1 && track.samples[0].t < cutoff) {
+      track.samples.shift();
+    }
+    const thresholdPct = Math.max(0.1, Number(cfg.volatilityThresholdPct) || 0.75);
+    if (cfg.enabled && cfg.volatilitySpike && track.samples.length >= 2 && canFire("VOLATILITY_SPIKE")) {
+      let maxAbsPct = 0;
+      let signedPct = 0;
+      for (let i = 0; i < track.samples.length; i++) {
+        const base = track.samples[i].p;
+        if (base <= 0) continue;
+        const pct = ((price - base) / base) * 100;
+        if (Math.abs(pct) > maxAbsPct) {
+          maxAbsPct = Math.abs(pct);
+          signedPct = pct;
+        }
+      }
+      if (maxAbsPct >= thresholdPct) {
+        track.lastAlertAt.VOLATILITY_SPIKE = now;
+        const sign = signedPct >= 0 ? "+" : "";
+        recordAndFireSoundAlert(
+          "VOLATILITY_SPIKE",
+          symbol,
+          `Volatility Spike: ${symbol}`,
+          `${sign}${signedPct.toFixed(2)}% rapid move @ ${fmtPrice(price, inst.currency)}`,
+          signedPct >= 0 ? "success" : "error"
+        );
+      }
     }
   }
 
@@ -537,7 +749,11 @@
     const inst = market.get(symbol);
     if (!inst || !Number.isFinite(newLtp) || newLtp <= 0) return;
 
+    const prevLtp = inst.ltp;
+    const prevHigh = inst.high;
+    const prevLow = inst.low;
     const price = roundTick(newLtp, inst.tickSize);
+    evaluateBreakoutAndVolatilityAlerts(symbol, prevLtp, prevHigh, prevLow, price, inst);
     inst.ltp = price;
     if (Number.isFinite(meta.prevClose) && meta.prevClose > 0) inst.prevClose = meta.prevClose;
     if (Number.isFinite(meta.high) && meta.high > 0) inst.high = Math.max(meta.high, price);
@@ -1666,9 +1882,8 @@
   // ---------------------------------------------------------------------------------------------
   const CHART_LIBRARIES = [
     { id: "native", label: "Built-in canvas", summary: "The web app's own chart, with Range measure, the zoom buttons and click-to-trade.", license: "PaperPulse" },
-    { id: "lightweight", label: "TradingView Lightweight Charts", summary: "Fast and clean, with tap-to-trade and labelled position and order lines.", license: "Apache-2.0 · TradingView" },
-    { id: "lightweight-candlekit", label: "Lightweight Charts + Candlekit", summary: "Adds a drawing toolbar: trendlines, rays, Fibonacci, channels, rectangles, plus Shift-drag to measure. Saved per symbol.", license: "MIT · Candlekit 0.2.1 (early-stage)" },
-    { id: "klinecharts", label: "KLineCharts", summary: "Separate volume pane with an OHLC and indicator legend.", license: "Apache-2.0 · KLineCharts 10.1.1" },
+    { id: "lightweight", label: "TradingView Lightweight Charts", summary: "Fast TradingView chart with built-in Candlekit drawing tools (trendlines, rays, Fibonacci, channels, rectangles, plus Shift-drag ruler), tap-to-trade, and labelled position lines. Saved per symbol.", license: "Apache-2.0 · TradingView + MIT · Candlekit 0.2.1" },
+    { id: "klinecharts", label: "KLineCharts (Advanced)", summary: "Closest to TradingView Advanced Charts: on-chart indicator picker (EMA, BOLL, RSI, MACD, KDJ & more in separate sub-panes), interactive draggable drawing toolbar, and live OHLC + indicator legend.", license: "Apache-2.0 · KLineCharts 10.1.1" },
     { id: "openalgo", label: "OpenAlgo Charts", summary: "Its own canvas engine with a volume pane. Zone boxes are not drawn.", license: "Apache-2.0 · openalgo-charts 2.7.5" },
     { id: "echarts", label: "Apache ECharts", summary: "General-purpose charting with a volume grid and labelled levels.", license: "Apache-2.0 · ECharts 6.1.0" },
     { id: "uplot", label: "uPlot", summary: "The smallest and fastest. Drag to zoom, double-click to reset.", license: "MIT · uPlot 1.6.32" }
@@ -1678,7 +1893,8 @@
   let chartEngineSignature = "";
 
   function activeChartLibrary() {
-    const id = state.chartLibrary || "native";
+    const raw = state.chartLibrary || "native";
+    const id = raw === "lightweight-candlekit" ? "lightweight" : raw;
     if (id === "native" || id === chartEngineFailed) return "native";
     return CHART_LIBRARIES.some((l) => l.id === id) ? id : "native";
   }
@@ -1828,21 +2044,87 @@
     `).join("");
   }
 
+  function syncSoundAlertControls() {
+    const cfg = state.soundAlerts || DEFAULT_SOUND_ALERTS;
+    const btn = document.getElementById("toggleSoundAlertsBtn");
+    if (btn) {
+      btn.textContent = cfg.enabled ? "🔊 Sound" : "🔇 Sound";
+      btn.classList.toggle("active-tool", Boolean(cfg.enabled));
+    }
+    const master = document.getElementById("soundAlertsMaster");
+    if (master) master.checked = Boolean(cfg.enabled);
+    const highEl = document.getElementById("soundHighBreakout");
+    if (highEl) highEl.checked = Boolean(cfg.highBreakout);
+    const lowEl = document.getElementById("soundLowBreakdown");
+    if (lowEl) lowEl.checked = Boolean(cfg.lowBreakdown);
+    const volEl = document.getElementById("soundVolatilitySpike");
+    if (volEl) volEl.checked = Boolean(cfg.volatilitySpike);
+    const pctEl = document.getElementById("soundVolatilityPct");
+    if (pctEl) pctEl.value = String(cfg.volatilityThresholdPct ?? 0.75);
+    const cdEl = document.getElementById("soundCooldownSec");
+    if (cdEl) cdEl.value = String(cfg.cooldownSec ?? 45);
+    const volSlider = document.getElementById("soundVolume");
+    const volPct = Math.round((cfg.volume ?? 0.8) * 100);
+    if (volSlider) volSlider.value = String(volPct);
+    const volLbl = document.getElementById("soundVolumeLabel");
+    if (volLbl) volLbl.textContent = `${volPct}%`;
+    renderSoundAlertLog();
+  }
+
   function bindSettings() {
     const host = document.getElementById("chartLibraryOptions");
-    if (!host) return;
-    host.addEventListener("change", (e) => {
-      const input = e.target.closest("input[name=chartLibrary]");
-      if (!input) return;
-      state.chartLibrary = input.value;
-      if (chartEngineFailed === input.value) chartEngineFailed = null; // a deliberate re-pick gets another try
-      chartEngineSignature = "";
-      saveState();
+    if (host) {
+      host.addEventListener("change", (e) => {
+        const input = e.target.closest("input[name=chartLibrary]");
+        if (!input) return;
+        state.chartLibrary = input.value;
+        if (chartEngineFailed === input.value) chartEngineFailed = null; // a deliberate re-pick gets another try
+        chartEngineSignature = "";
+        saveState();
+        renderSettings();
+        const lib = CHART_LIBRARIES.find((l) => l.id === input.value);
+        showToast(`Chart now drawn with ${lib ? lib.label : input.value}`, "info");
+      });
       renderSettings();
-      const lib = CHART_LIBRARIES.find((l) => l.id === input.value);
-      showToast(`Chart now drawn with ${lib ? lib.label : input.value}`, "info");
-    });
-    renderSettings();
+    }
+
+    const updateSoundCfg = (patch) => {
+      state.soundAlerts = Object.assign({}, DEFAULT_SOUND_ALERTS, state.soundAlerts || {}, patch);
+      saveState();
+      syncSoundAlertControls();
+    };
+    const topSoundBtn = document.getElementById("toggleSoundAlertsBtn");
+    if (topSoundBtn) {
+      topSoundBtn.addEventListener("click", () => {
+        const next = !(state.soundAlerts && state.soundAlerts.enabled);
+        updateSoundCfg({ enabled: next });
+        if (next) playWebAudioCue("HIGH_BREAKOUT", true);
+        showToast(next ? "Breakout & volatility sound alerts enabled." : "Breakout & volatility sound alerts muted.", next ? "success" : "info");
+      });
+    }
+    const master = document.getElementById("soundAlertsMaster");
+    if (master) master.addEventListener("change", () => updateSoundCfg({ enabled: master.checked }));
+    const highEl = document.getElementById("soundHighBreakout");
+    if (highEl) highEl.addEventListener("change", () => updateSoundCfg({ highBreakout: highEl.checked }));
+    const lowEl = document.getElementById("soundLowBreakdown");
+    if (lowEl) lowEl.addEventListener("change", () => updateSoundCfg({ lowBreakdown: lowEl.checked }));
+    const volEl = document.getElementById("soundVolatilitySpike");
+    if (volEl) volEl.addEventListener("change", () => updateSoundCfg({ volatilitySpike: volEl.checked }));
+    const pctEl = document.getElementById("soundVolatilityPct");
+    if (pctEl) pctEl.addEventListener("change", () => updateSoundCfg({ volatilityThresholdPct: Math.max(0.1, Number(pctEl.value) || 0.75) }));
+    const cdEl = document.getElementById("soundCooldownSec");
+    if (cdEl) cdEl.addEventListener("change", () => updateSoundCfg({ cooldownSec: Math.max(5, Math.round(Number(cdEl.value) || 45)) }));
+    const volSlider = document.getElementById("soundVolume");
+    if (volSlider) volSlider.addEventListener("input", () => updateSoundCfg({ volume: Math.max(0, Math.min(1, Number(volSlider.value) / 100)) }));
+
+    const testHigh = document.getElementById("testHighBreakoutSoundBtn");
+    if (testHigh) testHigh.addEventListener("click", () => { playWebAudioCue("HIGH_BREAKOUT", true); showToast("Previewed Intraday High Breakout sound", "success"); });
+    const testLow = document.getElementById("testLowBreakdownSoundBtn");
+    if (testLow) testLow.addEventListener("click", () => { playWebAudioCue("LOW_BREAKDOWN", true); showToast("Previewed Intraday Low Breakdown sound", "warn"); });
+    const testVol = document.getElementById("testVolatilitySoundBtn");
+    if (testVol) testVol.addEventListener("click", () => { playWebAudioCue("VOLATILITY_SPIKE", true); showToast("Previewed Price Volatility Spike sound", "info"); });
+
+    syncSoundAlertControls();
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -1951,9 +2233,9 @@
     const canvas = document.getElementById("candleCanvas");
     if (!canvas) return;
     const chartLibrary = activeChartLibrary();
-    // Candlekit's drawing toolbar runs down the chart's left edge; the legend would cover its top button.
+    // Candlekit and KLineCharts place their drawing toolbar down the left edge; shift the legend clear of it.
     const legend = document.getElementById("chartLegend");
-    if (legend) legend.classList.toggle("beside-draw-toolbar", chartLibrary === "lightweight-candlekit");
+    if (legend) legend.classList.toggle("beside-draw-toolbar", chartLibrary === "lightweight" || chartLibrary === "klinecharts");
     if (chartLibrary !== "native") {
       renderChartWithEngine(chartLibrary);
       return;
@@ -5245,10 +5527,152 @@
   function renderStrategy() {
     if (!window.PaperPulseStrategy) return;
     if (currentStrategySubTab === "scanner") renderScanner();
+    else if (currentStrategySubTab === "trailing") renderTrailingAtrPane();
     else if (currentStrategySubTab === "simulator") renderSimulatorInputs();
     else if (currentStrategySubTab === "taxlots") renderTaxLots();
     else if (currentStrategySubTab === "rebalance") renderRebalanceTargets();
     else if (currentStrategySubTab === "screener") renderScreenerRules();
+  }
+
+  // ----------------------------------------------------------- trailing ATR calculator
+  let lastWebTrailingPlan = null;
+
+  function renderTrailingAtrPane() {
+    const posSel = document.getElementById("trailPositionSelect");
+    const symSel = document.getElementById("trailSymbolSelect");
+    if (!posSel || !symSel) return;
+
+    const prevPosVal = posSel.value;
+    const posOptions = [`<option value="">Manual symbol (no open position)</option>`]
+      .concat(state.positions.map((p) => {
+        const pnl = getPositionPnl(p);
+        return `<option value="${esc(p.id)}">${esc(p.symbol)} · ${p.side} ${p.qty} @ ${p.avgEntry.toFixed(2)} (${pnl >= 0 ? "+" : ""}${fmtInr(pnl)})</option>`;
+      }));
+    posSel.innerHTML = posOptions.join("");
+    if (prevPosVal && state.positions.some((p) => p.id === prevPosVal)) {
+      posSel.value = prevPosVal;
+    } else if (!prevPosVal && state.positions.length > 0 && !document.getElementById("trailEntry").value) {
+      posSel.value = state.positions[0].id;
+    }
+
+    if (symSel.options.length === 0) {
+      symSel.innerHTML = Array.from(market.values())
+        .map((i) => `<option value="${esc(i.symbol)}">${esc(i.symbol)} — ${esc(i.name)}</option>`)
+        .join("");
+      symSel.value = "NIFTY50";
+    }
+
+    const applyBtn = document.getElementById("trailApplyPosBtn");
+    if (applyBtn) applyBtn.style.display = posSel.value ? "inline-flex" : "none";
+
+    if (!document.getElementById("trailEntry").value) {
+      syncTrailingInputsFromSelection();
+    } else {
+      runWebTrailingAtrCalc();
+    }
+  }
+
+  function syncTrailingInputsFromSelection() {
+    const Strategy = window.PaperPulseStrategy;
+    const posId = document.getElementById("trailPositionSelect")?.value || "";
+    const pos = state.positions.find((p) => p.id === posId);
+    const symSel = document.getElementById("trailSymbolSelect");
+    const symbol = pos ? pos.symbol : (symSel?.value || "NIFTY50");
+    if (pos && symSel) symSel.value = pos.symbol;
+    const inst = market.get(symbol);
+    if (!inst) return;
+
+    const tf = document.getElementById("trailTimeframe")?.value || "5m";
+    const period = Math.max(5, Math.min(50, Number(document.getElementById("trailAtrPeriod")?.value) || 14));
+    const bars = getCandles(symbol, tf);
+    let atr = Strategy ? Strategy.computeWilderAtr(bars, period) : calcAtr(bars, period);
+    if (!(atr > 0)) atr = Math.max(inst.tickSize, inst.ltp * 0.008);
+
+    document.getElementById("trailSide").value = pos ? (pos.side === "BUY" ? "long" : "short") : document.getElementById("trailSide").value;
+    document.getElementById("trailEntry").value = (pos ? pos.avgEntry : inst.ltp).toFixed(2);
+    document.getElementById("trailLtp").value = inst.ltp.toFixed(2);
+    document.getElementById("trailQty").value = String(pos ? pos.qty : Math.max(1, inst.lotSize || 1));
+    document.getElementById("trailAtrVal").value = atr.toFixed(2);
+
+    const applyBtn = document.getElementById("trailApplyPosBtn");
+    if (applyBtn) applyBtn.style.display = pos ? "inline-flex" : "none";
+
+    runWebTrailingAtrCalc();
+  }
+
+  function runWebTrailingAtrCalc() {
+    const Strategy = window.PaperPulseStrategy;
+    const host = document.getElementById("trailResults");
+    if (!Strategy || !host) return;
+
+    const posId = document.getElementById("trailPositionSelect")?.value || "";
+    const pos = state.positions.find((p) => p.id === posId);
+    const symbol = pos ? pos.symbol : (document.getElementById("trailSymbolSelect")?.value || "NIFTY50");
+    const inst = market.get(symbol);
+    const cur = inst ? inst.currency : "₹";
+
+    try {
+      const plan = Strategy.planTrailingAtr({
+        symbol,
+        isLong: document.getElementById("trailSide").value !== "short",
+        entryPrice: Number(document.getElementById("trailEntry").value),
+        currentLtp: Number(document.getElementById("trailLtp").value),
+        quantity: Number(document.getElementById("trailQty").value) || 1,
+        atr: Number(document.getElementById("trailAtrVal").value),
+        tickSize: inst ? inst.tickSize : 0.05,
+        currentStopLoss: pos ? pos.stopLoss : null,
+        currentTarget: pos ? pos.target : null,
+        slAtrMultiplier: Number(document.getElementById("trailSlMult").value) || 1.5,
+        tslStepAtrMultiplier: Number(document.getElementById("trailTslStepMult").value) || 0.5,
+        targetAtrMultiplier: Number(document.getElementById("trailTargetMult").value) || 2.5,
+        trailingTargetStepAtrMultiplier: Number(document.getElementById("trailTargetStepMult").value) || 0.75,
+        activationProfitAtr: Number(document.getElementById("trailBeMult").value) || 1.0,
+        autoAdaptVolatility: Boolean(document.getElementById("trailAutoAdapt").checked),
+      });
+      lastWebTrailingPlan = plan;
+
+      const signed = (v) => `${v >= 0 ? "+" : "-"}${cur}${Math.abs(v).toFixed(2)}`;
+      const ladderRows = plan.stepLadder.map((s) => `
+        <tr>
+          <td class="mono">#${s.step}</td>
+          <td class="num mono">${fmtPrice(s.triggerPrice, cur)}</td>
+          <td class="num mono text-neg">${fmtPrice(s.newStopLoss, cur)}</td>
+          <td class="num mono text-pos">${fmtPrice(s.newTrailingTarget, cur)}</td>
+          <td class="num mono ${s.lockedPnl >= 0 ? "text-pos" : "text-neg"}">${signed(s.lockedPnl)}</td>
+        </tr>
+      `).join("");
+
+      host.innerHTML = `
+        <div class="strategy-card">
+          <div class="strategy-card-head">
+            <h3>${esc(plan.symbol)} · ${plan.isLong ? "LONG" : "SHORT"} Optimal ATR Trailing Plan (${esc(plan.regime.label)} · ${plan.atrPercentOfLtp}% ATR · ${plan.regimeScaleApplied}×)</h3>
+          </div>
+          <div class="strategy-kpis">
+            <div class="strategy-kpi"><span>Dynamic Trailing SL</span><strong class="mono text-neg">${fmtPrice(plan.dynamicTrailingStopLoss, cur)}</strong><small>Optimal Step: ${fmtPrice(plan.optimalTslStepDistance, cur)} (${plan.optimalTslStepPercent}%)</small></div>
+            <div class="strategy-kpi"><span>Optimal Trailing Target</span><strong class="mono text-pos">${fmtPrice(plan.optimalTargetPrice, cur)}</strong><small>Trail Step: ${fmtPrice(plan.optimalTargetStepDistance, cur)} (${plan.optimalTargetStepPercent}%)</small></div>
+            <div class="strategy-kpi"><span>Breakeven Lock Trigger</span><strong class="mono">${fmtPrice(plan.breakevenTriggerPrice, cur)}</strong><small>${plan.isBreakevenLocked ? "Breakeven LOCKED" : "Pending move to lock BE"}</small></div>
+            <div class="strategy-kpi"><span>Risk : Reward &amp; Locked P&amp;L</span><strong class="mono">1 : ${plan.riskRewardRatio}</strong><small>At SL: ${signed(plan.lockedPnlAtStop)} | At Tgt: ${signed(plan.projectedPnlAtTarget)}</small></div>
+          </div>
+          <div class="table-wrap" style="margin-top: 12px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Step</th>
+                  <th class="num">LTP Trigger</th>
+                  <th class="num">New Trailing SL</th>
+                  <th class="num">New Trailing Target</th>
+                  <th class="num">Locked P&amp;L</th>
+                </tr>
+              </thead>
+              <tbody>${ladderRows}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    } catch (err) {
+      lastWebTrailingPlan = null;
+      host.innerHTML = `<div class="strategy-card"><p class="text-neg">${esc(err.message || "Unable to compute ATR trailing plan.")}</p></div>`;
+    }
   }
 
   // ----------------------------------------------------------- setup scanner
@@ -6039,6 +6463,7 @@
     // --- subtabs
     const panes = [
       ["scanner", "strategyScannerPane"],
+      ["trailing", "strategyTrailingPane"],
       ["simulator", "strategySimulatorPane"],
       ["taxlots", "strategyTaxLotsPane"],
       ["rebalance", "strategyRebalancePane"],
@@ -6055,6 +6480,65 @@
         renderStrategy();
       });
     });
+
+    // --- dynamic trailing ATR calculator
+    const trailPosSel = document.getElementById("trailPositionSelect");
+    if (trailPosSel) trailPosSel.addEventListener("change", syncTrailingInputsFromSelection);
+    const trailSymSel = document.getElementById("trailSymbolSelect");
+    if (trailSymSel) {
+      trailSymSel.addEventListener("change", () => {
+        if (trailPosSel) trailPosSel.value = "";
+        syncTrailingInputsFromSelection();
+      });
+    }
+    ["trailTimeframe", "trailAtrPeriod"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("change", syncTrailingInputsFromSelection);
+    });
+    const trailProf = document.getElementById("trailProfile");
+    if (trailProf) {
+      trailProf.addEventListener("change", () => {
+        const profiles = window.PaperPulseStrategy && window.PaperPulseStrategy.TRAILING_PROFILES;
+        const p = profiles && profiles[trailProf.value];
+        if (p) {
+          document.getElementById("trailSlMult").value = String(p.slAtrMult);
+          document.getElementById("trailTslStepMult").value = String(p.tslStepAtrMult);
+          document.getElementById("trailTargetMult").value = String(p.targetAtrMult);
+          document.getElementById("trailTargetStepMult").value = String(p.targetStepAtrMult);
+          document.getElementById("trailBeMult").value = String(p.activationAtrMult);
+        }
+        runWebTrailingAtrCalc();
+      });
+    }
+    ["trailSide", "trailAutoAdapt"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("change", runWebTrailingAtrCalc);
+    });
+    const trailCalcBtn = document.getElementById("trailCalcBtn");
+    if (trailCalcBtn) trailCalcBtn.addEventListener("click", runWebTrailingAtrCalc);
+    const trailSyncBtn = document.getElementById("trailSyncAtrBtn");
+    if (trailSyncBtn) trailSyncBtn.addEventListener("click", syncTrailingInputsFromSelection);
+    const trailApplyBtn = document.getElementById("trailApplyPosBtn");
+    if (trailApplyBtn) {
+      trailApplyBtn.addEventListener("click", () => {
+        const posId = document.getElementById("trailPositionSelect")?.value || "";
+        const pos = state.positions.find((p) => p.id === posId);
+        if (!pos || !lastWebTrailingPlan) {
+          showToast("Select an active position and compute a trailing plan first.", "warn");
+          return;
+        }
+        pos.stopLoss = lastWebTrailingPlan.dynamicTrailingStopLoss;
+        pos.target = lastWebTrailingPlan.optimalTargetPrice;
+        pos.trailingSlStep = lastWebTrailingPlan.optimalTslStepDistance;
+        pos.trailingTargetStep = lastWebTrailingPlan.optimalTargetStepDistance;
+        saveState();
+        renderPositions();
+        showToast(
+          `Applied ATR Trailing SL (${pos.stopLoss.toFixed(2)}, step ${pos.trailingSlStep.toFixed(2)}) & Target (${pos.target.toFixed(2)}) to ${pos.symbol}`,
+          "success"
+        );
+      });
+    }
 
     // --- scanner
     document.querySelectorAll("#scannerSegFilter .pill").forEach((btn) => {

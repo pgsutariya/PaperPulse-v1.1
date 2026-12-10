@@ -182,7 +182,9 @@ class MarketDataRepositoryImpl private constructor(
                 val universe = instrumentDao.getAllOnce().map { it.toDomain() }
                 populateUniverse(universe)
 
-                val savedSettings = credentialsStore.getCurrent()
+                val savedSettings = credentialsStore.awaitLoaded()
+                _segmentConfigs.value = savedSettings.segmentConfigs
+                _activeFeedType.value = savedSettings.selectedFeed
                 simulatedFeed.tickIntervalMs = savedSettings.simulatedTickIntervalMs
                 simulatedFeed.start()
 

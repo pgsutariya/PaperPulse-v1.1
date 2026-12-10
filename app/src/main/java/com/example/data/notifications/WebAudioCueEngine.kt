@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.PI
@@ -47,6 +48,7 @@ class WebAudioCueEngine @Inject constructor(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lastPlayedAt = ConcurrentHashMap<AudioCueEvent, Long>()
+    private val warmupScheduled = AtomicBoolean(false)
 
     @Volatile
     private var cachedSettings: AudioCueSettings = AudioCueSettings.DEFAULT
@@ -60,7 +62,7 @@ class WebAudioCueEngine @Inject constructor(
     @Volatile
     private var webViewInitAttempted: Boolean = false
 
-    private val _engineStatus = MutableStateFlow("Web Audio API Initializing")
+    private val _engineStatus = MutableStateFlow("Web Audio API Standby")
     val engineStatus: StateFlow<String> = _engineStatus.asStateFlow()
 
     init {
@@ -72,11 +74,24 @@ class WebAudioCueEngine @Inject constructor(
     }
 
     /**
-     * Warms up the headless Web Audio API WebView on the main thread (safe to call repeatedly).
+     * Schedules headless Web Audio API WebView warm-up after [delayMs] and once the main thread's
+     * message queue is idle, so Chromium's cold start never blocks MainActivity's first frame draw
+     * or SurfaceSyncGroup transaction.
      */
-    fun warmUp() {
+    fun warmUp(delayMs: Long = DEFAULT_WARMUP_DELAY_MS) {
         if (webViewInitAttempted) return
-        mainHandler.post { initWebViewOnMain() }
+        if (!warmupScheduled.compareAndSet(false, true)) return
+        mainHandler.postDelayed({
+            if (webViewInitAttempted) return@postDelayed
+            runCatching {
+                Looper.myQueue().addIdleHandler {
+                    initWebViewOnMain()
+                    false
+                }
+            }.onFailure {
+                initWebViewOnMain()
+            }
+        }, delayMs.coerceAtLeast(0L))
     }
 
     /**
@@ -112,12 +127,9 @@ class WebAudioCueEngine @Inject constructor(
 
     private fun playProfile(profile: AudioCueProfile, masterVolume: Float) {
         val jsCall = WebAudioCueScriptBuilder.buildPlayJsCall(profile, masterVolume) ?: return
-        mainHandler.post {
-            if (!webViewInitAttempted) {
-                initWebViewOnMain()
-            }
-            val view = webView
-            if (view != null && webAudioPageReady) {
+        val view = webView
+        if (view != null && webAudioPageReady) {
+            mainHandler.post {
                 runCatching {
                     view.evaluateJavascript(jsCall) { result ->
                         if (result == "false" || result == "null") {
@@ -127,8 +139,13 @@ class WebAudioCueEngine @Inject constructor(
                 }.onFailure {
                     playNativeFallback(profile, masterVolume)
                 }
-            } else {
-                playNativeFallback(profile, masterVolume)
+            }
+        } else {
+            // Play immediately via zero-latency native PCM synth without stalling the UI thread
+            // on synchronous WebView construction; warm up WebView gently in the background.
+            playNativeFallback(profile, masterVolume)
+            if (!webViewInitAttempted) {
+                warmUp(delayMs = EARLY_CUE_WARMUP_DELAY_MS)
             }
         }
     }
@@ -257,5 +274,7 @@ class WebAudioCueEngine @Inject constructor(
 
     companion object {
         private const val DEBOUNCE_MS = 1_500L
+        private const val DEFAULT_WARMUP_DELAY_MS = 4_000L
+        private const val EARLY_CUE_WARMUP_DELAY_MS = 1_500L
     }
 }

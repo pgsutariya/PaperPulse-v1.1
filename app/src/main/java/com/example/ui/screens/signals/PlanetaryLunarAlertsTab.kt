@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -104,17 +106,21 @@ fun PlanetaryLunarAlertsTab(
     onSelectCategory: (AstroEventCategory?) -> Unit,
     onToggleEventAlert: (String) -> Unit,
     onApplyEventFilter: (AstroCalendarEvent) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(bottom = 28.dp),
+    headerContent: LazyListScope.() -> Unit = {}
 ) {
     val tradingColors = LocalTradingColors.current
 
     LazyColumn(
         modifier = modifier
-            .fillMaxWidth()
+            .fillMaxSize()
             .testTag("planetary_lunar_alerts_tab"),
-        contentPadding = PaddingValues(bottom = 28.dp),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        headerContent()
+
         // 1. Imminent Planetary / Lunar Alert Banner
         state.nextImminentEvent?.let { nextEv ->
             item(key = "next_imminent") {

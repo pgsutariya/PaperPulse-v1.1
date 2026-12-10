@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -105,188 +106,191 @@ fun AlertScannerTab(
     onSelectRsiBand: (Double, Double) -> Unit = { _, _ -> },
     onOpenRsiSettings: () -> Unit = {},
     onToggleRsiBypassAll: (Boolean) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(bottom = 24.dp),
+    headerContent: LazyListScope.() -> Unit = {}
 ) {
     val colors = LocalTradingColors.current
     var subView by rememberSaveable { mutableStateOf(ScannerSubView.SCANNER) }
     var showBuilder by rememberSaveable { mutableStateOf(false) }
 
-    Column(
+    LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .testTag("alert_scanner_tab"),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        headerContent()
+
         // Multi-feed safety gate strip
-        ScannerFeedGateBanner(
-            statuses = state.segmentGateStatuses,
-            lastSkippedReason = state.lastSkippedReason
-        )
+        item(key = "scanner_feed_gate") {
+            ScannerFeedGateBanner(
+                statuses = state.segmentGateStatuses,
+                lastSkippedReason = state.lastSkippedReason
+            )
+        }
 
         // RSI Overbought / Oversold Scanner Filter Toggle
-        RsiScannerFilterBar(
-            config = state.rsiFilterConfig,
-            filteredCount = state.rsiFilteredCount,
-            filteredLabel = "OB/OS bars skipped",
-            onToggleEnabled = onToggleRsiFilter,
-            onSelectBand = onSelectRsiBand,
-            onOpenSettings = onOpenRsiSettings,
-            onToggleBypassAll = onToggleRsiBypassAll,
-            testTagPrefix = "alert_scanner_rsi"
-        )
+        item(key = "scanner_rsi_bar") {
+            RsiScannerFilterBar(
+                config = state.rsiFilterConfig,
+                filteredCount = state.rsiFilteredCount,
+                filteredLabel = "OB/OS bars skipped",
+                onToggleEnabled = onToggleRsiFilter,
+                onSelectBand = onSelectRsiBand,
+                onOpenSettings = onOpenRsiSettings,
+                onToggleBypassAll = onToggleRsiBypassAll,
+                testTagPrefix = "alert_scanner_rsi"
+            )
+        }
 
         // Sub-view switcher (Scanner & Rules vs Alert History)
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            ScannerSubView.entries.forEachIndexed { idx, option ->
-                val count = if (option == ScannerSubView.SCANNER) state.rules.size else state.events.size
-                SegmentedButton(
-                    selected = subView == option,
-                    onClick = { subView = option },
-                    shape = SegmentedButtonDefaults.itemShape(idx, ScannerSubView.entries.size),
-                    modifier = Modifier.testTag("scanner_subtab_${option.name.lowercase(Locale.US)}")
-                ) {
-                    Text("${option.label} ($count)", style = MaterialTheme.typography.labelMedium)
+        item(key = "scanner_subview_switcher") {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                ScannerSubView.entries.forEachIndexed { idx, option ->
+                    val count = if (option == ScannerSubView.SCANNER) state.rules.size else state.events.size
+                    SegmentedButton(
+                        selected = subView == option,
+                        onClick = { subView = option },
+                        shape = SegmentedButtonDefaults.itemShape(idx, ScannerSubView.entries.size),
+                        modifier = Modifier.testTag("scanner_subtab_${option.name.lowercase(Locale.US)}")
+                    ) {
+                        Text("${option.label} ($count)", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }
 
         // Action strip
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Button(
-                onClick = { showBuilder = true },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("scanner_new_rule_button")
+        item(key = "scanner_action_strip") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = "New Alert Rule")
-                Text(" New Alert Rule")
-            }
-            OutlinedButton(
-                onClick = onScanNow,
-                enabled = !state.isScanning && state.rules.any { it.isEnabled },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("scanner_run_now_button")
-            ) {
-                Icon(Icons.Rounded.Radar, contentDescription = "Run Scanner")
-                Text(if (state.isScanning) " Scanning…" else " Scan Now")
+                Button(
+                    onClick = { showBuilder = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("scanner_new_rule_button")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "New Alert Rule")
+                    Text(" New Alert Rule")
+                }
+                OutlinedButton(
+                    onClick = onScanNow,
+                    enabled = !state.isScanning && state.rules.any { it.isEnabled },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("scanner_run_now_button")
+                ) {
+                    Icon(Icons.Rounded.Radar, contentDescription = "Run Scanner")
+                    Text(if (state.isScanning) " Scanning…" else " Scan Now")
+                }
             }
         }
 
         when (subView) {
             ScannerSubView.SCANNER -> {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    item {
-                        Text(
-                            text = "Triggered Matches (${state.events.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                item(key = "scanner_hits_header") {
+                    Text(
+                        text = "Triggered Matches (${state.events.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (state.events.isEmpty()) {
+                    item(key = "scanner_hits_empty") {
+                        EmptyStatePanel(
+                            icon = Icons.Rounded.Radar,
+                            title = "No triggered scanner matches yet",
+                            subtitle = "Create an alert rule above and tap Scan Now, or wait for the next closed candle from eligible live/simulated feeds."
                         )
                     }
-
-                    if (state.events.isEmpty()) {
-                        item {
-                            EmptyStatePanel(
-                                icon = Icons.Rounded.Radar,
-                                title = "No triggered scanner matches yet",
-                                subtitle = "Create an alert rule above and tap Scan Now, or wait for the next closed candle from eligible live/simulated feeds."
-                            )
-                        }
-                    } else {
-                        items(state.events.take(20), key = { "hit_${it.id}" }) { event ->
-                            ScannerMatchCard(
-                                event = event,
-                                onCreateOrder = { onCreateOrderFromEvent(event) }
-                            )
-                        }
-                    }
-
-                    item {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Active & Saved Rules (${state.rules.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                } else {
+                    items(state.events.take(20), key = { "hit_${it.id}" }) { event ->
+                        ScannerMatchCard(
+                            event = event,
+                            onCreateOrder = { onCreateOrderFromEvent(event) }
                         )
                     }
+                }
 
-                    if (state.rules.isEmpty()) {
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, colors.border),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "No alert rules configured yet. Tap \"New Alert Rule\" to create indicator, price, pattern, delta, or custom DSL rules.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(12.dp)
-                                )
-                            }
-                        }
-                    } else {
-                        items(state.rules, key = { "rule_${it.id}" }) { rule ->
-                            AlertRuleCard(
-                                rule = rule,
-                                onToggle = { enabled -> onToggleRule(rule.id, enabled) },
-                                onDelete = { onDeleteRule(rule.id) }
+                item(key = "scanner_rules_header") {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Active & Saved Rules (${state.rules.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (state.rules.isEmpty()) {
+                    item(key = "scanner_rules_empty") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "No alert rules configured yet. Tap \"New Alert Rule\" to create indicator, price, pattern, delta, or custom DSL rules.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
                             )
                         }
+                    }
+                } else {
+                    items(state.rules, key = { "rule_${it.id}" }) { rule ->
+                        AlertRuleCard(
+                            rule = rule,
+                            onToggle = { enabled -> onToggleRule(rule.id, enabled) },
+                            onDelete = { onDeleteRule(rule.id) }
+                        )
                     }
                 }
             }
 
             ScannerSubView.HISTORY -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Chronological Alert History",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (state.events.isNotEmpty()) {
-                        TextButton(
-                            onClick = onClearHistory,
-                            modifier = Modifier.testTag("scanner_clear_history_button")
-                        ) {
-                            Text("Clear History")
+                item(key = "scanner_history_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Chronological Alert History",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (state.events.isNotEmpty()) {
+                            TextButton(
+                                onClick = onClearHistory,
+                                modifier = Modifier.testTag("scanner_clear_history_button")
+                            ) {
+                                Text("Clear History")
+                            }
                         }
                     }
                 }
 
                 if (state.events.isEmpty()) {
-                    EmptyStatePanel(
-                        icon = Icons.Rounded.History,
-                        title = "Alert history is empty",
-                        subtitle = "Triggered alerts persist automatically in Room with their exact condition snapshot and timestamp."
-                    )
+                    item(key = "scanner_history_empty") {
+                        EmptyStatePanel(
+                            icon = Icons.Rounded.History,
+                            title = "Alert history is empty",
+                            subtitle = "Triggered alerts persist automatically in Room with their exact condition snapshot and timestamp."
+                        )
+                    }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("scanner_history_list"),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(state.events, key = { "hist_${it.id}" }) { event ->
-                            ScannerMatchCard(
-                                event = event,
-                                onCreateOrder = { onCreateOrderFromEvent(event) }
-                            )
-                        }
+                    items(state.events, key = { "hist_${it.id}" }) { event ->
+                        ScannerMatchCard(
+                            event = event,
+                            onCreateOrder = { onCreateOrderFromEvent(event) }
+                        )
                     }
                 }
             }

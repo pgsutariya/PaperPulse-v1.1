@@ -6,6 +6,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -335,20 +336,26 @@ private fun LightweightChartWebViewSurface(
     // nothing, and would otherwise be failed for it.
     LaunchedEffect(isPageLoaded) {
         if (!isPageLoaded) return@LaunchedEffect
-        repeat(CHART_HEALTH_PROBE_ATTEMPTS) {
+        var healthConfirmed = false
+        repeat(CHART_HEALTH_PROBE_ATTEMPTS) { attempt ->
             delay(CHART_HEALTH_PROBE_DELAY_MS)
+            if (healthConfirmed) return@LaunchedEffect
             val view = webViewRef ?: return@LaunchedEffect
             if (bridge.status.value == ChartRenderStatus.FAILED) return@LaunchedEffect
-            if (!view.isShown || !view.getGlobalVisibleRect(android.graphics.Rect())) return@repeat
+            if (!view.isShown || view.width < 2 || view.height < 2 || !view.getGlobalVisibleRect(android.graphics.Rect())) {
+                return@repeat
+            }
+            val isLastAttempt = attempt == CHART_HEALTH_PROBE_ATTEMPTS - 1
             view.evaluateJavascript("window.PaperPulseHealth ? window.PaperPulseHealth() : null") { raw ->
                 val verdict = judgeChartHealth(raw, expectBarsNow, view.width, view.height)
                 ChartHealthLog.record(verdict.summary)
-                if (verdict.failure != null && bridge.status.value != ChartRenderStatus.FAILED) {
+                if (verdict.failure == null) {
+                    healthConfirmed = true
+                } else if (isLastAttempt && bridge.status.value != ChartRenderStatus.FAILED) {
                     Log.w(CHART_LOG_TAG, "Web chart unhealthy (${verdict.summary}); using the native chart")
                     bridge.markFailed(verdict.failure)
                 }
             }
-            return@LaunchedEffect
         }
     }
 
@@ -375,6 +382,13 @@ private fun LightweightChartWebViewSurface(
                 return@AndroidView View(context)
             }
             created.apply {
+                // Explicit MATCH_PARENT layout params are mandatory inside Compose AndroidView:
+                // without them AndroidViewHolder defaults to WRAP_CONTENT, which collapses a
+                // 100%-height HTML canvas page to 0px height ("the chart had no size").
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
                 // Painted before the page loads, so the first frame is the chart background rather
                 // than a white or black flash.
                 setBackgroundColor(android.graphics.Color.parseColor(background))
@@ -449,6 +463,15 @@ private fun LightweightChartWebViewSurface(
                 }
                 loadUrl(pageUrl)
                 webViewRef = this
+            }
+        },
+        update = { view ->
+            val lp = view.layoutParams
+            if (lp == null || lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                view.layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
             }
         }
     )

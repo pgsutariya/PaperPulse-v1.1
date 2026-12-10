@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -174,8 +174,7 @@ internal fun computePatternSetupsPerformance(
     )
 }
 
-@Composable
-internal fun PatternTrackedSetupList(
+internal fun LazyListScope.patternTrackedSetupItems(
     setups: List<TrackedSetup>,
     quotesBySymbol: Map<String, Instrument>,
     chainScoresByUnderlying: Map<String, OptionScoreService.StoredScore> = emptyMap(),
@@ -183,35 +182,32 @@ internal fun PatternTrackedSetupList(
     onOpenChart: (symbol: String, timeframe: String) -> Unit
 ) {
     if (setups.isEmpty()) {
-        EmptyStatePanel(
-            icon = if (isJournal) Icons.Rounded.History else Icons.Rounded.AutoGraph,
-            title = if (isJournal) "No Closed Setups Yet" else "No Open Pattern Setups",
-            subtitle = if (isJournal) {
-                "Completed Scalp, Intraday, Trade, and Swing setups will archive here with realized R and IST timestamps."
-            } else {
-                "Armed and triggered pattern setups from KL, CZC, and Order Block scans appear here automatically."
-            }
-        )
+        item(key = if (isJournal) "pattern_journal_empty" else "pattern_open_empty") {
+            EmptyStatePanel(
+                icon = if (isJournal) Icons.Rounded.History else Icons.Rounded.AutoGraph,
+                title = if (isJournal) "No Closed Setups Yet" else "No Open Pattern Setups",
+                subtitle = if (isJournal) {
+                    "Completed Scalp, Intraday, Trade, and Swing setups will archive here with realized R and IST timestamps."
+                } else {
+                    "Armed and triggered pattern setups from KL, CZC, and Order Block scans appear here automatically."
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp)
+            )
+        }
         return
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag(if (isJournal) "pattern_setups_journal_list" else "pattern_setups_open_list"),
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        items(setups, key = { it.id }) { setup ->
-            val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(setup.symbol)
-                ?: setup.symbol.uppercase(Locale.US)
-            PatternTrackedSetupCard(
-                setup = setup,
-                liveInstrument = resolveLiveInstrument(setup.symbol, quotesBySymbol, underlying),
-                chainScore = chainScoresByUnderlying[underlying.uppercase(Locale.US)],
-                onOpenChart = { onOpenChart(setup.symbol, "M5") }
-            )
-        }
+    items(setups, key = { "${if (isJournal) "journal" else "open"}_${it.id}" }) { setup ->
+        val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(setup.symbol)
+            ?: setup.symbol.uppercase(Locale.US)
+        PatternTrackedSetupCard(
+            setup = setup,
+            liveInstrument = resolveLiveInstrument(setup.symbol, quotesBySymbol, underlying),
+            chainScore = chainScoresByUnderlying[underlying.uppercase(Locale.US)],
+            onOpenChart = { onOpenChart(setup.symbol, "M5") }
+        )
     }
 }
 
@@ -344,112 +340,107 @@ private fun PatternTrackedSetupCard(
     }
 }
 
-@Composable
-internal fun PatternTiersList(rows: List<SetupBoard.TierRow>) {
-    val colors = LocalTradingColors.current
+internal fun LazyListScope.patternTiersItems(rows: List<SetupBoard.TierRow>) {
     if (rows.isEmpty()) {
-        EmptyStatePanel(
-            icon = Icons.Rounded.Layers,
-            title = "No Tier Data Yet",
-            subtitle = "Scalp, Intraday, Trade, and Swing tier statistics appear as pattern setups trigger."
-        )
-        return
-    }
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("pattern_setups_tiers_list"),
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        items(rows, key = { it.tier.name }) { row ->
-            val netColor = if (row.tally.netR >= 0.0) colors.bullish else colors.bearish
-            Card(
+        item(key = "pattern_tiers_empty") {
+            EmptyStatePanel(
+                icon = Icons.Rounded.Layers,
+                title = "No Tier Data Yet",
+                subtitle = "Scalp, Intraday, Trade, and Swing tier statistics appear as pattern setups trigger.",
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("pattern_tier_row_${row.tier.name.lowercase(Locale.US)}"),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, colors.border),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    .padding(vertical = 16.dp)
+            )
+        }
+        return
+    }
+    items(rows, key = { "pattern_tier_${it.tier.name}" }) { row ->
+        val colors = LocalTradingColors.current
+        val netColor = if (row.tally.netR >= 0.0) colors.bullish else colors.bearish
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("pattern_tier_row_${row.tier.name.lowercase(Locale.US)}"),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, colors.border),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Text(
+                        text = row.tier.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         Text(
-                            text = row.tier.label,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            Text(
-                                text = "${row.openCount} open",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = if (row.tally.triggered == 0) "No closed trades yet" else row.tally.label,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (row.tally.triggered == 0) MaterialTheme.colorScheme.onSurfaceVariant else netColor
-                    )
-
-                    if (row.expectancyR != null && row.hitRatePercent != null) {
-                        Text(
-                            text = "Hit ${row.hitRatePercent}% · Expectancy ${fmtR(row.expectancyR)}/trade",
+                            text = "${row.openCount} open",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
+                }
+
+                Text(
+                    text = if (row.tally.triggered == 0) "No closed trades yet" else row.tally.label,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (row.tally.triggered == 0) MaterialTheme.colorScheme.onSurfaceVariant else netColor
+                )
+
+                if (row.expectancyR != null && row.hitRatePercent != null) {
+                    Text(
+                        text = "Hit ${row.hitRatePercent}% · Expectancy ${fmtR(row.expectancyR)}/trade",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
     }
 }
 
-@Composable
-internal fun PatternPerformanceDashboard(
+internal fun LazyListScope.patternPerformanceItems(
     summary: SetupBoard.Summary,
     performance: PatternSetupsPerformanceSummary,
     tierRows: List<SetupBoard.TierRow>
 ) {
-    val colors = LocalTradingColors.current
     if (performance.triggeredCount == 0 && summary.openCount == 0) {
-        EmptyStatePanel(
-            icon = Icons.Rounded.Insights,
-            title = "No Performance Data Yet",
-            subtitle = "Win rate, net R, profit factor, and expectancy populate as Scalp, Intraday, Trade, and Swing setups resolve."
-        )
+        item(key = "pattern_perf_empty") {
+            EmptyStatePanel(
+                icon = Icons.Rounded.Insights,
+                title = "No Performance Data Yet",
+                subtitle = "Win rate, net R, profit factor, and expectancy populate as Scalp, Intraday, Trade, and Swing setups resolve.",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp)
+            )
+        }
         return
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("pattern_setups_performance_view"),
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, colors.border),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+    item(key = "pattern_perf_summary") {
+        val colors = LocalTradingColors.current
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, colors.border),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("pattern_setups_performance_view")
+        ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -527,7 +518,7 @@ internal fun PatternPerformanceDashboard(
         }
 
         if (tierRows.isNotEmpty()) {
-            item {
+            item(key = "pattern_perf_tiers_header") {
                 Text(
                     text = "By Horizon Tier",
                     style = MaterialTheme.typography.labelLarge,
@@ -536,6 +527,7 @@ internal fun PatternPerformanceDashboard(
                 )
             }
             items(tierRows, key = { "perf_tier_${it.tier.name}" }) { row ->
+                val colors = LocalTradingColors.current
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -577,7 +569,7 @@ internal fun PatternPerformanceDashboard(
         }
 
         if (performance.byPatternLabel.isNotEmpty()) {
-            item {
+            item(key = "pattern_perf_labels_header") {
                 Text(
                     text = "By Setup Pattern",
                     style = MaterialTheme.typography.labelLarge,
@@ -586,6 +578,7 @@ internal fun PatternPerformanceDashboard(
                 )
             }
             items(performance.byPatternLabel, key = { "perf_label_${it.label}" }) { item ->
+                val colors = LocalTradingColors.current
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -623,7 +616,6 @@ internal fun PatternPerformanceDashboard(
                 }
             }
         }
-    }
 }
 
 @Composable

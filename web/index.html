@@ -81,6 +81,7 @@
         <button class="btn btn-ghost btn-sm" id="openOptionChainModalBtn" title="Open Near-the-Money Option Chain for NSE Indices & F&O Stocks">⛓ Option Chain</button>
         <button class="btn btn-ghost btn-sm" id="openBrokerModalBtn" title="1-Click Broker Login (Angel One, Kite, Upstox)">🔗 Broker</button>
         <button class="btn btn-ghost btn-sm" id="openFundsModalBtn" title="Add, Reduce or Reset Paper Capital">💰 Funds</button>
+        <button class="btn btn-ghost btn-sm" id="toggleSoundAlertsBtn" title="Toggle Price Volatility &amp; Intraday High/Low Breakout Sound Alerts">🔊 Sound</button>
         <button class="btn btn-ghost btn-sm" id="toggleNotifBtn" title="Toggle Trade & Signal Browser Notifications">🔕 Alerts</button>
         <button class="btn btn-ghost btn-sm" id="toggleThemeBtn" title="Switch Dark / Light Theme">☀️</button>
       </div>
@@ -391,6 +392,30 @@
           </p>
           <div class="chart-library-options" id="chartLibraryOptions" role="radiogroup" aria-label="Chart library"></div>
         </div>
+
+        <div class="settings-card" style="margin-top: 14px;">
+          <div class="strategy-card-head">
+            <h3 class="settings-title">Price Volatility &amp; Intraday Breakout Sound Alerts</h3>
+            <p class="hint-text">
+              Uses the browser Web Audio API to play distinct oscillator alerts whenever live LTP crosses an instrument&rsquo;s intraday high or low, or makes a rapid volatility move.
+            </p>
+          </div>
+          <div class="strategy-grid">
+            <label class="toggle-chip"><input type="checkbox" id="soundAlertsMaster" checked /> Enable sound alerts</label>
+            <label class="toggle-chip"><input type="checkbox" id="soundHighBreakout" checked /> Intraday High breakout</label>
+            <label class="toggle-chip"><input type="checkbox" id="soundLowBreakdown" checked /> Intraday Low breakdown</label>
+            <label class="toggle-chip"><input type="checkbox" id="soundVolatilitySpike" checked /> Price volatility spike</label>
+            <label>Volatility spike (% / 30s)<input type="number" id="soundVolatilityPct" min="0.1" max="15" step="0.05" value="0.75" /></label>
+            <label>Cooldown per symbol (sec)<input type="number" id="soundCooldownSec" min="5" max="600" step="5" value="45" /></label>
+            <label>Volume (<span id="soundVolumeLabel">80%</span>)<input type="range" id="soundVolume" min="0" max="100" step="5" value="80" /></label>
+          </div>
+          <div class="strategy-actions" style="margin-top: 10px;">
+            <button type="button" class="btn btn-ghost btn-sm" id="testHighBreakoutSoundBtn">▶ Test High Breakout</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="testLowBreakdownSoundBtn">▶ Test Low Breakdown</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="testVolatilitySoundBtn">▶ Test Volatility Spike</button>
+          </div>
+          <div class="hint-text mono" id="soundAlertLog" style="margin-top: 10px;">Waiting for live LTP high/low breakout or volatility events…</div>
+        </div>
       </section>
 
       <!-- JOURNAL & CAPITAL LEDGER VIEW -->
@@ -450,6 +475,7 @@
         <div class="signals-header-row">
           <div class="subtab-bar" id="strategySubTabs">
             <button class="subtab-btn active" data-ssub="scanner">Setup Scanner <span class="tab-pill" id="scannerCount">0</span></button>
+            <button class="subtab-btn" data-ssub="trailing">Trailing ATR</button>
             <button class="subtab-btn" data-ssub="simulator">Outcome Simulator</button>
             <button class="subtab-btn" data-ssub="taxlots">Tax Lots</button>
             <button class="subtab-btn" data-ssub="rebalance">Rebalancer</button>
@@ -492,6 +518,50 @@
               <tbody id="scannerBody"></tbody>
             </table>
           </div>
+        </div>
+
+        <!-- ======================= DYNAMIC TRAILING ATR ======================== -->
+        <div id="strategyTrailingPane" style="display:none;">
+          <div class="strategy-card">
+            <div class="strategy-card-head">
+              <h3>Dynamic Trailing Stop-Loss &amp; Trailing Target Calculator (ATR)</h3>
+              <p>Computes optimal volatility-adjusted trailing stop-loss and trailing target step distances from Wilder ATR for your active positions or any watchlist instrument.</p>
+            </div>
+            <div class="strategy-grid">
+              <label>Active Position<select id="trailPositionSelect"></select></label>
+              <label>Symbol (Manual)<select id="trailSymbolSelect"></select></label>
+              <label>Side<select id="trailSide"><option value="long">LONG / BUY</option><option value="short">SHORT / SELL</option></select></label>
+              <label>Timeframe<select id="trailTimeframe">
+                <option value="5m" selected>5m</option>
+                <option value="15m">15m</option>
+                <option value="1H">1H</option>
+                <option value="1D">1D</option>
+              </select></label>
+              <label>ATR Period<input type="number" id="trailAtrPeriod" min="5" max="50" step="1" value="14" /></label>
+              <label>Profile<select id="trailProfile">
+                <option value="TIGHT_SCALP">Tight Scalp (1.0× SL · 0.35× Step)</option>
+                <option value="BALANCED_INTRADAY" selected>Balanced Intraday (1.5× SL · 0.50× Step)</option>
+                <option value="WIDE_SWING">Wide Swing (2.2× SL · 0.85× Step)</option>
+                <option value="CUSTOM">Custom Multipliers</option>
+              </select></label>
+              <label>Entry Price<input type="number" id="trailEntry" step="0.05" /></label>
+              <label>Live LTP<input type="number" id="trailLtp" step="0.05" /></label>
+              <label>Quantity<input type="number" id="trailQty" min="1" step="1" value="1" /></label>
+              <label>ATR Value<input type="number" id="trailAtrVal" step="0.05" /></label>
+              <label>SL × ATR<input type="number" id="trailSlMult" min="0.25" max="10" step="0.05" value="1.5" /></label>
+              <label>TSL Step × ATR<input type="number" id="trailTslStepMult" min="0.1" max="5" step="0.05" value="0.50" /></label>
+              <label>Target × ATR<input type="number" id="trailTargetMult" min="0.5" max="20" step="0.1" value="2.5" /></label>
+              <label>Target Step × ATR<input type="number" id="trailTargetStepMult" min="0.1" max="5" step="0.05" value="0.75" /></label>
+              <label>BE Lock × ATR<input type="number" id="trailBeMult" min="0.1" max="10" step="0.1" value="1.0" /></label>
+              <label class="toggle-chip"><input type="checkbox" id="trailAutoAdapt" checked /> Auto-adapt volatility regime</label>
+            </div>
+            <div class="strategy-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="trailCalcBtn">Calculate Optimal Steps</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="trailSyncAtrBtn">↻ Sync Live ATR</button>
+              <button type="button" class="btn btn-buy btn-sm" id="trailApplyPosBtn" style="display:none;">✓ Apply SL &amp; Target to Active Position</button>
+            </div>
+          </div>
+          <div id="trailResults"></div>
         </div>
 
         <!-- ========================= OUTCOME SIMULATOR ========================= -->

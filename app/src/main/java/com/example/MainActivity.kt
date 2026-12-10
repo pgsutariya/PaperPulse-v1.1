@@ -175,8 +175,10 @@ import com.example.ui.screens.watchlist.WatchlistScreen
 import com.example.ui.theme.PaperPulseTheme
 import com.example.ui.screens.chart.ChartLibrary
 import com.example.ui.screens.chart.LocalChartLibrary
+import dagger.Lazy
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -190,6 +192,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 enum class TradingHotkey {
@@ -325,13 +328,13 @@ private data class TopLevelDestination(
 class MainActivity : ComponentActivity() {
 
     @Inject
-    lateinit var credentialsStore: com.example.data.feed.live.SecureBrokerCredentialsStore
+    lateinit var credentialsStore: Lazy<com.example.data.feed.live.SecureBrokerCredentialsStore>
 
     @Inject
-    lateinit var marketDataRepository: com.example.data.repository.MarketDataRepository
+    lateinit var marketDataRepository: Lazy<com.example.data.repository.MarketDataRepository>
 
     @Inject
-    lateinit var aiMarketRepository: com.example.data.ai.AiMarketRepository
+    lateinit var aiMarketRepository: Lazy<com.example.data.ai.AiMarketRepository>
 
     @Inject
     lateinit var preferencesRepository: com.example.data.repository.TradingPreferencesRepository
@@ -342,13 +345,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
-        lifecycleScope.launch {
+        val launchIntent = intent
+        lifecycleScope.launch(Dispatchers.IO) {
+            // Configure Firebase App Check off the Main Thread so SharedPreferences.commit() and
+            // Firebase init never stall MainActivity's first SurfaceSyncGroup frame transaction.
+            configureAppCheck(this@MainActivity, launchIntent)
             // Allow App Check provider and local database initialization to settle before cold AI ping.
             delay(1200L)
-            val cfg = aiMarketRepository.activeConfig.value
+            val repo = aiMarketRepository.get()
+            val cfg = repo.activeConfig.value
             if (cfg.autoConnect && (!cfg.provider.requiresApiKey || cfg.apiKey.isNotBlank())) {
-                aiMarketRepository.autoConnectAndFetchModels(cfg)
+                repo.autoConnectAndFetchModels(cfg)
             }
         }
         handleBrokerDeepLink(intent)
@@ -441,15 +448,16 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.hasExtra("FIREBASE_APPCHECK_DEBUG_TOKEN")) {
-            configureAppCheck(this, intent)
-            val cfg = aiMarketRepository.activeConfig.value
-            val status = aiMarketRepository.connectionStatus.value.state
-            if (cfg.provider == com.example.data.ai.AiProvider.FIREBASE_AI_LOGIC &&
-                cfg.autoConnect &&
-                (status == com.example.data.ai.AiConnectionState.ERROR || status == com.example.data.ai.AiConnectionState.IDLE)
-            ) {
-                lifecycleScope.launch {
-                    aiMarketRepository.autoConnectAndFetchModels(cfg)
+            lifecycleScope.launch(Dispatchers.IO) {
+                configureAppCheck(this@MainActivity, intent)
+                val repo = aiMarketRepository.get()
+                val cfg = repo.activeConfig.value
+                val status = repo.connectionStatus.value.state
+                if (cfg.provider == com.example.data.ai.AiProvider.FIREBASE_AI_LOGIC &&
+                    cfg.autoConnect &&
+                    (status == com.example.data.ai.AiConnectionState.ERROR || status == com.example.data.ai.AiConnectionState.IDLE)
+                ) {
+                    repo.autoConnectAndFetchModels(cfg)
                 }
             }
         }
@@ -467,16 +475,21 @@ class MainActivity : ComponentActivity() {
         val clientCode = data.getQueryParameter("client_code") ?: data.getQueryParameter("clientcode")
         if (authToken.isNullOrBlank()) return
 
-        val current = credentialsStore.getCurrent()
-        val updated = when {
-            broker.contains("upstox") -> current.copy(upstoxAccessToken = authToken)
-            broker.contains("kite") || broker.contains("zerodha") -> current.copy(kiteAccessToken = authToken)
-            else -> current.copy(
-                angelOneClientCode = clientCode?.takeIf { it.isNotBlank() } ?: current.angelOneClientCode
-            )
+        lifecycleScope.launch(Dispatchers.IO) {
+            val store = credentialsStore.get()
+            val current = store.awaitLoaded()
+            val updated = when {
+                broker.contains("upstox") -> current.copy(upstoxAccessToken = authToken)
+                broker.contains("kite") || broker.contains("zerodha") -> current.copy(kiteAccessToken = authToken)
+                else -> current.copy(
+                    angelOneClientCode = clientCode?.takeIf { it.isNotBlank() } ?: current.angelOneClientCode
+                )
+            }
+            store.updateSettings(updated)
+            withContext(Dispatchers.Main) {
+                brokerCallbackMessage = "Broker login callback received (${broker.ifBlank { "Live Feed" }}) — token saved"
+            }
         }
-        credentialsStore.updateSettings(updated)
-        brokerCallbackMessage = "Broker login callback received (${broker.ifBlank { "Live Feed" }}) — token saved"
     }
 }
 
@@ -1440,6 +1453,9 @@ private fun RequestNotificationPermissionOnce() {
     ) { /* Nothing to do either way; the manager re-checks before it posts. */ }
 
     LaunchedEffect(Unit) {
+        // Wait for MainActivity's initial frame and SurfaceSyncGroup window sync to finish
+        // before launching the Android 13+ system permission dialog.
+        delay(900L)
         val granted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.POST_NOTIFICATIONS

@@ -32,6 +32,7 @@ class ChartLibraryTest {
     fun `a stored name maps back to its library, and anything else to the default`() {
         ChartLibrary.entries.forEach { assertEquals(it, ChartLibrary.fromStored(it.name)) }
         assertEquals(ChartLibrary.LIGHTWEIGHT, ChartLibrary.fromStored(null))
+        assertEquals("removed Candlekit-only entry migrates cleanly into default Lightweight", ChartLibrary.LIGHTWEIGHT, ChartLibrary.fromStored("LIGHTWEIGHT_CANDLEKIT"))
         assertEquals("a library removed in a later version must not crash", ChartLibrary.LIGHTWEIGHT, ChartLibrary.fromStored("HIGHCHARTS"))
     }
 
@@ -55,10 +56,12 @@ class ChartLibraryTest {
                 assertTrue("chart.html does not route $id to an adapter", Regex("""\b$id: \{ scripts:""").containsMatchIn(chartHtml))
                 assertTrue("adapters.js has no adapter for $id", adapters.contains("registry.$id = function"))
             } else {
-                assertTrue("$id is neither an adapter nor handled inline", id == "lightweight" || id == "lightweight-candlekit")
+                assertTrue("$id is neither an adapter nor handled inline", id == "lightweight")
             }
         }
-        assertTrue(chartHtml.contains("\"lightweight-candlekit\""))
+        assertTrue("Candlekit should boot inside default TradingView Lightweight Charts", chartHtml.contains("""engineId === "lightweight" || engineId === "lightweight-candlekit""""))
+        assertTrue("KLineCharts should expose the on-chart indicator picker", adapters.contains("kl-ind-panel"))
+        assertTrue("KLineCharts should expose the interactive drawing toolbar", adapters.contains("kl-draw-toolbar"))
     }
 
     @Test

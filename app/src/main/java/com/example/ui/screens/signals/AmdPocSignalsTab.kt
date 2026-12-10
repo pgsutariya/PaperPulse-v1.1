@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -102,21 +103,44 @@ fun AmdPocSignalsTab(
     onOpenChart: (symbol: String, timeframe: String) -> Unit,
     onTradeFutures: (AmdPocAnalysis) -> Unit,
     onTradeOption: (AmdPocAnalysis, strike: Int, optionType: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(bottom = 24.dp),
+    headerContent: LazyListScope.() -> Unit = {}
 ) {
     val colors = LocalTradingColors.current
     val nseBp = AmdFrvpDeltaEngine.evaluateSessionBlueprint(MarketSegment.NSE)
     val mcxBp = AmdFrvpDeltaEngine.evaluateSessionBlueprint(MarketSegment.MCX)
     val cryptoBp = AmdFrvpDeltaEngine.evaluateSessionBlueprint(MarketSegment.CRYPTO)
 
-    Column(
+    // Filtered cards
+    val visibleItems = state.items.filter { item ->
+        val a = item.analysis
+        val marketOk = when (state.marketFilter) {
+            AmdMarketFilter.ALL -> true
+            AmdMarketFilter.NSE_FUTURES ->
+                (a.segment == MarketSegment.NSE || a.segment == MarketSegment.BSE) && a.instrumentType == InstrumentType.FUTURES
+            AmdMarketFilter.MCX -> a.segment == MarketSegment.MCX
+            AmdMarketFilter.CRYPTO_PERPS -> a.segment == MarketSegment.CRYPTO
+            AmdMarketFilter.LIQUID_CASH ->
+                (a.segment == MarketSegment.NSE || a.segment == MarketSegment.BSE) && a.instrumentType == InstrumentType.STOCK
+        }
+        val deltaOk = !state.deltaValidationEnabled || !a.retestDeltaVetoed
+        val stageOk = !state.actionableOnly || a.isActionable
+        marketOk && deltaOk && stageOk
+    }
+
+    LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .testTag("signals_amd_poc_tab"),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        headerContent()
+
         // Header + IST Institutional Liquidity Windows Matrix
-        Surface(
+        item(key = "amd_header_blueprint") {
+            Surface(
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, colors.border),
@@ -189,109 +213,93 @@ fun AmdPocSignalsTab(
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
+            }
         }
 
         // Market filter row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AmdMarketFilter.entries.forEach { mf ->
-                FilterChip(
-                    selected = state.marketFilter == mf,
-                    onClick = { onSelectMarketFilter(mf) },
-                    label = { Text(mf.label, maxLines = 1) },
-                    modifier = Modifier.testTag("amd_market_filter_${mf.name.lowercase()}")
-                )
+        item(key = "amd_market_filters") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AmdMarketFilter.entries.forEach { mf ->
+                    FilterChip(
+                        selected = state.marketFilter == mf,
+                        onClick = { onSelectMarketFilter(mf) },
+                        label = { Text(mf.label, maxLines = 1) },
+                        modifier = Modifier.testTag("amd_market_filter_${mf.name.lowercase()}")
+                    )
+                }
             }
         }
 
         // Timeframe + Actionable filter row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf(Timeframe.M3, Timeframe.M5, Timeframe.M15, Timeframe.H1).forEach { tf ->
+        item(key = "amd_tf_delta_filters") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(Timeframe.M3, Timeframe.M5, Timeframe.M15, Timeframe.H1).forEach { tf ->
+                    FilterChip(
+                        selected = state.timeframe == tf,
+                        onClick = { onSelectTimeframe(tf) },
+                        label = { Text(tf.label) },
+                        modifier = Modifier.testTag("amd_tf_filter_${tf.name.lowercase()}")
+                    )
+                }
                 FilterChip(
-                    selected = state.timeframe == tf,
-                    onClick = { onSelectTimeframe(tf) },
-                    label = { Text(tf.label) },
-                    modifier = Modifier.testTag("amd_tf_filter_${tf.name.lowercase()}")
+                    selected = state.actionableOnly,
+                    onClick = onToggleActionableOnly,
+                    label = { Text("POC Retest / Reclaim Only") },
+                    modifier = Modifier.testTag("amd_actionable_only_chip")
+                )
+                FilterChip(
+                    selected = state.deltaValidationEnabled,
+                    onClick = onToggleDeltaValidation,
+                    label = {
+                        val suffix = if (state.deltaValidationEnabled && state.deltaVetoedCount > 0) {
+                            " (${state.deltaVetoedCount} vetoed)"
+                        } else if (state.deltaValidationEnabled) {
+                            ": ON"
+                        } else {
+                            ": OFF"
+                        }
+                        Text("Δ Veto @ POC$suffix")
+                    },
+                    modifier = Modifier.testTag("amd_signals_delta_veto_chip")
                 )
             }
-            FilterChip(
-                selected = state.actionableOnly,
-                onClick = onToggleActionableOnly,
-                label = { Text("POC Retest / Reclaim Only") },
-                modifier = Modifier.testTag("amd_actionable_only_chip")
-            )
-            FilterChip(
-                selected = state.deltaValidationEnabled,
-                onClick = onToggleDeltaValidation,
-                label = {
-                    val suffix = if (state.deltaValidationEnabled && state.deltaVetoedCount > 0) {
-                        " (${state.deltaVetoedCount} vetoed)"
-                    } else if (state.deltaValidationEnabled) {
-                        ": ON"
-                    } else {
-                        ": OFF"
-                    }
-                    Text("Δ Veto @ POC$suffix")
-                },
-                modifier = Modifier.testTag("amd_signals_delta_veto_chip")
-            )
-        }
-
-        // Filtered cards
-        val visibleItems = state.items.filter { item ->
-            val a = item.analysis
-            val marketOk = when (state.marketFilter) {
-                AmdMarketFilter.ALL -> true
-                AmdMarketFilter.NSE_FUTURES ->
-                    (a.segment == MarketSegment.NSE || a.segment == MarketSegment.BSE) && a.instrumentType == InstrumentType.FUTURES
-                AmdMarketFilter.MCX -> a.segment == MarketSegment.MCX
-                AmdMarketFilter.CRYPTO_PERPS -> a.segment == MarketSegment.CRYPTO
-                AmdMarketFilter.LIQUID_CASH ->
-                    (a.segment == MarketSegment.NSE || a.segment == MarketSegment.BSE) && a.instrumentType == InstrumentType.STOCK
-            }
-            val deltaOk = !state.deltaValidationEnabled || !a.retestDeltaVetoed
-            val stageOk = !state.actionableOnly || a.isActionable
-            marketOk && deltaOk && stageOk
         }
 
         if (visibleItems.isEmpty()) {
-            EmptyStatePanel(
-                icon = Icons.Rounded.CandlestickChart,
-                title = "No matching AMD + POC setups",
-                subtitle = if (state.actionableOnly) {
-                    "Switch off 'POC Retest / Reclaim Only' to monitor instruments currently forming Accumulation boxes or Manipulation sweeps."
-                } else {
-                    "Tap Refresh above to scan NSE Futures, MCX Commodities, and Crypto Perpetuals."
-                },
-                modifier = Modifier.weight(1f)
-            )
+            item(key = "amd_empty_state") {
+                EmptyStatePanel(
+                    icon = Icons.Rounded.CandlestickChart,
+                    title = "No matching AMD + POC setups",
+                    subtitle = if (state.actionableOnly) {
+                        "Switch off 'POC Retest / Reclaim Only' to monitor instruments currently forming Accumulation boxes or Manipulation sweeps."
+                    } else {
+                        "Tap Refresh above to scan NSE Futures, MCX Commodities, and Crypto Perpetuals."
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp)
+                )
+            }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(visibleItems, key = { "${it.analysis.symbol}_${it.timeframe.name}" }) { item ->
-                    AmdPocSignalCard(
-                        item = item,
-                        onOpenChart = { onOpenChart(item.analysis.symbol, item.timeframe.name) },
-                        onTradeFutures = { onTradeFutures(item.analysis) },
-                        onTradeOption = { strike, optType -> onTradeOption(item.analysis, strike, optType) }
-                    )
-                }
+            items(visibleItems, key = { "${it.analysis.symbol}_${it.timeframe.name}" }) { item ->
+                AmdPocSignalCard(
+                    item = item,
+                    onOpenChart = { onOpenChart(item.analysis.symbol, item.timeframe.name) },
+                    onTradeFutures = { onTradeFutures(item.analysis) },
+                    onTradeOption = { strike, optType -> onTradeOption(item.analysis, strike, optType) }
+                )
             }
         }
     }

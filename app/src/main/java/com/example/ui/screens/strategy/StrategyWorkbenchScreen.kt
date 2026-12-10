@@ -136,6 +136,7 @@ fun StrategyWorkbenchScreen(
             when (state.tab) {
                 WorkbenchTab.SCANNER -> ScannerPane(state, viewModel, onOpenTicket)
                 WorkbenchTab.PLAN_AND_SIZE -> PlanAndSizePane(state, viewModel, onSendPlannedOrder)
+                WorkbenchTab.TRAILING_ATR -> TrailingAtrPane(state, viewModel)
                 WorkbenchTab.SIMULATOR -> SimulatorPane(state, viewModel)
                 WorkbenchTab.TAX_LOTS -> TaxLotPane(state, viewModel)
                 WorkbenchTab.REBALANCE -> RebalancePane(state, viewModel, onOpenTicket)

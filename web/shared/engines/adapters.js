@@ -35,7 +35,7 @@
 
   /** What each engine can draw. "partial" means it is drawn, but more simply than on the default. */
   const ENGINE_CAPABILITIES = {
-    klinecharts: { priceLines: true, zones: true, lineOverlays: true, markers: true, logScale: true, styles: ["candles", "hollow", "area", "line"] },
+    klinecharts: { priceLines: true, zones: true, lineOverlays: true, markers: true, logScale: true, indicators: true, drawingTools: true, styles: ["candles", "hollow", "area", "line"] },
     openalgo: { priceLines: true, zones: false, lineOverlays: true, markers: true, logScale: true, styles: ["candles", "hollow", "area", "line"] },
     echarts: { priceLines: true, zones: true, lineOverlays: true, markers: true, logScale: true, styles: ["candles", "hollow", "area", "line"] },
     uplot: { priceLines: true, zones: true, lineOverlays: true, markers: true, logScale: true, styles: ["candles", "hollow", "area", "line"] }
@@ -272,6 +272,10 @@
       if (reason === "fit") zoom = { start: 0, end: 100 };
       const t = THEMES[s.theme];
       const n = s.candles.length;
+      if (n === 0) return;
+      if ((chart.getWidth() < 2 || chart.getHeight() < 2) && el.clientWidth > 1 && el.clientHeight > 1) {
+        chart.resize();
+      }
       const cats = s.candles.map(function (c) { return c.time; });
       const asLine = s.style === "area" || s.style === "line";
       const showVol = s.visibility.volume && s.volume.length > 0;
@@ -381,7 +385,7 @@
         ].concat(showVol ? [{ type: "category", gridIndex: 1, data: cats, axisLabel: { show: false }, axisTick: { show: false }, axisLine: { show: false } }] : []),
         yAxis: [
           {
-            type: s.log ? "log" : "value", scale: true, position: "right",
+            type: s.log && s.candles.every(function (c) { return c.low > 0; }) ? "log" : "value", scale: true, position: "right",
             axisLine: { show: false }, axisLabel: { color: t.text, fontSize: 10 },
             splitLine: { lineStyle: { color: t.grid } }
           }
@@ -567,6 +571,9 @@
       if (reason === "fit") userZoom = null;
       const t = THEMES[s.theme];
       el.style.background = t.background;
+      if (!s.candles.length) return;
+      const rectCheck = el.getBoundingClientRect();
+      if (rectCheck.width < 2 || rectCheck.height < 2) return;
       // x is the bar index, not the bar's time. A trading chart spaces bars evenly; on a real time
       // axis every night and weekend becomes an empty stretch with indicator lines drawn straight
       // across it. Axis labels and the crosshair map the index back to the bar's time.
@@ -612,7 +619,7 @@
         cursor: { drag: { x: true, y: false, setScale: true }, points: { show: false } },
         scales: {
           x: { time: false, min: userZoom ? userZoom.min : undefined, max: userZoom ? userZoom.max : undefined },
-          y: { distr: s.log ? 3 : 1 }
+          y: { distr: s.log && s.candles.every(function (c) { return c.low > 0; }) ? 3 : 1 }
         },
         axes: [
           {
@@ -649,8 +656,12 @@
 
     if (typeof ResizeObserver !== "undefined") {
       new ResizeObserver(function () {
-        if (!plot) return;
         const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) return;
+        if (!plot) {
+          if (s.candles.length) render("data");
+          return;
+        }
         plot.setSize({ width: Math.max(50, Math.floor(r.width)), height: Math.max(50, Math.floor(r.height)) });
       }).observe(el);
     }
@@ -662,14 +673,15 @@
   };
 
   // ---------------------------------------------------------------------------------------------
-  // KLineCharts (v10)
+  // KLineCharts (v10) — Advanced mode with built-in multi-pane Indicator Picker,
+  // Interactive Draggable Drawing Toolbar, and OHLC + Indicator Legend
   // ---------------------------------------------------------------------------------------------
   registry.klinecharts = function (el, host) {
     const K = window.klinecharts;
     if (!K || typeof K.init !== "function") throw new Error("KLineCharts did not load");
     const s = newState();
 
-    // A rectangle overlay for zone boxes; the built-in overlays have no filled rectangle.
+    // Non-interactive rectangle overlay for app-supplied pattern/liquidity zone boxes.
     if (!registry.klinecharts.zoneRegistered && typeof K.registerOverlay === "function") {
       K.registerOverlay({
         name: "ppZone",
@@ -696,6 +708,27 @@
           ].filter(Boolean);
         }
       });
+      // Interactive draggable 2-point shaded rectangle for the user drawing toolbar.
+      K.registerOverlay({
+        name: "ppRect",
+        totalStep: 3,
+        needDefaultPointFigure: true,
+        needDefaultXAxisFigure: true,
+        needDefaultYAxisFigure: true,
+        createPointFigures: function (args) {
+          const c = args.coordinates;
+          if (!c || c.length < 2) return [];
+          const x = Math.min(c[0].x, c[1].x);
+          const y = Math.min(c[0].y, c[1].y);
+          const w = Math.abs(c[1].x - c[0].x);
+          const h = Math.abs(c[1].y - c[0].y);
+          return [{
+            type: "rect",
+            attrs: { x: x, y: y, width: w, height: h },
+            styles: { style: "stroke_fill", color: "rgba(56,189,248,0.16)", borderColor: "#38BDF8", borderSize: 1.5 }
+          }];
+        }
+      });
       registry.klinecharts.zoneRegistered = true;
     }
 
@@ -715,22 +748,426 @@
       }
     });
 
-    let volumeOn = false;
-    let smaOn = false;
-    let ourOverlays = [];
+    // --- Built-in Indicator catalog & state ---
+    const MAIN_INDICATORS = [
+      { id: "MA", label: "MA" },
+      { id: "EMA", label: "EMA" },
+      { id: "BOLL", label: "BOLL" },
+      { id: "SAR", label: "SAR" },
+      { id: "BBI", label: "BBI" },
+      { id: "SMA", label: "SMA" }
+    ];
+    const SUB_INDICATORS = [
+      { id: "VOL", label: "VOL" },
+      { id: "RSI", label: "RSI" },
+      { id: "MACD", label: "MACD" },
+      { id: "KDJ", label: "KDJ" },
+      { id: "DMI", label: "DMI / ADX" },
+      { id: "CCI", label: "CCI" },
+      { id: "OBV", label: "OBV" },
+      { id: "WR", label: "WR" },
+      { id: "AO", label: "AO" },
+      { id: "MTM", label: "MTM" },
+      { id: "ROC", label: "ROC" },
+      { id: "TRIX", label: "TRIX" },
+      { id: "BIAS", label: "BIAS" }
+    ];
+    const MAIN_INDICATOR_SET = new Set(MAIN_INDICATORS.map(function (i) { return i.id; }));
+    const ALL_INDICATOR_SET = new Set(MAIN_INDICATORS.concat(SUB_INDICATORS).map(function (i) { return i.id; }));
+    const INDICATOR_STORAGE_KEY = "paperpulse.kline.indicators.v1";
+    const INDICATOR_PRESETS = [
+      { label: "Day Trade", list: ["EMA", "BOLL", "VOL", "RSI", "MACD"] },
+      { label: "Trend", list: ["MA", "SAR", "VOL", "DMI"] },
+      { label: "Momentum", list: ["EMA", "VOL", "RSI", "KDJ"] },
+      { label: "Clean", list: [] }
+    ];
+
+    // Map<indicatorName, { id: string, paneId: string | null }>
+    const activeIndicators = new Map();
+    let userManagedVol = false;
+
+    function loadSavedIndicators() {
+      try {
+        const raw = localStorage.getItem(INDICATOR_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return parsed.filter(function (n) { return ALL_INDICATOR_SET.has(n); });
+        }
+      } catch (_) {}
+      // Out-of-the-box TradingView Advanced feel: EMA overlay + Volume + RSI sub-pane.
+      return ["EMA", "VOL", "RSI"];
+    }
+
+    function saveIndicators() {
+      try {
+        localStorage.setItem(INDICATOR_STORAGE_KEY, JSON.stringify(Array.from(activeIndicators.keys())));
+      } catch (_) {}
+    }
+
+    function subPaneHeight() {
+      const h = el.clientHeight || window.innerHeight || 360;
+      return Math.max(64, Math.min(96, Math.floor(h * 0.22)));
+    }
+
+    function enableIndicator(name) {
+      if (!ALL_INDICATOR_SET.has(name) || activeIndicators.has(name)) return;
+      try {
+        if (MAIN_INDICATOR_SET.has(name)) {
+          const id = chart.createIndicator({ name: name, paneId: "candle_pane" }, true);
+          if (id) activeIndicators.set(name, { id: id, paneId: "candle_pane" });
+        } else {
+          const paneId = "kl_pane_" + name.toLowerCase();
+          const id = chart.createIndicator({ name: name, paneId: paneId }, false);
+          if (id) {
+            activeIndicators.set(name, { id: id, paneId: paneId });
+            try { chart.setPaneOptions({ id: paneId, height: subPaneHeight(), minHeight: 54 }); } catch (_) {}
+          }
+        }
+      } catch (e) {
+        console.warn("KLineCharts indicator failed:", name, e && e.message ? e.message : e);
+      }
+    }
+
+    function disableIndicator(name) {
+      const entry = activeIndicators.get(name);
+      if (!entry) return;
+      try { chart.removeIndicator({ id: entry.id }); } catch (_) {
+        try { chart.removeIndicator({ name: name, paneId: entry.paneId }); } catch (__) {}
+      }
+      activeIndicators.delete(name);
+    }
+
+    function toggleIndicator(name, persist) {
+      if (name === "VOL") userManagedVol = true;
+      if (activeIndicators.has(name)) disableIndicator(name);
+      else enableIndicator(name);
+      if (persist !== false) saveIndicators();
+      syncControlsUi();
+    }
+
+    function applyIndicatorPreset(list) {
+      userManagedVol = true;
+      Array.from(activeIndicators.keys()).forEach(function (k) { disableIndicator(k); });
+      list.forEach(function (name) { enableIndicator(name); });
+      saveIndicators();
+      syncControlsUi();
+    }
+
+    // --- Interactive Draggable Drawing Toolbar & per-symbol persistence ---
+    const KL_DRAW_TOOLS = [
+      ["segment", "Trend", "Trendline"],
+      ["rayLine", "Ray", "Ray"],
+      ["straightLine", "Ext", "Extended Line"],
+      ["horizontalStraightLine", "H-Line", "Horizontal Line"],
+      ["verticalStraightLine", "V-Line", "Vertical Line"],
+      ["ppRect", "Rect", "Rectangle Zone"],
+      ["fibonacciLine", "Fib", "Fibonacci Retracement"],
+      ["parallelStraightLine", "Chan", "Parallel Channel"],
+      ["priceChannelLine", "P-Ch", "Price Channel"],
+      ["brush", "Brush", "Freehand Brush"],
+      ["simpleAnnotation", "Note", "Text Pin"]
+    ];
+
+    let symbolKey = "";
+    let activeDrawTool = null;
+    let activeDrawOverlayId = null;
+    let selectedUserOverlayId = null;
+    let drawingsLocked = false;
+    let drawMagnet = false;
+    let drawBarOpen = (el.clientHeight || window.innerHeight || 360) >= 260;
+    let indPanelOpen = false;
+    let restoringDrawings = false;
+    let userDrawCount = 0;
+
+    function drawStorageKey() {
+      return "paperpulse.kline.drawings." + (symbolKey || "_");
+    }
+
+    function persistUserDrawings() {
+      if (restoringDrawings) return;
+      try {
+        const list = chart.getOverlays({ groupId: "user_draw" }) || [];
+        const serialized = list
+          .filter(function (o) { return o && Array.isArray(o.points) && o.points.length > 0; })
+          .map(function (o) {
+            return {
+              name: o.name,
+              points: o.points.map(function (pt) {
+                return { timestamp: pt.timestamp, value: pt.value };
+              }),
+              extendData: o.extendData != null ? o.extendData : undefined,
+              lock: !!o.lock,
+              mode: o.mode || "normal"
+            };
+          });
+        userDrawCount = serialized.length;
+        localStorage.setItem(drawStorageKey(), JSON.stringify(serialized));
+        host.emit("onUserDrawingsChanged", symbolKey, userDrawCount);
+      } catch (_) {}
+    }
+
+    function makeUserOverlayHandlers(toolName) {
+      return {
+        groupId: "user_draw",
+        lock: drawingsLocked,
+        mode: drawMagnet ? "weak_magnet" : "normal",
+        extendData: toolName === "simpleAnnotation" ? "Note" : undefined,
+        onDrawEnd: function (ev) {
+          activeDrawTool = null;
+          activeDrawOverlayId = null;
+          if (ev && ev.overlay && ev.overlay.id) selectedUserOverlayId = ev.overlay.id;
+          persistUserDrawings();
+          syncControlsUi();
+        },
+        onPressedMoveEnd: function () {
+          persistUserDrawings();
+        },
+        onSelected: function (ev) {
+          if (ev && ev.overlay && ev.overlay.id) selectedUserOverlayId = ev.overlay.id;
+        },
+        onDeselected: function (ev) {
+          if (ev && ev.overlay && ev.overlay.id === selectedUserOverlayId) selectedUserOverlayId = null;
+        }
+      };
+    }
+
+    function cancelActiveDrawTool() {
+      if (activeDrawOverlayId) {
+        try {
+          const matches = chart.getOverlays({ id: activeDrawOverlayId }) || [];
+          if (matches[0] && typeof matches[0].isDrawing === "function" && matches[0].isDrawing()) {
+            chart.removeOverlay({ id: activeDrawOverlayId });
+          }
+        } catch (_) {}
+      }
+      activeDrawTool = null;
+      activeDrawOverlayId = null;
+      syncControlsUi();
+    }
+
+    function startDrawTool(toolName) {
+      if (activeDrawTool === toolName) {
+        cancelActiveDrawTool();
+        return;
+      }
+      cancelActiveDrawTool();
+      activeDrawTool = toolName;
+      indPanelOpen = false;
+      try {
+        const def = Object.assign({ name: toolName }, makeUserOverlayHandlers(toolName));
+        const id = chart.createOverlay(def);
+        activeDrawOverlayId = Array.isArray(id) ? id[0] : id;
+      } catch (e) {
+        activeDrawTool = null;
+        activeDrawOverlayId = null;
+        console.warn("KLineCharts draw tool failed:", toolName, e && e.message ? e.message : e);
+      }
+      syncControlsUi();
+    }
+
+    function deleteSelectedOrLastDrawing() {
+      if (selectedUserOverlayId) {
+        try { chart.removeOverlay({ id: selectedUserOverlayId }); } catch (_) {}
+        selectedUserOverlayId = null;
+      } else {
+        try {
+          const all = chart.getOverlays({ groupId: "user_draw" }) || [];
+          if (all.length) chart.removeOverlay({ id: all[all.length - 1].id });
+        } catch (_) {}
+      }
+      persistUserDrawings();
+      syncControlsUi();
+    }
+
+    function toggleDrawingsLock() {
+      drawingsLocked = !drawingsLocked;
+      try { chart.overrideOverlay({ groupId: "user_draw", lock: drawingsLocked }); } catch (_) {}
+      persistUserDrawings();
+      syncControlsUi();
+    }
+
+    function clearUserDrawings() {
+      cancelActiveDrawTool();
+      selectedUserOverlayId = null;
+      try { chart.removeOverlay({ groupId: "user_draw" }); } catch (_) {}
+      persistUserDrawings();
+      syncControlsUi();
+    }
+
+    function restoreUserDrawings() {
+      restoringDrawings = true;
+      try {
+        chart.removeOverlay({ groupId: "user_draw" });
+        const raw = localStorage.getItem(drawStorageKey());
+        if (!raw) {
+          userDrawCount = 0;
+          return;
+        }
+        const saved = JSON.parse(raw);
+        if (!Array.isArray(saved)) return;
+        saved.forEach(function (item) {
+          if (!item || !item.name || !Array.isArray(item.points) || !item.points.length) return;
+          const def = Object.assign(
+            {
+              name: item.name,
+              points: item.points,
+              lock: !!item.lock || drawingsLocked,
+              mode: item.mode || "normal"
+            },
+            makeUserOverlayHandlers(item.name)
+          );
+          if (item.extendData !== undefined) def.extendData = item.extendData;
+          try { chart.createOverlay(def); } catch (_) {}
+        });
+        userDrawCount = saved.length;
+      } catch (_) {
+      } finally {
+        restoringDrawings = false;
+      }
+    }
+
+    // --- On-chart TradingView-style UI (Top-right controls + Indicator Picker + Left Drawing Bar) ---
+    const root = el.parentElement || document.body;
+    ["kl-topbar", "kl-ind-panel", "kl-draw-toolbar"].forEach(function (id) {
+      const old = document.getElementById(id);
+      if (old) old.remove();
+    });
+
+    const topBar = document.createElement("div");
+    topBar.id = "kl-topbar";
+
+    const indBtn = document.createElement("button");
+    indBtn.type = "button";
+    indBtn.setAttribute("data-action", "indicators");
+    indBtn.title = "Indicators & Sub-panes";
+    indBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      indPanelOpen = !indPanelOpen;
+      syncControlsUi();
+    });
+
+    const drawToggleBtn = document.createElement("button");
+    drawToggleBtn.type = "button";
+    drawToggleBtn.setAttribute("data-action", "draw-toggle");
+    drawToggleBtn.title = "Toggle Drawing Toolbar";
+    drawToggleBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      drawBarOpen = !drawBarOpen;
+      if (!drawBarOpen) cancelActiveDrawTool();
+      applyAppearance();
+      syncControlsUi();
+    });
+
+    topBar.appendChild(indBtn);
+    topBar.appendChild(drawToggleBtn);
+    root.appendChild(topBar);
+
+    const indPanel = document.createElement("div");
+    indPanel.id = "kl-ind-panel";
+    indPanel.setAttribute("role", "dialog");
+    indPanel.setAttribute("aria-label", "KLineCharts Indicators");
+    indPanel.addEventListener("click", function (e) { e.stopPropagation(); });
+
+    const indHdr = document.createElement("div");
+    indHdr.className = "kl-ind-hdr";
+    const indTitle = document.createElement("span");
+    indTitle.textContent = "Indicators & Studies";
+    const indClose = document.createElement("button");
+    indClose.type = "button";
+    indClose.className = "kl-ind-close";
+    indClose.textContent = "×";
+    indClose.title = "Close";
+    indClose.addEventListener("click", function () { indPanelOpen = false; syncControlsUi(); });
+    indHdr.appendChild(indTitle);
+    indHdr.appendChild(indClose);
+    indPanel.appendChild(indHdr);
+
+    function addIndSection(titleText, items, isPreset) {
+      const sec = document.createElement("div");
+      sec.className = "kl-ind-sec";
+      sec.textContent = titleText;
+      const grid = document.createElement("div");
+      grid.className = "kl-ind-grid";
+      items.forEach(function (item) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = isPreset ? "kl-ind-chip preset" : "kl-ind-chip";
+        b.textContent = item.label;
+        if (!isPreset) b.setAttribute("data-ind", item.id);
+        b.addEventListener("click", function (e) {
+          e.stopPropagation();
+          if (isPreset) applyIndicatorPreset(item.list);
+          else toggleIndicator(item.id, true);
+        });
+        grid.appendChild(b);
+      });
+      indPanel.appendChild(sec);
+      indPanel.appendChild(grid);
+    }
+
+    addIndSection("Quick Presets", INDICATOR_PRESETS, true);
+    addIndSection("Main Chart Overlays", MAIN_INDICATORS, false);
+    addIndSection("Separate Sub-Panes", SUB_INDICATORS, false);
+    root.appendChild(indPanel);
+
+    const drawBar = document.createElement("div");
+    drawBar.id = "kl-draw-toolbar";
+    drawBar.setAttribute("role", "toolbar");
+    drawBar.setAttribute("aria-label", "KLineCharts Drawing Tools");
+    function addDrawBtn(label, title, attrs, onClick) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.title = title;
+      Object.keys(attrs).forEach(function (k) { b.setAttribute(k, attrs[k]); });
+      b.addEventListener("click", function (e) { e.stopPropagation(); onClick(); syncControlsUi(); });
+      drawBar.appendChild(b);
+      return b;
+    }
+    KL_DRAW_TOOLS.forEach(function (t) {
+      addDrawBtn(t[1], t[2], { "data-tool": t[0] }, function () { startDrawTool(t[0]); });
+    });
+    const magBtn = addDrawBtn("Mag", "Magnet snap to OHLC", { "data-action": "magnet" }, function () {
+      drawMagnet = !drawMagnet;
+    });
+    addDrawBtn("Del", "Delete selected or last drawing", { "data-action": "delete" }, deleteSelectedOrLastDrawing);
+    const lockBtn = addDrawBtn("Lock", "Lock / unlock drawings", { "data-action": "lock" }, toggleDrawingsLock);
+    addDrawBtn("Clear", "Remove all drawings", { "data-action": "clear" }, clearUserDrawings);
+    drawBar.style.display = "flex";
+    root.appendChild(drawBar);
+
+    function syncControlsUi() {
+      const count = activeIndicators.size;
+      indBtn.textContent = count > 0 ? ("fx " + count) : "fx Indicators";
+      indBtn.classList.toggle("active", indPanelOpen);
+      indPanel.classList.toggle("open", indPanelOpen);
+
+      drawToggleBtn.textContent = activeDrawTool ? "✎ Drawing" : "✎ Draw";
+      drawToggleBtn.classList.toggle("active", drawBarOpen || !!activeDrawTool);
+      drawBar.classList.toggle("collapsed", !drawBarOpen);
+
+      Array.prototype.forEach.call(indPanel.querySelectorAll("button[data-ind]"), function (b) {
+        b.classList.toggle("active", activeIndicators.has(b.getAttribute("data-ind")));
+      });
+      Array.prototype.forEach.call(drawBar.querySelectorAll("button[data-tool]"), function (b) {
+        b.classList.toggle("active", b.getAttribute("data-tool") === activeDrawTool);
+      });
+      magBtn.classList.toggle("active", drawMagnet);
+      lockBtn.classList.toggle("active", drawingsLocked);
+    }
+
+    // --- App-supplied overlays (strictly scoped to groupId: "pp_app" + PP_LINE_* indicators) ---
     let lineIndicators = [];
     let lineSeq = 0;
 
     function removeOurs() {
-      ourOverlays.forEach(function (id) { try { chart.removeOverlay({ id: id }); } catch (_) {} });
-      ourOverlays = [];
-      lineIndicators.forEach(function (name) { try { chart.removeIndicator({ name: name }); } catch (_) {} });
+      try { chart.removeOverlay({ groupId: "pp_app" }); } catch (_) {}
+      lineIndicators.forEach(function (id) { try { chart.removeIndicator({ id: id }); } catch (_) {} });
       lineIndicators = [];
     }
 
-    function addOverlay(def) {
-      const id = chart.createOverlay(def);
-      if (id) ourOverlays.push(Array.isArray(id) ? id[0] : id);
+    function addAppOverlay(def) {
+      chart.createOverlay(Object.assign({ groupId: "pp_app" }, def));
     }
 
     /** One custom indicator per line: KLineCharts draws indicator lines with gaps at missing values. */
@@ -748,14 +1185,12 @@
         figures: [{ key: "v", title: "", type: "line" }],
         calc: function (list) { return list.map(function (d) { return { v: values.has(d.timestamp) ? values.get(d.timestamp) : undefined }; }); }
       });
-      // In v10 the target pane is part of the indicator definition (paneId); a third argument,
-      // as earlier versions took, is silently ignored and every line opens a pane of its own.
-      chart.createIndicator({
+      const id = chart.createIndicator({
         name: name,
         paneId: "candle_pane",
         styles: { lines: [{ color: color, size: width || 1, style: dashed ? "dashed" : "solid", dashedValue: [4, 3], smooth: false }] }
       }, true);
-      lineIndicators.push(name);
+      if (id) lineIndicators.push(id);
     }
 
     function applyOverlays() {
@@ -768,7 +1203,7 @@
       s.lines.forEach(function (l) {
         const pts = (l.points || []).filter(function (p) { return Number.isFinite(p.value); });
         if (pts.length === 2) {
-          addOverlay({
+          addAppOverlay({
             name: "segment", lock: true, points: pts.map(function (p) { return { timestamp: p.time * 1000, value: p.value }; }),
             styles: { line: { color: l.color, size: l.width || 1, style: l.style === 2 ? "dashed" : "solid" } }
           });
@@ -778,7 +1213,7 @@
       });
       const last = lastCandle(s);
       s.priceLines.forEach(function (p) {
-        addOverlay({
+        addAppOverlay({
           name: "horizontalStraightLine", lock: true,
           points: [{ timestamp: last ? last.time * 1000 : Date.now(), value: p.price }],
           styles: { line: { color: p.color, size: p.width, style: p.dashed ? "dashed" : "solid" } }
@@ -788,7 +1223,7 @@
         const start = s.candles[Math.max(0, nearestIndex(s, z.start))];
         const end = z.end ? s.candles[Math.max(0, nearestIndex(s, z.end))] : last;
         if (!start || !end) return;
-        addOverlay({
+        addAppOverlay({
           name: "ppZone", lock: true,
           points: [{ timestamp: start.time * 1000, value: z.high }, { timestamp: end.time * 1000, value: z.low }],
           extendData: { color: z.color, label: z.label, toRightEdge: !z.end }
@@ -799,7 +1234,7 @@
         const bar = s.candles[i];
         if (!bar) return;
         const value = Number.isFinite(m.price) ? m.price : (m.position === "belowBar" ? bar.low : bar.high);
-        addOverlay({
+        addAppOverlay({
           name: "simpleAnnotation", lock: true,
           points: [{ timestamp: bar.time * 1000, value: value }],
           extendData: m.text || "•",
@@ -809,28 +1244,69 @@
     }
 
     function applyAppearance() {
+      document.documentElement.classList.toggle("light", s.theme === "light");
       try { chart.setStyles(s.theme); } catch (_) {}
       const candleType = s.style === "hollow" ? "candle_up_stroke" : (s.style === "area" || s.style === "line") ? "area" : "candle_solid";
       const t = THEMES[s.theme];
+      const legendLeft = drawBarOpen ? 46 : 6;
       chart.setStyles({
+        grid: {
+          horizontal: { color: t.grid },
+          vertical: { show: false }
+        },
         candle: {
           type: candleType,
           bar: { upColor: t.up, downColor: t.down, upBorderColor: t.up, downBorderColor: t.down, upWickColor: t.up, downWickColor: t.down },
-          area: { lineColor: t.area, backgroundColor: s.style === "line" ? [{ offset: 0, color: "rgba(0,0,0,0)" }, { offset: 1, color: "rgba(0,0,0,0)" }] : [{ offset: 0, color: rgba(t.area, 0.02) }, { offset: 1, color: rgba(t.area, 0.22) }] }
+          area: { lineColor: t.area, backgroundColor: s.style === "line" ? [{ offset: 0, color: "rgba(0,0,0,0)" }, { offset: 1, color: "rgba(0,0,0,0)" }] : [{ offset: 0, color: rgba(t.area, 0.02) }, { offset: 1, color: rgba(t.area, 0.22) }] },
+          tooltip: {
+            showRule: "always",
+            showType: "standard",
+            offsetLeft: legendLeft,
+            offsetTop: 6,
+            text: { size: 11, color: t.text }
+          }
         },
-        yAxis: { type: s.log ? "log" : "normal" },
+        indicator: {
+          tooltip: {
+            showRule: "always",
+            showType: "standard",
+            offsetLeft: legendLeft,
+            offsetTop: 4,
+            text: { size: 11, color: t.text }
+          }
+        },
+        separator: { color: t.border },
+        xAxis: { axisLine: { color: t.border }, tickText: { color: t.text, size: 10 } },
+        yAxis: { type: s.log ? "log" : "normal", axisLine: { color: t.border }, tickText: { color: t.text, size: 10 } },
         crosshair: { horizontal: { line: { color: t.crosshair } }, vertical: { line: { color: t.crosshair } } }
       });
       try { chart.setTimezone(s.tz); } catch (_) {}
       el.style.background = t.background;
     }
 
+    let initializedIndicators = false;
+    let drawingsRestoredForData = false;
+
     const render = frameScheduler(function (reason) {
       if (reason === "appearance") applyAppearance();
       if (reason === "data" || reason === "appearance") {
         chart.resetData();
-        if (s.visibility.volume && !volumeOn) { chart.createIndicator("VOL"); volumeOn = true; }
-        if (!s.visibility.volume && volumeOn) { chart.removeIndicator({ name: "VOL" }); volumeOn = false; }
+        if (!initializedIndicators) {
+          initializedIndicators = true;
+          loadSavedIndicators().forEach(function (name) {
+            if (name === "VOL" && !s.visibility.volume) return;
+            enableIndicator(name);
+          });
+          syncControlsUi();
+        } else if (!userManagedVol) {
+          if (s.visibility.volume && !activeIndicators.has("VOL")) enableIndicator("VOL");
+          if (!s.visibility.volume && activeIndicators.has("VOL")) disableIndicator("VOL");
+          syncControlsUi();
+        }
+        if (s.candles.length && !drawingsRestoredForData) {
+          drawingsRestoredForData = true;
+          restoreUserDrawings();
+        }
       }
       if (reason !== "fit") applyOverlays();
       if (reason === "fit") {
@@ -838,7 +1314,6 @@
         if (s.candles.length) chart.setBarSpace(Math.max(1, Math.min(20, (w - 70) / s.candles.length)));
         chart.scrollToRealTime();
       }
-      smaOn = s.visibility.sma20;
     });
 
     chart.subscribeAction("onCrosshairChange", function (data) {
@@ -850,6 +1325,13 @@
       }
     });
     el.addEventListener("click", function (e) {
+      if (indPanelOpen) {
+        indPanelOpen = false;
+        syncControlsUi();
+        return;
+      }
+      // Do not trigger tap-to-trade while the user is placing an interactive drawing anchor.
+      if (activeDrawTool) return;
       const rect = el.getBoundingClientRect();
       const x = e.clientX - rect.left, y = e.clientY - rect.top;
       let p = null;
@@ -859,16 +1341,36 @@
         host.emit("onChartClick", x, y, p.value, Number.isFinite(p.timestamp) ? p.timestamp / 1000 : 0);
       }
     });
-    if (typeof ResizeObserver !== "undefined") new ResizeObserver(function () { chart.resize(); }).observe(el);
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(function () {
+        if (el.clientWidth > 1 && el.clientHeight > 1) chart.resize();
+      }).observe(el);
+    }
 
     applyAppearance();
+    syncControlsUi();
+    host.emit("onDrawingToolsReady");
+
     const cmds = baseCommands(s, render);
     const setCandles = cmds.setCandles;
     cmds.setCandles = function (json) { setCandles(json); emitBar(host, lastCandle(s), false); };
-    // The legend shows the ticker; without this it reads the placeholder.
+    // Sync ticker legend + per-symbol saved drawings.
     cmds.setSymbol = function (symbol) {
-      if (typeof symbol === "string" && symbol) chart.setSymbol({ ticker: symbol, pricePrecision: 2, volumePrecision: 0 });
+      if (typeof symbol === "string" && symbol) {
+        chart.setSymbol({ ticker: symbol, pricePrecision: 2, volumePrecision: 0 });
+        if (symbol !== symbolKey) {
+          symbolKey = symbol;
+          if (s.candles.length) {
+            drawingsRestoredForData = true;
+            restoreUserDrawings();
+          }
+        }
+      }
     };
+    cmds.startDrawingTool = function (tool) { if (tool) startDrawTool(String(tool)); };
+    cmds.stopDrawingTool = cancelActiveDrawTool;
+    cmds.clearUserDrawings = clearUserDrawings;
+    cmds.toggleIndicator = function (name) { if (name) toggleIndicator(String(name).toUpperCase(), true); };
     return cmds;
   };
 
@@ -981,6 +1483,14 @@
     chart.on("click", function (e) {
       if (e && e.point && Number.isFinite(e.price)) host.emit("onChartClick", e.point.x, e.point.y, e.price, e.time || 0);
     });
+
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(function () {
+        if (el.clientWidth > 1 && el.clientHeight > 1) {
+          try { if (typeof chart.resize === "function") chart.resize(); } catch (_) {}
+        }
+      }).observe(el);
+    }
 
     applyAppearance();
     const cmds = baseCommands(s, render);

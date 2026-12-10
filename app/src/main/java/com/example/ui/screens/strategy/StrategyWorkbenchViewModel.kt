@@ -9,8 +9,10 @@ import com.example.data.signal.SignalRepository
 import com.example.domain.model.AccountState
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
+import com.example.domain.model.OrderSide
 import com.example.domain.model.Position
 import com.example.domain.model.ProductType
+import com.example.domain.model.TrailMode
 import com.example.domain.orderflow.AmdFrvpDeltaEngine
 import com.example.domain.orderflow.AmdPocAnalysis
 import com.example.domain.orderflow.AmdSetupStage
@@ -29,6 +31,7 @@ import com.example.domain.strategy.SetupScanner
 import com.example.domain.strategy.TaxLotTracker
 import com.example.domain.strategy.TradeOutcomeSimulator
 import com.example.domain.strategy.TraderRules
+import com.example.domain.strategy.TrailingAtrCalculator
 import com.example.domain.strategy.WorkbenchState
 import com.example.domain.strategy.defaultScreenRules
 import com.example.ui.screens.chart.FallbackCandleSynthesizer
@@ -50,6 +53,7 @@ import javax.inject.Inject
 enum class WorkbenchTab(val label: String) {
     SCANNER("Scanner"),
     PLAN_AND_SIZE("Plan & Size"),
+    TRAILING_ATR("Trailing ATR"),
     SIMULATOR("Simulator"),
     TAX_LOTS("Tax lots"),
     REBALANCE("Rebalance"),
@@ -109,6 +113,26 @@ data class StrategyWorkbenchUiState(
     val planResult: ExitPlanner.Plan? = null,
     val sizingResult: PositionSizer.Sizing? = null,
     val planError: String? = null,
+
+    // --- dynamic trailing SL & target calculator (ATR-based)
+    val trailingPositionId: String? = null,
+    val trailingSymbol: String = "",
+    val trailingIsLong: Boolean = true,
+    val trailingEntry: String = "",
+    val trailingLtp: String = "",
+    val trailingQuantity: String = "1",
+    val trailingTimeframe: Timeframe = Timeframe.M5,
+    val trailingAtrPeriod: Int = 14,
+    val trailingAtr: String = "",
+    val trailingProfile: TrailingAtrCalculator.TrailingProfile = TrailingAtrCalculator.TrailingProfile.BALANCED_INTRADAY,
+    val trailingSlMult: String = "1.5",
+    val trailingTslStepMult: String = "0.50",
+    val trailingTargetMult: String = "2.5",
+    val trailingTargetStepMult: String = "0.75",
+    val trailingActivationAtr: String = "1.0",
+    val trailingAutoAdaptVol: Boolean = true,
+    val trailingPlan: TrailingAtrCalculator.Plan? = null,
+    val trailingError: String? = null,
 
     // --- simulator
     val simSymbol: String = "",
@@ -195,6 +219,7 @@ class StrategyWorkbenchViewModel @Inject constructor(
                     s.copy(
                         instruments = list,
                         planSymbol = s.planSymbol.ifBlank { list.firstOrNull()?.symbol.orEmpty() },
+                        trailingSymbol = s.trailingSymbol.ifBlank { list.firstOrNull()?.symbol.orEmpty() },
                         simSymbol = s.simSymbol.ifBlank { list.firstOrNull()?.symbol.orEmpty() },
                         lotSymbol = s.lotSymbol.ifBlank { list.firstOrNull()?.symbol.orEmpty() }
                     )
@@ -226,6 +251,7 @@ class StrategyWorkbenchViewModel @Inject constructor(
     fun selectTab(tab: WorkbenchTab) {
         _state.update { it.copy(tab = tab, message = null) }
         if (tab == WorkbenchTab.SCANNER && !_state.value.scannerHasRun) runScanner()
+        if (tab == WorkbenchTab.TRAILING_ATR) ensureTrailingSeeded()
         if (tab == WorkbenchTab.TAX_LOTS) refreshHarvest()
     }
 
@@ -572,6 +598,242 @@ class StrategyWorkbenchViewModel @Inject constructor(
                     sizingResult = null,
                     planError = err.message ?: "Position sizing failed."
                 )
+            }
+        }
+    }
+
+    // =====================================================================
+    // Dynamic Trailing Stop-Loss & Trailing Target Calculator (ATR-Based)
+    // =====================================================================
+
+    private fun ensureTrailingSeeded() {
+        val s = _state.value
+        if (s.trailingPlan != null) return
+        val firstPos = s.positions.firstOrNull()
+        if (firstPos != null) {
+            selectTrailingPosition(firstPos)
+        } else if (s.trailingSymbol.isNotBlank()) {
+            refreshTrailingAtrFromMarket()
+        }
+    }
+
+    fun selectTrailingPosition(pos: Position) {
+        val inst = _state.value.instruments.firstOrNull { it.symbol == pos.symbol }
+        val liveLtp = inst?.ltp ?: pos.averageEntryPrice
+        _state.update {
+            it.copy(
+                trailingPositionId = pos.id,
+                trailingSymbol = pos.symbol,
+                trailingIsLong = pos.side == OrderSide.BUY,
+                trailingEntry = fmt2(pos.averageEntryPrice.toDouble()),
+                trailingLtp = fmt2(liveLtp.toDouble()),
+                trailingQuantity = pos.quantity.coerceAtLeast(1).toString(),
+                trailingError = null
+            )
+        }
+        refreshTrailingAtrFromMarket()
+    }
+
+    fun selectTrailingManualSymbol(symbol: String) {
+        val inst = _state.value.instruments.firstOrNull { it.symbol == symbol }
+        val ltp = inst?.ltp?.toDouble()
+        _state.update {
+            it.copy(
+                trailingPositionId = null,
+                trailingSymbol = symbol,
+                trailingEntry = ltp?.let(::fmt2) ?: it.trailingEntry,
+                trailingLtp = ltp?.let(::fmt2) ?: it.trailingLtp,
+                trailingError = null
+            )
+        }
+        refreshTrailingAtrFromMarket()
+    }
+
+    fun setTrailingIsLong(isLong: Boolean) {
+        _state.update { it.copy(trailingIsLong = isLong, trailingError = null) }
+        calculateTrailingPlan()
+    }
+
+    fun setTrailingEntry(v: String) = _state.update { it.copy(trailingEntry = v, trailingError = null) }
+    fun setTrailingLtp(v: String) = _state.update { it.copy(trailingLtp = v, trailingError = null) }
+    fun setTrailingQuantity(v: String) = _state.update { it.copy(trailingQuantity = v, trailingError = null) }
+    fun setTrailingAtr(v: String) = _state.update { it.copy(trailingAtr = v, trailingError = null) }
+
+    fun setTrailingTimeframe(tf: Timeframe) {
+        _state.update { it.copy(trailingTimeframe = tf, trailingError = null) }
+        refreshTrailingAtrFromMarket()
+    }
+
+    fun setTrailingAtrPeriod(period: Int) {
+        _state.update { it.copy(trailingAtrPeriod = period.coerceIn(5, 50), trailingError = null) }
+        refreshTrailingAtrFromMarket()
+    }
+
+    fun setTrailingProfile(profile: TrailingAtrCalculator.TrailingProfile) {
+        _state.update {
+            it.copy(
+                trailingProfile = profile,
+                trailingSlMult = fmt2(profile.slAtrMult),
+                trailingTslStepMult = fmt2(profile.tslStepAtrMult),
+                trailingTargetMult = fmt2(profile.targetAtrMult),
+                trailingTargetStepMult = fmt2(profile.targetStepAtrMult),
+                trailingActivationAtr = fmt2(profile.activationAtrMult),
+                trailingError = null
+            )
+        }
+        calculateTrailingPlan()
+    }
+
+    fun setTrailingSlMult(v: String) = _state.update {
+        it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingSlMult = v)
+    }
+
+    fun setTrailingTslStepMult(v: String) = _state.update {
+        it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingTslStepMult = v)
+    }
+
+    fun setTrailingTargetMult(v: String) = _state.update {
+        it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingTargetMult = v)
+    }
+
+    fun setTrailingTargetStepMult(v: String) = _state.update {
+        it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingTargetStepMult = v)
+    }
+
+    fun setTrailingActivationAtr(v: String) = _state.update {
+        it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingActivationAtr = v)
+    }
+
+    fun setTrailingAutoAdaptVol(enabled: Boolean) {
+        _state.update { it.copy(trailingAutoAdaptVol = enabled) }
+        calculateTrailingPlan()
+    }
+
+    fun refreshTrailingAtrFromMarket() {
+        val s = _state.value
+        val activePos = s.trailingPositionId?.let { id -> s.positions.firstOrNull { it.id == id } }
+        val symbol = activePos?.symbol ?: s.trailingSymbol
+        val inst = s.instruments.firstOrNull { it.symbol == symbol }
+        if (symbol.isBlank() || inst == null) {
+            _state.update { it.copy(trailingError = "Select an active position or symbol first.") }
+            return
+        }
+        viewModelScope.launch {
+            val realBars = signalRepository.getRecentCandles(symbol, s.trailingTimeframe)
+            val bars = if (realBars.size > s.trailingAtrPeriod) {
+                realBars
+            } else {
+                FallbackCandleSynthesizer.synthesize(
+                    symbol = symbol,
+                    timeframe = s.trailingTimeframe,
+                    instrument = inst,
+                    count = maxOf(60, s.trailingAtrPeriod + 24)
+                )
+            }
+            val computedAtr = TrailingAtrCalculator.computeWilderAtr(bars, s.trailingAtrPeriod)
+                .takeIf { it > 0.0 }
+                ?: (inst.ltp.toDouble() * 0.008).coerceAtLeast(inst.tickSize.toDouble())
+            val liveLtp = inst.ltp.toDouble()
+            _state.update { cur ->
+                cur.copy(
+                    trailingLtp = fmt2(liveLtp),
+                    trailingEntry = if (activePos != null) {
+                        fmt2(activePos.averageEntryPrice.toDouble())
+                    } else {
+                        cur.trailingEntry.ifBlank { fmt2(liveLtp) }
+                    },
+                    trailingAtr = fmt2(computedAtr),
+                    trailingError = null
+                )
+            }
+            calculateTrailingPlan()
+        }
+    }
+
+    fun calculateTrailingPlan() {
+        val s = _state.value
+        val activePos = s.trailingPositionId?.let { id -> s.positions.firstOrNull { it.id == id } }
+        val symbol = activePos?.symbol ?: s.trailingSymbol
+        val inst = s.instruments.firstOrNull { it.symbol == symbol }
+        val entry = s.trailingEntry.toBigDecimalOrNull() ?: activePos?.averageEntryPrice ?: inst?.ltp
+        val ltp = s.trailingLtp.toBigDecimalOrNull() ?: inst?.ltp ?: entry
+        val atr = s.trailingAtr.toBigDecimalOrNull()
+        val qty = s.trailingQuantity.toIntOrNull()?.coerceAtLeast(1) ?: activePos?.quantity ?: 1
+
+        if (entry == null || ltp == null || atr == null || entry <= BigDecimal.ZERO || ltp <= BigDecimal.ZERO || atr <= BigDecimal.ZERO) {
+            _state.update {
+                it.copy(
+                    trailingPlan = null,
+                    trailingError = "Entry, LTP, and ATR must all be positive numbers. Tap Sync Live ATR."
+                )
+            }
+            return
+        }
+
+        val result = runCatching {
+            TrailingAtrCalculator.calculate(
+                TrailingAtrCalculator.Input(
+                    symbol = symbol.ifBlank { "CUSTOM" },
+                    isLong = s.trailingIsLong,
+                    entryPrice = entry,
+                    currentLtp = ltp,
+                    quantity = qty,
+                    atr = atr,
+                    atrPeriod = s.trailingAtrPeriod,
+                    tickSize = inst?.tickSize ?: BigDecimal("0.05"),
+                    currentStopLoss = activePos?.activeSlPrice,
+                    currentTarget = activePos?.activeTargetPrice,
+                    slAtrMultiplier = s.trailingSlMult.toDoubleOrNull() ?: 1.5,
+                    tslStepAtrMultiplier = s.trailingTslStepMult.toDoubleOrNull() ?: 0.50,
+                    targetAtrMultiplier = s.trailingTargetMult.toDoubleOrNull() ?: 2.5,
+                    trailingTargetStepAtrMultiplier = s.trailingTargetStepMult.toDoubleOrNull() ?: 0.75,
+                    activationProfitAtr = s.trailingActivationAtr.toDoubleOrNull() ?: 1.0,
+                    autoAdaptVolatility = s.trailingAutoAdaptVol
+                )
+            )
+        }
+
+        result.onSuccess { plan ->
+            _state.update { it.copy(trailingPlan = plan, trailingError = null) }
+        }.onFailure { err ->
+            _state.update { it.copy(trailingPlan = null, trailingError = err.message ?: "Unable to calculate trailing plan.") }
+        }
+    }
+
+    fun applyTrailingPlanToActivePosition() {
+        val s = _state.value
+        val activePos = s.trailingPositionId?.let { id -> s.positions.firstOrNull { it.id == id } }
+        val plan = s.trailingPlan
+        if (activePos == null) {
+            _state.update { it.copy(message = "Select an active open position to apply trailing controls.") }
+            return
+        }
+        if (plan == null) {
+            _state.update { it.copy(message = "Calculate an ATR trailing plan first.") }
+            return
+        }
+        viewModelScope.launch {
+            val res = tradingRepository.updatePositionRiskControls(
+                positionId = activePos.id,
+                newSlPrice = plan.dynamicTrailingStopLoss,
+                newTargetPrice = plan.optimalTargetPrice,
+                isTslEnabled = true,
+                tslMode = TrailMode.ABSOLUTE,
+                tslValue = plan.optimalTslStepDistance,
+                isTrailingTargetEnabled = true,
+                trailingTargetMode = TrailMode.ABSOLUTE,
+                trailingTargetValue = plan.optimalTargetStepDistance
+            )
+            res.onSuccess {
+                _state.update {
+                    it.copy(
+                        message = "Applied ATR Trailing SL (${plan.dynamicTrailingStopLoss}, step ${plan.optimalTslStepDistance}) & Trailing Target (${plan.optimalTargetPrice}, step ${plan.optimalTargetStepDistance}) to ${activePos.symbol}."
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(message = err.message ?: "Could not apply trailing controls.")
+                }
             }
         }
     }

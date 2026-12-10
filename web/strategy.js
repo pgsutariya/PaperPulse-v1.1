@@ -998,6 +998,180 @@
     return results;
   }
 
+  // ------------------------------------------------------------------ trailing ATR calculator
+
+  const TRAILING_PROFILES = {
+    TIGHT_SCALP: {
+      id: "TIGHT_SCALP",
+      label: "Tight Scalp",
+      slAtrMult: 1.0,
+      tslStepAtrMult: 0.35,
+      targetAtrMult: 1.8,
+      targetStepAtrMult: 0.50,
+      activationAtrMult: 0.6,
+    },
+    BALANCED_INTRADAY: {
+      id: "BALANCED_INTRADAY",
+      label: "Balanced Intraday",
+      slAtrMult: 1.5,
+      tslStepAtrMult: 0.50,
+      targetAtrMult: 2.5,
+      targetStepAtrMult: 0.75,
+      activationAtrMult: 1.0,
+    },
+    WIDE_SWING: {
+      id: "WIDE_SWING",
+      label: "Wide Swing",
+      slAtrMult: 2.2,
+      tslStepAtrMult: 0.85,
+      targetAtrMult: 4.0,
+      targetStepAtrMult: 1.25,
+      activationAtrMult: 1.5,
+    },
+  };
+
+  function computeWilderAtr(bars, period) {
+    if (!Array.isArray(bars) || bars.length < 2) return 0;
+    const p = Math.max(2, Math.min(100, Math.round(period || 14)));
+    const trs = [];
+    for (let i = 1; i < bars.length; i++) {
+      const c = bars[i], prev = bars[i - 1];
+      const tr = Math.max(
+        (c.high || 0) - (c.low || 0),
+        Math.abs((c.high || 0) - (prev.close || 0)),
+        Math.abs((c.low || 0) - (prev.close || 0))
+      );
+      trs.push(Math.max(0, tr));
+    }
+    if (trs.length <= p) {
+      return trs.reduce((a, b) => a + b, 0) / trs.length;
+    }
+    let atr = trs.slice(0, p).reduce((a, b) => a + b, 0) / p;
+    for (let i = p; i < trs.length; i++) {
+      atr = ((atr * (p - 1)) + trs[i]) / p;
+    }
+    return atr;
+  }
+
+  function classifyAtrRegime(atrPct) {
+    if (atrPct < 0.35) return { key: "LOW", label: "Low Vol", scale: 0.90 };
+    if (atrPct < 1.00) return { key: "NORMAL", label: "Normal Vol", scale: 1.00 };
+    if (atrPct < 2.00) return { key: "ELEVATED", label: "Elevated Vol", scale: 1.12 };
+    return { key: "HIGH", label: "High Vol", scale: 1.25 };
+  }
+
+  function planTrailingAtr(opts) {
+    const entry = Number(opts.entryPrice);
+    const ltp = Number(opts.currentLtp);
+    const atr = Number(opts.atr);
+    const qty = Math.max(1, Math.round(Number(opts.quantity) || 1));
+    const tick = Number(opts.tickSize) > 0 ? Number(opts.tickSize) : 0.05;
+    const isLong = opts.isLong !== false;
+    if (!(entry > 0) || !(ltp > 0) || !(atr > 0)) {
+      throw PlanRefused("Entry, LTP, and ATR must all be positive numbers.");
+    }
+    const atrPct = (atr / ltp) * 100;
+    const regime = classifyAtrRegime(atrPct);
+    const scale = opts.autoAdaptVolatility !== false ? regime.scale : 1.0;
+
+    const slMult = Math.max(0.25, Math.min(10, Number(opts.slAtrMultiplier) || 1.5)) * scale;
+    const tslStepMult = Math.max(0.1, Math.min(5, Number(opts.tslStepAtrMultiplier) || 0.5)) * scale;
+    const tgtMult = Math.max(0.5, Math.min(20, Number(opts.targetAtrMultiplier) || 2.5)) * scale;
+    const tgtStepMult = Math.max(0.1, Math.min(5, Number(opts.trailingTargetStepAtrMultiplier) || 0.75)) * scale;
+    const actMult = Math.max(0.1, Math.min(10, Number(opts.activationProfitAtr) || 1.0));
+
+    const slDist = Math.max(tick, roundToTick(atr * slMult, tick));
+    const tslStepDist = Math.max(tick, roundToTick(atr * tslStepMult, tick));
+    const tgtDist = Math.max(tick * 2, roundToTick(atr * tgtMult, tick));
+    const tgtStepDist = Math.max(tick, roundToTick(atr * tgtStepMult, tick));
+    const actDist = Math.max(tick, roundToTick(atr * actMult, tick));
+
+    let initialSl, favorableAnchor, favorableMove, breakevenTrigger, dynamicSl, optimalTarget;
+    if (isLong) {
+      initialSl = Math.max(tick, roundToTick(entry - slDist, tick));
+      favorableAnchor = Math.max(entry, ltp);
+      favorableMove = ltp - entry;
+      breakevenTrigger = roundToTick(entry + actDist, tick);
+      const rawSl = roundToTick(favorableAnchor - slDist, tick);
+      const beFloor = favorableMove >= actDist ? roundToTick(entry + tick, tick) : initialSl;
+      dynamicSl = Math.max(rawSl, beFloor);
+      if (Number(opts.currentStopLoss) > 0 && Number(opts.currentStopLoss) < ltp - tick) {
+        dynamicSl = Math.max(dynamicSl, Number(opts.currentStopLoss));
+      }
+      dynamicSl = Math.min(dynamicSl, Math.max(tick, roundToTick(ltp - tick, tick)));
+      const baseTgt = roundToTick(entry + tgtDist, tick);
+      optimalTarget = ltp >= baseTgt - tgtStepDist ? roundToTick(Math.max(baseTgt, ltp + tgtStepDist), tick) : baseTgt;
+      if (Number(opts.currentTarget) > ltp + tick) {
+        optimalTarget = Math.max(optimalTarget, roundToTick(Number(opts.currentTarget), tick));
+      }
+    } else {
+      initialSl = roundToTick(entry + slDist, tick);
+      favorableAnchor = Math.min(entry, ltp);
+      favorableMove = entry - ltp;
+      breakevenTrigger = Math.max(tick, roundToTick(entry - actDist, tick));
+      const rawSl = roundToTick(favorableAnchor + slDist, tick);
+      const beCeil = favorableMove >= actDist ? Math.max(tick, roundToTick(entry - tick, tick)) : initialSl;
+      dynamicSl = Math.min(rawSl, beCeil);
+      if (Number(opts.currentStopLoss) > ltp + tick) {
+        dynamicSl = Math.min(dynamicSl, Number(opts.currentStopLoss));
+      }
+      dynamicSl = Math.max(dynamicSl, roundToTick(ltp + tick, tick));
+      const baseTgt = Math.max(tick, roundToTick(entry - tgtDist, tick));
+      optimalTarget = ltp <= baseTgt + tgtStepDist ? Math.max(tick, roundToTick(Math.min(baseTgt, ltp - tgtStepDist), tick)) : baseTgt;
+      if (Number(opts.currentTarget) > 0 && Number(opts.currentTarget) < ltp - tick) {
+        optimalTarget = Math.min(optimalTarget, roundToTick(Number(opts.currentTarget), tick));
+      }
+    }
+
+    const ladderSteps = Math.max(1, Math.min(8, Math.round(opts.ladderSteps || 4)));
+    const stepLadder = [];
+    for (let k = 1; k <= ladderSteps; k++) {
+      if (isLong) {
+        const trig = roundToTick(favorableAnchor + k * tslStepDist, tick);
+        let stepSl = Math.max(dynamicSl, roundToTick(trig - slDist, tick));
+        if (trig - entry >= actDist) stepSl = Math.max(stepSl, roundToTick(entry + tick, tick));
+        stepSl = Math.min(stepSl, roundToTick(trig - tick, tick));
+        const stepTgt = Math.max(optimalTarget, roundToTick(optimalTarget + (k - 1) * tgtStepDist, tick));
+        stepLadder.push({ step: k, triggerPrice: r2(trig), newStopLoss: r2(stepSl), newTrailingTarget: r2(stepTgt), lockedPnl: r2((stepSl - entry) * qty) });
+      } else {
+        const trig = Math.max(tick, roundToTick(favorableAnchor - k * tslStepDist, tick));
+        let stepSl = Math.min(dynamicSl, roundToTick(trig + slDist, tick));
+        if (entry - trig >= actDist) stepSl = Math.min(stepSl, Math.max(tick, roundToTick(entry - tick, tick)));
+        stepSl = Math.max(stepSl, roundToTick(trig + tick, tick));
+        const stepTgt = Math.max(tick, Math.min(optimalTarget, roundToTick(optimalTarget - (k - 1) * tgtStepDist, tick)));
+        stepLadder.push({ step: k, triggerPrice: r2(trig), newStopLoss: r2(stepSl), newTrailingTarget: r2(stepTgt), lockedPnl: r2((entry - stepSl) * qty) });
+      }
+    }
+
+    const riskUnit = isLong ? Math.max(0, entry - initialSl) : Math.max(0, initialSl - entry);
+    const rewardUnit = isLong ? Math.max(0, optimalTarget - entry) : Math.max(0, entry - optimalTarget);
+    return {
+      symbol: opts.symbol || "",
+      isLong,
+      entryPrice: r2(entry),
+      currentLtp: r2(ltp),
+      quantity: qty,
+      atr: r2(atr),
+      atrPercentOfLtp: r2(atrPct),
+      regime,
+      regimeScaleApplied: scale,
+      initialStopLoss: r2(initialSl),
+      dynamicTrailingStopLoss: r2(dynamicSl),
+      optimalTslStepDistance: r2(tslStepDist),
+      optimalTslStepPercent: r2((tslStepDist / ltp) * 100),
+      optimalTargetPrice: r2(optimalTarget),
+      optimalTargetStepDistance: r2(tgtStepDist),
+      optimalTargetStepPercent: r2((tgtStepDist / ltp) * 100),
+      breakevenTriggerPrice: r2(breakevenTrigger),
+      isBreakevenLocked: isLong ? dynamicSl >= entry : dynamicSl <= entry,
+      riskRewardRatio: riskUnit > 0 ? r2(rewardUnit / riskUnit) : 0,
+      unrealisedPnl: r2((isLong ? ltp - entry : entry - ltp) * qty),
+      lockedPnlAtStop: r2((isLong ? dynamicSl - entry : entry - dynamicSl) * qty),
+      projectedPnlAtTarget: r2((isLong ? optimalTarget - entry : entry - optimalTarget) * qty),
+      stepLadder,
+    };
+  }
+
   // ------------------------------------------------------------------ exports
 
   return {
@@ -1005,11 +1179,14 @@
     DAILY_SETUPS: DAILY_SETUPS,
     MIN_DAILY_CLOSES: MIN_DAILY_CLOSES,
     SESSION_BARS: SESSION_BARS,
+    TRAILING_PROFILES: TRAILING_PROFILES,
     withDefaults: withDefaults,
     planExit: planExit,
     sizePosition: sizePosition,
     checkRisk: checkRisk,
     wilderRsi: wilderRsi,
+    computeWilderAtr: computeWilderAtr,
+    planTrailingAtr: planTrailingAtr,
     findDailySetups: findDailySetups,
     openingRange: openingRange,
     couldBreakOut: couldBreakOut,

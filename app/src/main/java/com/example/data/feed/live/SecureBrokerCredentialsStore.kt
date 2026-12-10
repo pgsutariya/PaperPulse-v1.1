@@ -2,13 +2,20 @@ package com.example.data.feed.live
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Looper
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.example.domain.model.MarketSegment
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -20,6 +27,10 @@ import javax.inject.Singleton
 class SecureBrokerCredentialsStore @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val updatedByUser = AtomicBoolean(false)
+    private val initialLoadDeferred = CompletableDeferred<BrokerFeedSettings>()
+
     private val prefs: SharedPreferences by lazy {
         runCatching {
             val masterKey = MasterKey.Builder(context)
@@ -38,33 +49,71 @@ class SecureBrokerCredentialsStore @Inject constructor(
         }
     }
 
-    private val _settings = MutableStateFlow(loadFromPrefs())
+    private val _settings = MutableStateFlow(BrokerFeedSettings())
     val settings: StateFlow<BrokerFeedSettings> = _settings.asStateFlow()
+
+    init {
+        val isMainThread = runCatching {
+            val main = Looper.getMainLooper()
+            main != null && Looper.myLooper() == main
+        }.getOrDefault(false)
+
+        if (isMainThread) {
+            // Hydrate EncryptedSharedPreferences off the Main Thread so KeyStore/Tink setup
+            // never stalls first-frame rendering.
+            ioScope.launch {
+                val loaded = runCatching { loadFromPrefs() }.getOrDefault(BrokerFeedSettings())
+                if (!updatedByUser.get()) {
+                    _settings.value = loaded
+                }
+                initialLoadDeferred.complete(_settings.value)
+            }
+        } else {
+            val loaded = runCatching { loadFromPrefs() }.getOrDefault(BrokerFeedSettings())
+            _settings.value = loaded
+            initialLoadDeferred.complete(loaded)
+        }
+    }
+
+    suspend fun awaitLoaded(): BrokerFeedSettings = initialLoadDeferred.await()
 
     fun getCurrent(): BrokerFeedSettings = _settings.value
 
     fun updateSettings(newSettings: BrokerFeedSettings) {
-        val editor = prefs.edit()
-            .putString(KEY_SELECTED_FEED, newSettings.selectedFeed.name)
-            .putString(KEY_ANGEL_API_KEY, newSettings.angelOneApiKey.trim())
-            .putString(KEY_ANGEL_CLIENT_CODE, newSettings.angelOneClientCode.trim())
-            .putString(KEY_ANGEL_PIN, newSettings.angelOnePin.trim())
-            .putString(KEY_ANGEL_TOTP_SECRET, newSettings.angelOneTotpSecret.trim())
-            .putString(KEY_UPSTOX_API_KEY, newSettings.upstoxApiKey.trim())
-            .putString(KEY_UPSTOX_TOKEN, newSettings.upstoxAccessToken.trim())
-            .putString(KEY_KITE_API_KEY, newSettings.kiteApiKey.trim())
-            .putString(KEY_KITE_TOKEN, newSettings.kiteAccessToken.trim())
-            .putLong(KEY_SIM_INTERVAL, newSettings.simulatedTickIntervalMs.coerceIn(300L, 5000L))
-
-        MarketSegment.entries.forEach { seg ->
-            val cfg = newSettings.segmentConfigs[seg]
-            if (cfg != null) {
-                editor.putString(segFeedKey(seg), cfg.feedType.name)
-                editor.putBoolean(segEnabledKey(seg), cfg.isEnabled)
-            }
-        }
-        editor.apply()
+        updatedByUser.set(true)
         _settings.value = newSettings
+        initialLoadDeferred.complete(newSettings)
+        val persistBlock = {
+            val editor = prefs.edit()
+                .putString(KEY_SELECTED_FEED, newSettings.selectedFeed.name)
+                .putString(KEY_ANGEL_API_KEY, newSettings.angelOneApiKey.trim())
+                .putString(KEY_ANGEL_CLIENT_CODE, newSettings.angelOneClientCode.trim())
+                .putString(KEY_ANGEL_PIN, newSettings.angelOnePin.trim())
+                .putString(KEY_ANGEL_TOTP_SECRET, newSettings.angelOneTotpSecret.trim())
+                .putString(KEY_UPSTOX_API_KEY, newSettings.upstoxApiKey.trim())
+                .putString(KEY_UPSTOX_TOKEN, newSettings.upstoxAccessToken.trim())
+                .putString(KEY_KITE_API_KEY, newSettings.kiteApiKey.trim())
+                .putString(KEY_KITE_TOKEN, newSettings.kiteAccessToken.trim())
+                .putLong(KEY_SIM_INTERVAL, newSettings.simulatedTickIntervalMs.coerceIn(300L, 5000L))
+
+            MarketSegment.entries.forEach { seg ->
+                val cfg = newSettings.segmentConfigs[seg]
+                if (cfg != null) {
+                    editor.putString(segFeedKey(seg), cfg.feedType.name)
+                    editor.putBoolean(segEnabledKey(seg), cfg.isEnabled)
+                }
+            }
+            editor.apply()
+        }
+        val isMainThread = runCatching {
+            val main = Looper.getMainLooper()
+            main != null && Looper.myLooper() == main
+        }.getOrDefault(false)
+        if (isMainThread) {
+            ioScope.launch { runCatching { persistBlock() } }
+        } else {
+            persistBlock()
+        }
     }
 
     fun updateSelectedFeed(feedType: FeedType) {

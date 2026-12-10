@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -90,7 +92,9 @@ fun StrategyBacktesterSection(
     onSelectTimeframe: (Timeframe) -> Unit,
     onRunBacktest: () -> Unit,
     onOpenVolatilityCalibrator: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(bottom = 24.dp),
+    headerContent: LazyListScope.() -> Unit = {}
 ) {
     val tradingColors = LocalTradingColors.current
     val snap = state.snapshot
@@ -108,10 +112,14 @@ fun StrategyBacktesterSection(
     }
 
     LazyColumn(
-        modifier = modifier.testTag("strategy_backtester_section"),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("strategy_backtester_section"),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        headerContent()
+
         // 1. Controls & Active Calibration Summary
         item(key = "bt_header") {
             Surface(

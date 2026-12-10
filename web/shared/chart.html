@@ -25,6 +25,7 @@
     html, body {
       width: 100%;
       height: 100%;
+      min-height: 100vh;
       overflow: hidden;
       background-color: #0B1220;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -33,7 +34,8 @@
       touch-action: none;
     }
     #chart-root {
-      position: relative;
+      position: fixed;
+      inset: 0;
       width: 100%;
       height: 100%;
       overflow: hidden;
@@ -55,34 +57,199 @@
       z-index: 5;
     }
     /* Tap + vertical-drag hit target aligned to the right-axis last-price label. */
-    /* Candlekit drawing toolbar, shown only in the lightweight-candlekit engine. It is part of the
-       page, so it works the same in the app's WebView and the web app's iframe. */
-    #draw-toolbar {
+    /* Candlekit drawing toolbar (shown inside TradingView Lightweight Charts) and KLineCharts
+       interactive drawing toolbar & indicator menu. Part of the shared chart page so Android
+       WebView and the web app get the exact same controls. */
+    #draw-toolbar,
+    #kl-draw-toolbar {
       position: absolute;
       left: 6px;
       top: 6px;
+      bottom: 30px;
       z-index: 30;
       display: none;
       flex-direction: column;
       gap: 4px;
+      overflow-y: auto;
+      scrollbar-width: none;
+      pointer-events: none;
     }
-    #draw-toolbar button {
-      width: 34px;
-      height: 30px;
+    #draw-toolbar::-webkit-scrollbar,
+    #kl-draw-toolbar::-webkit-scrollbar { display: none; }
+    #draw-toolbar button,
+    #kl-draw-toolbar button {
+      pointer-events: auto;
+      flex-shrink: 0;
+      width: 36px;
+      height: 28px;
       border-radius: 6px;
       border: 1px solid rgba(148,163,184,0.35);
-      background: rgba(15,23,42,0.82);
+      background: rgba(15,23,42,0.84);
       color: #E2E8F0;
-      font: 600 10px -apple-system, BlinkMacSystemFont, sans-serif;
+      font: 600 9.5px -apple-system, BlinkMacSystemFont, sans-serif;
       cursor: pointer;
       touch-action: manipulation;
+      padding: 0 2px;
+      white-space: nowrap;
     }
-    #draw-toolbar button.active {
+    #draw-toolbar button.active,
+    #kl-draw-toolbar button.active {
       background: #2563EB;
       border-color: #2563EB;
       color: #FFFFFF;
     }
-    html.light #draw-toolbar button { background: rgba(255,255,255,0.9); color: #0F172A; border-color: rgba(71,85,105,0.35); }
+    #draw-toolbar.collapsed button:not([data-action="toggle"]),
+    #kl-draw-toolbar.collapsed {
+      display: none;
+    }
+    html.light #draw-toolbar button,
+    html.light #kl-draw-toolbar button {
+      background: rgba(255,255,255,0.92);
+      color: #0F172A;
+      border-color: rgba(71,85,105,0.32);
+    }
+    html.light #draw-toolbar button.active,
+    html.light #kl-draw-toolbar button.active {
+      background: #2563EB;
+      border-color: #2563EB;
+      color: #FFFFFF;
+    }
+
+    /* KLineCharts top-right TradingView-style control bar (Indicators + Drawing toggle) */
+    #kl-topbar {
+      position: absolute;
+      right: 68px;
+      top: 6px;
+      z-index: 35;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
+    }
+    #kl-topbar button {
+      pointer-events: auto;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 7px;
+      border: 1px solid rgba(148,163,184,0.35);
+      background: rgba(15,23,42,0.86);
+      color: #E2E8F0;
+      font: 600 11px -apple-system, BlinkMacSystemFont, sans-serif;
+      cursor: pointer;
+      touch-action: manipulation;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    #kl-topbar button.active {
+      background: #2563EB;
+      border-color: #2563EB;
+      color: #FFFFFF;
+    }
+    html.light #kl-topbar button {
+      background: rgba(255,255,255,0.92);
+      color: #0F172A;
+      border-color: rgba(71,85,105,0.32);
+    }
+    html.light #kl-topbar button.active {
+      background: #2563EB;
+      border-color: #2563EB;
+      color: #FFFFFF;
+    }
+
+    /* KLineCharts on-chart Indicator Picker popover */
+    #kl-ind-panel {
+      position: absolute;
+      right: 10px;
+      top: 40px;
+      z-index: 40;
+      width: min(300px, calc(100% - 20px));
+      max-height: calc(100% - 54px);
+      overflow-y: auto;
+      border-radius: 12px;
+      border: 1px solid rgba(148,163,184,0.32);
+      background: rgba(15,23,42,0.96);
+      color: #E2E8F0;
+      padding: 10px;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 11px;
+      touch-action: pan-y;
+    }
+    #kl-ind-panel.open { display: flex; }
+    html.light #kl-ind-panel {
+      background: rgba(255,255,255,0.97);
+      color: #0F172A;
+      border-color: rgba(71,85,105,0.28);
+      box-shadow: 0 10px 26px rgba(15,23,42,0.16);
+    }
+    .kl-ind-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+      font-size: 12px;
+    }
+    .kl-ind-close {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      border: 1px solid rgba(148,163,184,0.3);
+      background: transparent;
+      color: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .kl-ind-sec {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      opacity: 0.72;
+    }
+    .kl-ind-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .kl-ind-chip {
+      height: 27px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid rgba(148,163,184,0.32);
+      background: rgba(30,41,59,0.75);
+      color: #CBD5E1;
+      font: 600 10.5px -apple-system, BlinkMacSystemFont, sans-serif;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    .kl-ind-chip.active {
+      background: #2563EB;
+      border-color: #2563EB;
+      color: #FFFFFF;
+    }
+    .kl-ind-chip.preset {
+      background: rgba(16,185,129,0.16);
+      border-color: rgba(16,185,129,0.45);
+      color: #34D399;
+    }
+    html.light .kl-ind-chip {
+      background: #F1F5F9;
+      color: #334155;
+      border-color: #CBD5E1;
+    }
+    html.light .kl-ind-chip.active {
+      background: #2563EB;
+      border-color: #2563EB;
+      color: #FFFFFF;
+    }
+    html.light .kl-ind-chip.preset {
+      background: #ECFDF5;
+      border-color: #10B981;
+      color: #047857;
+    }
     #last-price-hit {
       position: absolute;
       right: 0;
@@ -1068,6 +1235,10 @@
         Object.keys(window.PaperPulse).forEach(function (name) {
           facade[name] = function () {
             const args = Array.prototype.slice.call(arguments);
+            if (name === "setCandles") {
+              const items = parseJsonArg(args[0], []);
+              if (Array.isArray(items)) barCount = items.length;
+            }
             if (adapter) callAdapter(adapter, name, args);
             else queued.push([name, args]);
           };
@@ -1133,6 +1304,7 @@
 
       function buildToolbar() {
         const bar = document.getElementById("draw-toolbar");
+        bar.innerHTML = "";
         function button(label, title, attrs, onClick) {
           const b = document.createElement("button");
           b.type = "button";
@@ -1141,7 +1313,17 @@
           Object.keys(attrs).forEach(function (k) { b.setAttribute(k, attrs[k]); });
           b.addEventListener("click", function (e) { e.stopPropagation(); onClick(); syncToolbar(); });
           bar.appendChild(b);
+          return b;
         }
+        // Compact charts (<240px tall, e.g. multi-chart tiles) start collapsed to a single toggle pill.
+        let collapsed = (rootEl.clientHeight || window.innerHeight || 360) < 240;
+        const toggleBtn = button(collapsed ? "✎" : "✎−", "Toggle drawing toolbar", { "data-action": "toggle" }, function () {
+          collapsed = !collapsed;
+          bar.classList.toggle("collapsed", collapsed);
+          toggleBtn.textContent = collapsed ? "✎" : "✎−";
+          if (collapsed && drawing) drawing.engine.stopTool();
+        });
+        bar.classList.toggle("collapsed", collapsed);
         DRAW_TOOLS.forEach(function (t) {
           button(t[1], t[0], { "data-tool": t[0] }, function () {
             if (drawing.engine.getActiveTool() === t[0]) drawing.engine.stopTool();
@@ -1279,7 +1461,7 @@
       document.documentElement.setAttribute("data-engine", engineId);
       if (ADAPTER_ENGINES[engineId]) {
         bootAdapter(engineId);
-      } else if (initChart() && engineId === "lightweight-candlekit") {
+      } else if (initChart() && (engineId === "lightweight" || engineId === "lightweight-candlekit")) {
         bootCandlekit();
       }
     })();

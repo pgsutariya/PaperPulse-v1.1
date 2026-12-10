@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -100,7 +101,9 @@ fun VolatilityDashboardTab(
     onApplyAutoCalibration: () -> Unit,
     onApplyAndRescan: () -> Unit,
     onOpenBacktester: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(bottom = 24.dp),
+    headerContent: LazyListScope.() -> Unit = {}
 ) {
     val tradingColors = LocalTradingColors.current
     val snap = state.snapshot
@@ -115,10 +118,14 @@ fun VolatilityDashboardTab(
     }
 
     LazyColumn(
-        modifier = modifier.testTag("volatility_dashboard_tab"),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("volatility_dashboard_tab"),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        headerContent()
+
         // 1. Instrument & Timeframe Selector Card
         item(key = "vol_selector") {
             Surface(

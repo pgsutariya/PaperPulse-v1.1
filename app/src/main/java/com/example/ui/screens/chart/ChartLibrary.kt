@@ -23,20 +23,15 @@ enum class ChartLibrary(
     LIGHTWEIGHT(
         engineId = "lightweight",
         label = "TradingView Lightweight Charts",
-        summary = "The default. Fast and clean, with every overlay and tap-to-trade.",
-        license = "Apache-2.0 · TradingView"
-    ),
-    LIGHTWEIGHT_CANDLEKIT(
-        engineId = "lightweight-candlekit",
-        label = "Lightweight Charts + Candlekit",
-        summary = "Adds a drawing toolbar: trendlines, rays, Fibonacci, channels, rectangles. " +
-            "Tap to start, tap to finish. Saved per symbol.",
-        license = "MIT · Candlekit 0.2.1 (early-stage)"
+        summary = "The default. Fast TradingView chart with built-in Candlekit drawing tools " +
+            "(trendlines, rays, Fibonacci, channels, rectangles), every overlay, and tap-to-trade. Saved per symbol.",
+        license = "Apache-2.0 · TradingView + MIT · Candlekit 0.2.1"
     ),
     KLINECHARTS(
         engineId = "klinecharts",
-        label = "KLineCharts",
-        summary = "Separate volume pane with an OHLC and indicator legend.",
+        label = "KLineCharts (Advanced)",
+        summary = "Closest to TradingView Advanced Charts: on-chart indicator picker (EMA, BOLL, RSI, MACD, KDJ & more in separate sub-panes), " +
+            "interactive draggable drawing toolbar, and live OHLC + indicator legend.",
         license = "Apache-2.0 · KLineCharts 10.1.1"
     ),
     OPENALGO(

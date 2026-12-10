@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -81,120 +82,133 @@ fun PatternSetupsTab(
     onScanClosedBars: () -> Unit,
     onPrepareOrder: (PatternSignal, Boolean) -> Unit,
     onOpenChart: (symbol: String, timeframe: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(bottom = 24.dp),
+    headerContent: LazyListScope.() -> Unit = {}
 ) {
     val tradingColors = LocalTradingColors.current
 
-    Column(
-        modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("pattern_setups_list"),
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        headerContent()
+
         // Advisory-only notice + manual closed-bar scan trigger
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.dp, tradingColors.border),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("pattern_setups_advisory_banner")
-        ) {
-            Row(
+        item(key = "pattern_setups_advisory") {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, tradingColors.border),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .testTag("pattern_setups_advisory_banner")
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Info,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Column {
-                        Text(
-                            text = "Closed-Bar Pattern Setups (KL • CZC • Block)",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
                         )
-                        Text(
-                            text = feedSkippedReason
-                                ?: "Advisory only — opens pre-filled Order Ticket, never auto-submits.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (feedSkippedReason != null) {
-                                tradingColors.amber
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Column {
+                            Text(
+                                text = "Closed-Bar Pattern Setups (KL • CZC • Block)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = feedSkippedReason
+                                    ?: "Advisory only — opens pre-filled Order Ticket, never auto-submits.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (feedSkippedReason != null) {
+                                    tradingColors.amber
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                }
-                TextButton(
-                    onClick = onScanClosedBars,
-                    enabled = !isScanning,
-                    modifier = Modifier.testTag("pattern_setups_scan_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Scan Closed Bars",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.size(4.dp))
-                    Text(if (isScanning) "Scanning" else "Scan")
+                    TextButton(
+                        onClick = onScanClosedBars,
+                        enabled = !isScanning,
+                        modifier = Modifier.testTag("pattern_setups_scan_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Scan Closed Bars",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text(if (isScanning) "Scanning" else "Scan")
+                    }
                 }
             }
         }
 
         // Inner Sub-Tabs: Signals | Open | Tiers | Journal | Performance
-        ScrollableTabRow(
-            selectedTabIndex = trackerState.selectedSubTab.ordinal,
-            edgePadding = 4.dp,
-            containerColor = MaterialTheme.colorScheme.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("pattern_setups_subtabs")
-        ) {
-            PatternSetupsSubTab.entries.forEach { subTab ->
-                val count = when (subTab) {
-                    PatternSetupsSubTab.SIGNALS -> setups.size
-                    PatternSetupsSubTab.OPEN -> trackerState.open.size
-                    PatternSetupsSubTab.TIERS -> null
-                    PatternSetupsSubTab.JOURNAL -> trackerState.journal.size
-                    PatternSetupsSubTab.PERFORMANCE -> null
+        item(key = "pattern_setups_subtabs_row") {
+            ScrollableTabRow(
+                selectedTabIndex = trackerState.selectedSubTab.ordinal,
+                edgePadding = 4.dp,
+                containerColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pattern_setups_subtabs")
+            ) {
+                PatternSetupsSubTab.entries.forEach { subTab ->
+                    val count = when (subTab) {
+                        PatternSetupsSubTab.SIGNALS -> setups.size
+                        PatternSetupsSubTab.OPEN -> trackerState.open.size
+                        PatternSetupsSubTab.TIERS -> null
+                        PatternSetupsSubTab.JOURNAL -> trackerState.journal.size
+                        PatternSetupsSubTab.PERFORMANCE -> null
+                    }
+                    val title = if (count != null && count > 0) "${subTab.label} ($count)" else subTab.label
+                    Tab(
+                        selected = trackerState.selectedSubTab == subTab,
+                        onClick = { onSelectSubTab(subTab) },
+                        text = {
+                            Text(
+                                text = title,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (trackerState.selectedSubTab == subTab) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        modifier = Modifier.testTag("pattern_subtab_${subTab.name.lowercase(Locale.US)}")
+                    )
                 }
-                val title = if (count != null && count > 0) "${subTab.label} ($count)" else subTab.label
-                Tab(
-                    selected = trackerState.selectedSubTab == subTab,
-                    onClick = { onSelectSubTab(subTab) },
-                    text = {
-                        Text(
-                            text = title,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (trackerState.selectedSubTab == subTab) FontWeight.Bold else FontWeight.Medium
-                        )
-                    },
-                    modifier = Modifier.testTag("pattern_subtab_${subTab.name.lowercase(Locale.US)}")
-                )
             }
         }
 
         when (trackerState.selectedSubTab) {
             PatternSetupsSubTab.SIGNALS -> {
                 // Pattern Filter dropdown (ALL / KL_STRATEGY / CZC / BLOCK_STRATEGIES)
-                PatternFilterDropdown(
-                    selectedFilter = selectedFilter,
-                    setups = setups,
-                    onSelectFilter = onSelectFilter
-                )
+                item(key = "pattern_filter_dropdown_item") {
+                    PatternFilterDropdown(
+                        selectedFilter = selectedFilter,
+                        setups = setups,
+                        onSelectFilter = onSelectFilter
+                    )
+                }
 
                 val displayed = if (selectedFilter == null) {
                     setups
@@ -203,52 +217,46 @@ fun PatternSetupsTab(
                 }
 
                 if (displayed.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        EmptyStatePanel(
-                            icon = Icons.Rounded.AutoGraph,
-                            title = "No Closed-Bar Setups Yet",
-                            subtitle = "KL 30m, CZC, and 30m Order Block setups appear automatically when live or simulated candles close. Tap Scan to evaluate current closed history."
-                        )
-                        Button(
-                            onClick = onScanClosedBars,
-                            enabled = !isScanning,
+                    item(key = "pattern_setups_empty") {
+                        Column(
                             modifier = Modifier
-                                .height(48.dp)
-                                .testTag("pattern_setups_empty_scan_button")
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(if (isScanning) "Scanning..." else "Scan Closed Bars")
+                            EmptyStatePanel(
+                                icon = Icons.Rounded.AutoGraph,
+                                title = "No Closed-Bar Setups Yet",
+                                subtitle = "KL 30m, CZC, and 30m Order Block setups appear automatically when live or simulated candles close. Tap Scan to evaluate current closed history."
+                            )
+                            Button(
+                                onClick = onScanClosedBars,
+                                enabled = !isScanning,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("pattern_setups_empty_scan_button")
+                            ) {
+                                Text(if (isScanning) "Scanning..." else "Scan Closed Bars")
+                            }
                         }
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("pattern_setups_list"),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(items = displayed, key = { it.id }) { setup ->
-                            val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(setup.symbol)
-                                ?: setup.symbol.uppercase(Locale.US)
-                            PatternSetupCard(
-                                setup = setup,
-                                liveInstrument = resolveLiveInstrument(setup.symbol, quotesBySymbol, underlying),
-                                chainScore = trackerState.chainScoresByUnderlying[underlying.uppercase(Locale.US)],
-                                onPrepareOrder = onPrepareOrder,
-                                onOpenChart = { onOpenChart(setup.symbol, setup.timeframe.name) }
-                            )
-                        }
+                    items(items = displayed, key = { it.id }) { setup ->
+                        val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(setup.symbol)
+                            ?: setup.symbol.uppercase(Locale.US)
+                        PatternSetupCard(
+                            setup = setup,
+                            liveInstrument = resolveLiveInstrument(setup.symbol, quotesBySymbol, underlying),
+                            chainScore = trackerState.chainScoresByUnderlying[underlying.uppercase(Locale.US)],
+                            onPrepareOrder = onPrepareOrder,
+                            onOpenChart = { onOpenChart(setup.symbol, setup.timeframe.name) }
+                        )
                     }
                 }
             }
 
-            PatternSetupsSubTab.OPEN -> PatternTrackedSetupList(
+            PatternSetupsSubTab.OPEN -> patternTrackedSetupItems(
                 setups = trackerState.open,
                 quotesBySymbol = quotesBySymbol,
                 chainScoresByUnderlying = trackerState.chainScoresByUnderlying,
@@ -256,11 +264,11 @@ fun PatternSetupsTab(
                 onOpenChart = onOpenChart
             )
 
-            PatternSetupsSubTab.TIERS -> PatternTiersList(
+            PatternSetupsSubTab.TIERS -> patternTiersItems(
                 rows = trackerState.tierRows
             )
 
-            PatternSetupsSubTab.JOURNAL -> PatternTrackedSetupList(
+            PatternSetupsSubTab.JOURNAL -> patternTrackedSetupItems(
                 setups = trackerState.journal,
                 quotesBySymbol = quotesBySymbol,
                 chainScoresByUnderlying = trackerState.chainScoresByUnderlying,
@@ -268,7 +276,7 @@ fun PatternSetupsTab(
                 onOpenChart = onOpenChart
             )
 
-            PatternSetupsSubTab.PERFORMANCE -> PatternPerformanceDashboard(
+            PatternSetupsSubTab.PERFORMANCE -> patternPerformanceItems(
                 summary = trackerState.summary,
                 performance = trackerState.performance,
                 tierRows = trackerState.tierRows
