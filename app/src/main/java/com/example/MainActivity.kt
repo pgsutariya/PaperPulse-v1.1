@@ -149,6 +149,10 @@ import com.example.ui.navigation.SignalsRoute
 import com.example.ui.navigation.SpreadChartRoute
 import com.example.ui.navigation.StrategyCoachesRoute
 import com.example.ui.navigation.StrategyWorkbenchRoute
+import com.example.ui.navigation.StudyHubRoute
+import com.example.ui.screens.hub.StudyHubScreen
+import androidx.navigation.toRoute
+import androidx.compose.material.icons.rounded.School
 import com.example.ui.navigation.WatchlistRoute
 import com.example.ui.screens.chart.ChartScreen
 import com.example.ui.screens.chart.GoChartingScreen
@@ -755,6 +759,12 @@ fun PaperPulseApp(
                                         Icon(Icons.Rounded.Keyboard, contentDescription = "Trading Keyboard Shortcuts")
                                     }
                                     IconButton(
+                                        onClick = { navController.navigate(StudyHubRoute()) },
+                                        modifier = Modifier.testTag("topbar_study_hub_button")
+                                    ) {
+                                        Icon(Icons.Rounded.School, contentDescription = "Calculators, zone scan and lessons")
+                                    }
+                                    IconButton(
                                         onClick = { navController.navigate(StrategyCoachesRoute) },
                                         modifier = Modifier.testTag("topbar_ai_coaches_button")
                                     ) {
@@ -879,6 +889,15 @@ fun PaperPulseApp(
                                                     showTopOverflowMenu = false
                                                     navController.navigate(StrategyWorkbenchRoute)
                                                 }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Calculators, zone scan & lessons") },
+                                                leadingIcon = { Icon(Icons.Rounded.School, contentDescription = null) },
+                                                onClick = {
+                                                    showTopOverflowMenu = false
+                                                    navController.navigate(StudyHubRoute())
+                                                },
+                                                modifier = Modifier.testTag("menu_study_hub")
                                             )
                                             DropdownMenuItem(
                                                 text = { Text("AI Strategy Coaches") },
@@ -1119,6 +1138,16 @@ fun PaperPulseApp(
                                         prefillQuantity = quantity.takeIf { it > 0 }?.toString()
                                     )
                                 )
+                            }
+                        )
+                    }
+                    composable<StudyHubRoute> { entry ->
+                        StudyHubScreen(
+                            initialTab = entry.toRoute<StudyHubRoute>().initialTab,
+                            onBack = { navController.popBackStack() },
+                            onOpenChart = { symbol ->
+                                shellViewModel.setActiveSymbol(symbol)
+                                navController.navigate(ChartRoute(symbol))
                             }
                         )
                     }

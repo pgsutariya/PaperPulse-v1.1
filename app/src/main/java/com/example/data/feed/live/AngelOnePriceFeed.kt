@@ -1479,6 +1479,43 @@ class AngelOnePriceFeed : PriceFeed {
         if (exchange.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Unknown exchange for $symbol"))
         }
+        fetchCandlesForToken(exchange, mapping.token, interval, fromMillis, toMillis, background)
+    }
+
+    /**
+     * Daily candles for an NSE cash-market stock that the app does not stream, such as a Nifty
+     * 100 name in the zone scan. The token comes from the Scrip Master; nothing is subscribed.
+     */
+    suspend fun fetchNseEquityCandles(
+        symbol: String,
+        interval: String,
+        fromMillis: Long,
+        toMillis: Long,
+        background: Boolean = true
+    ): Result<List<com.example.domain.signal.Candle>> = withContext(Dispatchers.IO) {
+        val creds = credentialsStore.getCurrent()
+        if (!creds.hasAngelOneCredentials()) {
+            return@withContext Result.failure(IllegalStateException("Angel One credentials not configured"))
+        }
+        val store = scripMasterStore
+            ?: return@withContext Result.failure(IllegalStateException("Angel One Scrip Master unavailable"))
+        store.ensureLoaded().onFailure { return@withContext Result.failure(it) }
+        val wanted = "${symbol.uppercase()}-EQ"
+        val hit = store.search(symbol, MarketSegment.NSE, InstrumentType.STOCK, limit = 30)
+            .firstOrNull { it.exchange == "NSE" && it.tradingSymbol.equals(wanted, ignoreCase = true) }
+            ?: return@withContext Result.failure(IllegalStateException("$wanted not found in the Scrip Master"))
+        fetchCandlesForToken("NSE", hit.symbolToken, interval, fromMillis, toMillis, background)
+    }
+
+    private suspend fun fetchCandlesForToken(
+        exchange: String,
+        token: String,
+        interval: String,
+        fromMillis: Long,
+        toMillis: Long,
+        background: Boolean
+    ): Result<List<com.example.domain.signal.Candle>> = withContext(Dispatchers.IO) {
+        val creds = credentialsStore.getCurrent()
         val session = runCatching { obtainOrRefreshSession(creds) }.getOrElse {
             return@withContext Result.failure(it)
         }
@@ -1486,7 +1523,7 @@ class AngelOnePriceFeed : PriceFeed {
         val formatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ist)
         val payload = JSONObject().apply {
             put("exchange", exchange)
-            put("symboltoken", mapping.token)
+            put("symboltoken", token)
             put("interval", interval)
             put("fromdate", formatter.format(java.time.Instant.ofEpochMilli(fromMillis)))
             put("todate", formatter.format(java.time.Instant.ofEpochMilli(toMillis)))
