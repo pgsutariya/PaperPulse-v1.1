@@ -113,13 +113,37 @@
    * The Angel One exchange and symbol for an NSE or BSE cash instrument or index, or null for
    * anything Angel One does not cover here (crypto, MCX contracts, derived F&O).
    */
+  const FNO_UNDERLYING = { NIFTY50: "NIFTY", BANKNIFTY: "BANKNIFTY" };
+
   function angelRef(inst) {
-    if (!inst || inst.underlyingSym) return null;
+    if (!inst) return null;
+    if (inst.underlyingSym) {
+      // Index F&O: the nearest listed contract (shared/data via tools/zones/fno-contracts.cjs).
+      const name = FNO_UNDERLYING[inst.underlyingSym];
+      if (!name) return null;
+      if (inst.type === "FUTURES") return { exchange: "NFO", symbol: `FUT:${name}` };
+      if (inst.type === "OPTIONS" && inst.strike && inst.optionType) {
+        return { exchange: "NFO", symbol: `OPT:${name}:${inst.strike}:${inst.optionType}` };
+      }
+      return null;
+    }
+    if (inst.segment === "MCX" && inst.type === "FUTURES") {
+      return { exchange: "MCX", symbol: `FUT:${inst.symbol.replace(/-FUT$/, "")}` };
+    }
     if (inst.segment === "NSE" && (inst.type === "EQUITY" || inst.type === "INDEX")) return { exchange: "NSE", symbol: inst.symbol };
     if (inst.segment === "BSE" && (inst.type === "EQUITY" || inst.type === "INDEX")) return { exchange: "BSE", symbol: inst.symbol.replace(/-BSE$/, "") };
     return null;
   }
   const angelLive = () => Boolean(Angel && Angel.connected());
+  /** Priced by Angel One right now (not just eligible): F&O stops following spot, MCX stops following Yahoo. */
+  const angelPriced = (inst) => angelLive() && String(inst.source || "").startsWith("Angel One");
+
+  /** Bar calendar for an instrument: crypto 24x7, MCX from 09:00 on real MCX data, NSE/BSE from 09:15. */
+  function sessionFor(inst) {
+    if (inst.binanceSym) return "24x7";
+    if (inst.segment === "MCX") return angelPriced(inst) ? "MCX" : "24x7";
+    return "NSE";
+  }
 
   // Declared before loadState() runs: a const read before its line throws, and that stopped
   // the whole app from starting.
@@ -804,7 +828,7 @@
       const key = `${symbol}_${tf}`;
       const list = candlesByKey.get(key);
       if (list && list.length > 0) {
-        updateCandleWithTick(list, price, tf, inst.binanceSym ? "24x7" : "NSE");
+        updateCandleWithTick(list, price, tf, sessionFor(inst));
       }
     });
 
@@ -817,6 +841,7 @@
   function syncDerivedFnoFromSpot(spotSym, spotInst) {
     market.forEach((child) => {
       if (child.underlyingSym !== spotSym) return;
+      if (angelPriced(child)) return; // real contract quotes from Angel One
       let derivedPrice = child.ltp;
       if (child.type === "FUTURES") {
         derivedPrice = spotInst.ltp + (child.basisPoints || 60);
@@ -979,6 +1004,16 @@
           source: `Angel One ${ref.exchange}`,
         });
       });
+      // The listed contract's own name, tick and (for NFO) lot. MCX keeps its price multiplier:
+      // Angel One's MCX lot is the contract quantity (100 g for GOLDM), not the per-point value.
+      for (const { inst, ref } of refs) {
+        if (!/^(FUT|OPT):/.test(ref.symbol)) continue;
+        const c = await Angel.contract(ref.exchange, ref.symbol);
+        if (!c) continue;
+        inst.name = `${c.tradingsymbol} (${ref.exchange})`;
+        if (c.tick > 0) inst.tickSize = c.tick;
+        if (ref.exchange === "NFO" && c.lot > 0) inst.lotSize = c.lot;
+      }
       updateFeedStatusPill();
     } catch (e) {
       console.warn("Angel One quotes:", e && e.message);
@@ -1002,7 +1037,7 @@
       // 2. Fetch all instruments with yahooSym in controlled batches of 4
       const yahooInsts = Array.from(market.values())
         .filter((i) => Boolean(i.yahooSym))
-        .filter((i) => !(angelLive() && angelRef(i)));
+        .filter((i) => !angelPriced(i));
       for (let i = 0; i < yahooInsts.length; i += 4) {
         const batch = yahooInsts.slice(i, i + 4);
         await Promise.all(
@@ -1495,15 +1530,14 @@
     zoneScanBusy = true;
     try {
       for (const inst of market.values()) {
-        if (inst.underlyingSym) continue;
         // Indian instruments only through Angel One: the public relays rarely answer, and each
-        // failure costs a timeout.
-        if (!(inst.binanceSym || (angelRef(inst) && angelLive()))) continue;
+        // failure costs a timeout. Derived F&O (no listed contract) never qualifies.
+        if (!(inst.binanceSym || (angelRef(inst) && angelPriced(inst)))) continue;
         const d1 = await zoneFrame(inst, "1D");
         const m75 = d1 ? await zoneFrame(inst, "75m") : null;
         const m15 = m75 ? await zoneFrame(inst, "15m") : null;
         if (!d1 || !m75 || !m15) continue;
-        const session = inst.binanceSym ? "24x7" : "NSE";
+        const session = sessionFor(inst);
         const w1 = Zones.resample(d1, "1W", session);
         const mn = Zones.resample(d1, "1M", session);
         const dit = { htf: d1, itf: m75, ltf: m15 };

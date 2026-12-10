@@ -184,9 +184,51 @@
    * Symbol token for an NSE or BSE cash instrument or index. [symbol] is the exchange symbol
    * (RELIANCE, SBIN) or one of the index keys above.
    */
+  // ---------------------------------------------------------------- F&O and MCX contracts
+
+  let contractsPromise = null;
+
+  /**
+   * The contracts the deploy job extracts daily from Angel One's instrument list
+   * (tools/zones/fno-contracts.cjs). The full list is ~40 MB and not readable from a browser.
+   */
+  function loadContracts() {
+    if (!contractsPromise) {
+      contractsPromise = fetch("./data/fno-contracts.json", { cache: "no-cache" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => (d && Array.isArray(d.contracts) ? d.contracts : []))
+        .catch(() => []);
+    }
+    return contractsPromise;
+  }
+
+  const todayIst = () => new Date(Date.now() + IST_MS).toISOString().slice(0, 10);
+
+  /**
+   * "FUT:NIFTY" → the nearest unexpired future; "OPT:NIFTY:24400:CE" → the nearest-expiry
+   * option at that strike. Null when no such contract is listed.
+   */
+  async function contract(exchange, ref) {
+    const parts = String(ref).split(":");
+    if (parts[0] !== "FUT" && parts[0] !== "OPT") return null;
+    const today = todayIst();
+    const rows = (await loadContracts())
+      .filter((c) => c[0] === exchange && c[3] === parts[1] && c[5] >= today)
+      .filter((c) => (parts[0] === "FUT" ? c[4] === "FUT" : c[4] === parts[3] && c[6] === Number(parts[2])))
+      .sort((a, b) => a[5].localeCompare(b[5]));
+    const c = rows[0];
+    return c ? { exchange: c[0], tradingsymbol: c[1], token: c[2], name: c[3], kind: c[4], expiry: c[5], strike: c[6], lot: c[7], tick: c[8] } : null;
+  }
+
   async function token(exchange, symbol) {
     const key = `${exchange}:${symbol}`;
     if (KNOWN[key]) return KNOWN[key];
+    if (/^(FUT|OPT):/.test(symbol)) {
+      // Not cached: the nearest contract rolls at expiry.
+      const c = await contract(exchange, symbol);
+      if (!c) throw new Error(`No listed contract for ${symbol} on ${exchange}`);
+      return c.token;
+    }
     if (tokenCache[key]) return tokenCache[key];
     const rows = await call("/rest/secure/angelbroking/order/v1/searchScrip", { exchange, searchscrip: symbol }, searchGate);
     const want = [`${symbol}-EQ`, symbol, `${symbol}-BE`];
@@ -234,7 +276,7 @@
     const out = (rows || []).map((r) => ({ time: Date.parse(r[0]), open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5] || 0 }))
       .filter((c) => Number.isFinite(c.time) && [c.open, c.high, c.low, c.close].every(Number.isFinite) && c.close > 0);
     const Z = root.PaperPulseZones;
-    return resampleTo && Z ? Z.resample(out, resampleTo, "NSE") : out;
+    return resampleTo && Z ? Z.resample(out, resampleTo, exchange === "MCX" ? "MCX" : "NSE") : out;
   }
 
   /** Up to [days] (max 2000) of daily candles, unresampled, for scans that build their own bars. */
@@ -292,6 +334,7 @@
     status,
     onChange: (fn) => listeners.add(fn),
     token,
+    contract,
     candles,
     dailyCandles,
     quotes,

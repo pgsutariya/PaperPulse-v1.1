@@ -43,6 +43,15 @@ jobs:
             "https://pgsutariya.github.io/PaperPulse-v1.1/scans/zones-latest.json" \
             || echo "No published scan yet"
 
+      # The F&O and MCX contracts the web app maps to (public data, no login). If Angel One's list
+      # cannot be read, keep the published file rather than drop it.
+      - name: F&O and MCX contract list
+        run: |
+          curl -sf --create-dirs -o web/data/fno-contracts.json \
+            "https://pgsutariya.github.io/PaperPulse-v1.1/data/fno-contracts.json" || true
+          node tools/zones/fno-contracts.cjs --out web/data/fno-contracts.json \
+            || echo "::warning::Contract list not refreshed; keeping the previous one"
+
       # Runs on the schedule and on manual runs. Needs the ANGEL_* repository secrets; without them
       # the script skips, and if Angel One refuses this network the previous scan stays published.
       - name: Nifty 100 zone scan

@@ -108,7 +108,7 @@ jobs:
       # tests, and the Kotlin golden test reads a fixture the JS writes, which must be current.
       - name: Zone engine and calculator tests (JS)
         run: |
-          node --test tools/zones/zones.test.cjs tools/zones/calculators.test.cjs
+          node --test tools/zones/zones.test.cjs tools/zones/calculators.test.cjs tools/zones/fno-contracts.test.cjs
           node tools/zones/make-golden.cjs --check
 
       - name: Upload test reports
