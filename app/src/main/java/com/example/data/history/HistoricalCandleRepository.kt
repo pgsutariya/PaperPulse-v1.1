@@ -35,10 +35,19 @@ class HistoricalCandleRepository @Inject constructor(
         .pingInterval(0, TimeUnit.MILLISECONDS)
         .build()
 
-    suspend fun fetch(instrument: Instrument, tf: Timeframe, nowMillis: Long = System.currentTimeMillis()): Result<List<Candle>> {
+    /**
+     * [background] marks work nobody is looking at yet (the startup backfill). Angel One allows 40
+     * candle requests a minute, and background requests leave some of those for charts the user opens.
+     */
+    suspend fun fetch(
+        instrument: Instrument,
+        tf: Timeframe,
+        nowMillis: Long = System.currentTimeMillis(),
+        background: Boolean = false
+    ): Result<List<Candle>> {
         return when (instrument.segment) {
             MarketSegment.CRYPTO -> fetchBinance(instrument, tf)
-            MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX -> fetchAngel(instrument, tf, nowMillis)
+            MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX -> fetchAngel(instrument, tf, nowMillis, background)
             MarketSegment.US_STOCK, MarketSegment.FOREX ->
                 Result.failure(UnsupportedOperationException("Historical bars for ${instrument.segment.label} use live/delayed feed aggregation"))
         }
@@ -91,7 +100,7 @@ class HistoricalCandleRepository @Inject constructor(
 
     // ------------------------------------------------------------------ Angel One
 
-    private suspend fun fetchAngel(instrument: Instrument, tf: Timeframe, nowMillis: Long): Result<List<Candle>> {
+    private suspend fun fetchAngel(instrument: Instrument, tf: Timeframe, nowMillis: Long, background: Boolean): Result<List<Candle>> {
         val angel = feedFactory.getAngelOneFeed()
             ?: return Result.failure(IllegalStateException("Angel One feed unavailable"))
         if (tf.isSubMinute) {
@@ -114,7 +123,7 @@ class HistoricalCandleRepository @Inject constructor(
             Timeframe.MN1 -> Triple("ONE_DAY", 1900L, Timeframe.MN1)
         }
         val from = nowMillis - TimeUnit.DAYS.toMillis(days)
-        return angel.fetchHistoricalCandles(instrument.symbol, interval, from, nowMillis).map { base ->
+        return angel.fetchHistoricalCandles(instrument.symbol, interval, from, nowMillis, background).map { base ->
             if (resampleTo != null) CandleResampler.resample(base, resampleTo, instrument.segment) else base
         }
     }

@@ -89,7 +89,12 @@ class SignalRepository @Inject constructor(
     @Volatile
     private var lastPruneMillis: Long = 0L
 
-    private val historyMutex = Mutex()
+    /**
+     * One lock per symbol and timeframe, so two screens asking for the same history fetch it once.
+     * A single lock for everything would make a chart wait behind the whole startup backfill, which
+     * Angel One's 40-a-minute candle limit now paces.
+     */
+    private val historyLocks = ConcurrentHashMap<String, Mutex>()
     private val historyFetchedAt = ConcurrentHashMap<String, Long>()
 
     private val _astroFilterConfig = MutableStateFlow(AstroTrendFilterConfig())
@@ -537,17 +542,27 @@ class SignalRepository @Inject constructor(
         return candleAggregator.getCandles(symbol, includeInProgress = true)[timeframe].orEmpty()
     }
 
-    suspend fun loadHistory(symbol: String, timeframe: Timeframe, force: Boolean = false): Result<Int> {
+    suspend fun loadHistory(
+        symbol: String,
+        timeframe: Timeframe,
+        force: Boolean = false,
+        background: Boolean = false
+    ): Result<Int> {
         val inst = getInstrumentSnapshot(symbol)
             ?: return Result.failure(IllegalArgumentException("Unknown symbol $symbol"))
         candleAggregator.registerSegment(inst.symbol, inst.segment)
         val key = "$symbol|${timeframe.name}"
-        val last = historyFetchedAt[key] ?: 0L
-        if (!force && System.currentTimeMillis() - last < HISTORY_TTL_MS) {
+        fun fresh() = System.currentTimeMillis() - (historyFetchedAt[key] ?: 0L) < HISTORY_TTL_MS
+        if (!force && fresh()) {
             return Result.success(candleAggregator.getCandles(symbol)[timeframe]?.size ?: 0)
         }
-        return historyMutex.withLock {
-            historicalCandles.fetch(inst, timeframe).map { candles ->
+        val requestedAt = System.currentTimeMillis()
+        return historyLocks.getOrPut(key) { Mutex() }.withLock {
+            // Someone else fetched this while we waited for the lock.
+            if ((historyFetchedAt[key] ?: 0L) >= requestedAt || (!force && fresh())) {
+                return@withLock Result.success(candleAggregator.getCandles(symbol)[timeframe]?.size ?: 0)
+            }
+            historicalCandles.fetch(inst, timeframe, background = background).map { candles ->
                 if (candles.isNotEmpty()) {
                     candleAggregator.seedHistory(symbol, timeframe, candles)
                     candleAggregator.markRealHistory(symbol, timeframe)
@@ -565,7 +580,7 @@ class SignalRepository @Inject constructor(
         universe.forEach { inst ->
             var anyLoaded = false
             for (tf in BACKFILL_TIMEFRAMES) {
-                val res = loadHistory(inst.symbol, tf)
+                val res = loadHistory(inst.symbol, tf, background = true)
                 if (res.isFailure) break
                 if ((res.getOrNull() ?: 0) > 0) anyLoaded = true
                 delay(BACKFILL_THROTTLE_MS)
