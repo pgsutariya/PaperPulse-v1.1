@@ -1739,6 +1739,7 @@
     const inst = market.get(currentChartSymbol);
     const all = getCandles(currentChartSymbol, currentTf);
     if (!inst || all.length === 0) return;
+    renderChartHeader(inst, all);
 
     const last = all[all.length - 1];
     const isLight = document.documentElement.getAttribute("data-theme") === "light";
@@ -1950,6 +1951,9 @@
     const canvas = document.getElementById("candleCanvas");
     if (!canvas) return;
     const chartLibrary = activeChartLibrary();
+    // Candlekit's drawing toolbar runs down the chart's left edge; the legend would cover its top button.
+    const legend = document.getElementById("chartLegend");
+    if (legend) legend.classList.toggle("beside-draw-toolbar", chartLibrary === "lightweight-candlekit");
     if (chartLibrary !== "native") {
       renderChartWithEngine(chartLibrary);
       return;
@@ -2302,7 +2306,17 @@
       }
     }
 
-    // Header LTP & Indicator Strip
+    renderChartHeader(inst, allCandles, ema9Full, ema21Full, vwapFull);
+  }
+
+  /**
+   * The price header and indicator strip above the chart. Every chart library needs them, not just
+   * the built-in canvas, so the series are computed here when the caller has none to hand over.
+   */
+  function renderChartHeader(inst, allCandles, ema9Full, ema21Full, vwapFull) {
+    ema9Full = ema9Full || calcEmaSeries(allCandles, 9);
+    ema21Full = ema21Full || calcEmaSeries(allCandles, 21);
+    vwapFull = vwapFull || calcVwapSeries(allCandles);
     const chg = inst.ltp - inst.prevClose;
     const chgPct = inst.prevClose > 0 ? (chg / inst.prevClose) * 100 : 0;
     document.getElementById("chartLtp").textContent = fmtPrice(inst.ltp, inst.currency);
