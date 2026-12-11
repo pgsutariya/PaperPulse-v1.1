@@ -182,9 +182,107 @@ class ChainTierProposalsTest {
         assertTrue(plan.isLiveExpiryDay)
         assertTrue(plan.heroScore in 60..100)
         assertTrue(plan.estimatedOptionPremium > 0.0)
+        assertEquals(plan.estimatedOptionPremium * 1.5, plan.target1xPremium, 0.05)
         assertEquals(plan.estimatedOptionPremium * 2.0, plan.target2xPremium, 0.05)
         assertEquals(plan.estimatedOptionPremium * 3.0, plan.target3xPremium, 0.05)
+        assertEquals(plan.estimatedOptionPremium * 4.0, plan.target4xPremium, 0.05)
         assertEquals(plan.estimatedOptionPremium * 5.0, plan.target5xPremium, 0.05)
+
+        // Spot ladder spans exact 1R, 2R, 3R, 4R, 5R multiples from breakout trigger.
+        val risk = plan.breakoutTrigger - plan.wallInvalidation
+        assertTrue(risk > 0.0)
+        assertEquals(plan.breakoutTrigger + 1.0 * risk, plan.target1Spot, 0.05)
+        assertEquals(plan.breakoutTrigger + 2.0 * risk, plan.target2Spot, 0.05)
+        assertEquals(plan.breakoutTrigger + 3.0 * risk, plan.target3Spot, 0.05)
+        assertEquals(plan.breakoutTrigger + 4.0 * risk, plan.target4Spot, 0.05)
+        assertEquals(plan.breakoutTrigger + 5.0 * risk, plan.target5Spot, 0.05)
+    }
+
+    @Test
+    fun heroZeroPlanner_supportsNseBseIndicesMcxAndStockOptions() {
+        val ist = ZoneId.of("Asia/Kolkata")
+        val equityGammaTime = ZonedDateTime.of(2026, 12, 10, 14, 50, 0, 0, ist).toInstant().toEpochMilli()
+        val mcxGammaTime = ZonedDateTime.of(2026, 12, 10, 22, 50, 0, 0, ist).toInstant().toEpochMilli()
+
+        // 1. BSE Index: SENSEX (100-pt strikes, 15:15 square-off)
+        val sensexChain = bullishChain(
+            score = 56,
+            spot = 81_480.0,
+            support = 81_200.0,
+            resistance = 81_500.0,
+            daysToExpiry = 0
+        ).copy(strikeStep = 100.0, expectedMove = 950.0, maxPain = 81_300.0)
+        val sensexPlan = HeroZeroPlanner.plan(
+            underlying = "SENSEX",
+            expiry = "2026-12-10",
+            score = sensexChain,
+            sessionMinutes = 375L,
+            segment = MarketSegment.BSE,
+            nowMillis = equityGammaTime
+        )
+        assertNotNull(sensexPlan)
+        assertEquals("SENSEX 81600 CE", sensexPlan!!.contractLabel)
+        assertEquals(HeroZeroWindow.GAMMA_BLAST, sensexPlan.window)
+        assertTrue(sensexPlan.exitRule.contains("15:15"))
+        assertTrue(sensexPlan.target5Spot > sensexPlan.target4Spot && sensexPlan.target4Spot > sensexPlan.target1Spot)
+
+        // 2. MCX Commodity: CRUDEOIL (50-pt strikes, 22:50 IST prime gamma window, 23:15 square-off)
+        val crudeChain = bullishChain(
+            score = 60,
+            spot = 6_040.0,
+            support = 5_950.0,
+            resistance = 6_050.0,
+            daysToExpiry = 0
+        ).copy(strikeStep = 50.0, expectedMove = 180.0, maxPain = 6_000.0)
+        val crudePlan = HeroZeroPlanner.plan(
+            underlying = "CRUDEOIL",
+            expiry = "2026-12-10",
+            score = crudeChain,
+            sessionMinutes = 870L,
+            segment = MarketSegment.MCX,
+            nowMillis = mcxGammaTime
+        )
+        assertNotNull(crudePlan)
+        assertEquals("CRUDEOIL 6100 CE", crudePlan!!.contractLabel)
+        assertEquals(HeroZeroWindow.GAMMA_BLAST, crudePlan.window)
+        assertTrue("MCX exit rule must honor 23:15 square-off", crudePlan.exitRule.contains("23:15"))
+        val crudeProposal = HeroZeroPlanner.proposeSetup(
+            score = crudeChain,
+            sessionMinutes = 870L,
+            segment = MarketSegment.MCX,
+            nowMillis = mcxGammaTime
+        )
+        assertNotNull(crudeProposal)
+        assertEquals(crudePlan.target1Spot, crudeProposal!!.target1, 0.05)
+        assertEquals(crudePlan.target3Spot, crudeProposal.target2, 0.05)
+        assertEquals(crudePlan.target5Spot, crudeProposal.target3, 0.05)
+
+        // 3. NSE Stock Options: RELIANCE (20-pt strikes, bearish PE breakdown)
+        val relianceChain = bullishChain(
+            score = -54,
+            spot = 1_302.0,
+            support = 1_300.0,
+            resistance = 1_340.0,
+            daysToExpiry = 0,
+            votes = mapOf(
+                CompositeScoreEngine.FACTOR_PCR to -0.75,
+                CompositeScoreEngine.FACTOR_WALLS to -0.65,
+                CompositeScoreEngine.FACTOR_OI_FLOW to -0.80
+            )
+        ).copy(strikeStep = 20.0, expectedMove = 42.0, maxPain = 1_320.0, pcr = 0.72)
+        val reliancePlan = HeroZeroPlanner.plan(
+            underlying = "RELIANCE",
+            expiry = "2026-12-10",
+            score = relianceChain,
+            sessionMinutes = 375L,
+            segment = MarketSegment.NSE,
+            nowMillis = equityGammaTime
+        )
+        assertNotNull(reliancePlan)
+        assertEquals("PE", reliancePlan!!.optionType)
+        assertEquals("RELIANCE 1280 PE", reliancePlan.contractLabel)
+        assertTrue(reliancePlan.target5Spot < reliancePlan.target4Spot && reliancePlan.target4Spot < reliancePlan.target1Spot)
+        assertTrue(reliancePlan.target5xPremium > reliancePlan.target4xPremium && reliancePlan.target4xPremium > reliancePlan.target1xPremium)
     }
 
     @Test

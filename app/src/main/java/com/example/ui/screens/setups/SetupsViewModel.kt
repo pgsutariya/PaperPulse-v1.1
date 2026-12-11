@@ -173,6 +173,7 @@ data class SetupsUiState(
     val scores: List<OptionScoreService.StoredScore> = emptyList(),
     val scoresByUnderlying: Map<String, OptionScoreService.StoredScore> = emptyMap(),
     val upcomingHeroZeroWatch: List<HeroZeroPlan> = emptyList(),
+    val upcomingHeroZeroSignals: List<DataDashSignalItem> = emptyList(),
     val quotesBySymbol: Map<String, Instrument> = emptyMap(),
     val isScanning: Boolean = false,
     val scanStatusLabel: String? = null,
@@ -300,6 +301,7 @@ class SetupsViewModel @Inject constructor(
             scores = orderedScores,
             scoresByUnderlying = scoresMap,
             upcomingHeroZeroWatch = buildUpcomingHeroZeroWatch(orderedScores),
+            upcomingHeroZeroSignals = buildUpcomingHeroZeroSignalItems(orderedScores, quotesMap),
             quotesBySymbol = quotesMap,
             isScanning = controls.isScanning,
             scanStatusLabel = controls.scanStatusLabel,
@@ -395,9 +397,12 @@ class SetupsViewModel @Inject constructor(
                     )
                     val liveInst = resolveLiveInstrument(setup.symbol, quotesBySymbol, underlying)
                     val livePrice = liveInst?.ltp?.toDouble()
-                    val movedToCostLive = livePrice != null && isLiveBreakEvenReached(setup, livePrice)
-                    val isStopAtCost = setup.isStopAtCostOrBetter || movedToCostLive
                     val effectiveStop = effectiveLiveStop(setup, livePrice)
+                    val movedToCostLive = livePrice != null && (
+                        isLiveBreakEvenReached(setup, livePrice) ||
+                            (setup.status == SetupStatus.ACTIVE && setup.direction * (effectiveStop - setup.trigger) >= -1e-6)
+                        )
+                    val isStopAtCost = setup.isStopAtCostOrBetter || movedToCostLive
                     val validTill = formatTierValidTill(
                         tier = setup.tier,
                         armedAtMillis = setup.armedAtMillis,
@@ -690,14 +695,22 @@ class SetupsViewModel @Inject constructor(
 
         /**
          * Returns the effective live stop-loss for [setup] at [livePrice]:
-         * - After T1 (`AT_T1` / `AT_T2`): trails 0.5R behind the best price across all tiers.
-         * - Before T1 (`ACTIVE`): moves to cost (entry) at 50% progress for TRADE and SWING.
+         * - After T1 (`AT_T1` / `AT_T2`, or `ACTIVE` once live price crosses T1): trails 0.5R behind
+         *   the best price across all tiers as it moves.
+         * - Before T1 (`ACTIVE`): moves to cost (entry) at 50% progress for TRADE, SWING, and HERO_ZERO.
          */
         internal fun effectiveLiveStop(setup: TrackedSetup, livePrice: Double?): Double {
             if (livePrice == null || livePrice <= 0.0) return setup.stop
             return when (setup.status) {
                 SetupStatus.AT_T1, SetupStatus.AT_T2 -> SetupTracker.trailedStopAfterT1(setup, livePrice)
-                SetupStatus.ACTIVE -> if (isLiveBreakEvenReached(setup, livePrice)) setup.trigger else setup.stop
+                SetupStatus.ACTIVE -> {
+                    val pastT1 = setup.direction * (livePrice - setup.target1) >= 0.0
+                    when {
+                        pastT1 -> SetupTracker.trailedStopAfterT1(setup, livePrice)
+                        isLiveBreakEvenReached(setup, livePrice) -> setup.trigger
+                        else -> setup.stop
+                    }
+                }
                 else -> setup.stop
             }
         }
@@ -724,6 +737,81 @@ class SetupsViewModel @Inject constructor(
                     score = score.chainRead(),
                     sessionMinutes = sessionMinutes,
                     segment = segment
+                )
+            }
+            .take(limit)
+
+        /**
+         * Converts upcoming expiry Hero Zero previews into standard [DataDashSignalItem] cards
+         * so Hero Zero uses the exact same signal card UI as Trade, Intraday, Scalp, Sniper, and Swing.
+         */
+        internal fun buildUpcomingHeroZeroSignalItems(
+            scores: List<OptionScoreService.StoredScore>,
+            quotesBySymbol: Map<String, Instrument> = emptyMap(),
+            limit: Int = 20
+        ): List<DataDashSignalItem> = scores
+            .filter { it.daysToExpiry > 0 && it.spot > 0.0 && it.expectedMove > 0.0 }
+            .sortedWith(
+                compareBy<OptionScoreService.StoredScore> { it.daysToExpiry }
+                    .thenByDescending { kotlin.math.abs(it.score) }
+            )
+            .mapNotNull { score ->
+                val segment = ScanUniverse.defaultSegment(score.underlying)
+                val sessionMinutes = SessionCalendar.regularSessionMinutes(segment)
+                val chainRead = score.chainRead()
+                val plan = HeroZeroPlanner.previewUpcoming(
+                    underlying = score.underlying,
+                    expiry = score.expiry,
+                    score = chainRead,
+                    sessionMinutes = sessionMinutes,
+                    segment = segment
+                ) ?: return@mapNotNull null
+
+                val underlyingKey = score.underlying.uppercase(Locale.US)
+                val liveInst = resolveLiveInstrument(score.underlying, quotesBySymbol, score.underlying)
+                val (intradayPlan, positionalPlan) = plansFor(score, segment)
+                val tierPlan = planForTier(score, SetupTier.HERO_ZERO, segment)
+                val confluence = ChainConfluenceEvaluator.evaluate(chainRead, plan.direction, tierPlan)
+                val sideVerb = if (plan.isBullish) "BUY" else "SELL"
+
+                DataDashSignalItem(
+                    id = "hero_zero_upcoming_${underlyingKey}_${plan.expiry}",
+                    symbol = score.underlying,
+                    underlying = score.underlying,
+                    instrumentName = liveInst?.displayName,
+                    segment = segment,
+                    direction = plan.direction,
+                    headline = "$sideVerb ${plan.contractLabel} · ${plan.archetype.label}",
+                    tier = SetupTier.HERO_ZERO,
+                    isTracked = false,
+                    trackedStatus = null,
+                    liveLtp = liveInst?.ltp?.toDouble(),
+                    dayChangePercent = liveInst?.changePercent?.toDouble(),
+                    validTillText = "Expiry ${plan.expiry} (${plan.daysToExpiry}d DTE) · ${plan.window.badge}",
+                    triggerPrice = plan.breakoutTrigger,
+                    stopLoss = plan.wallInvalidation,
+                    initialStopLoss = plan.wallInvalidation,
+                    isStopAtCost = false,
+                    target1 = plan.target1Spot,
+                    target2 = plan.target3Spot,
+                    target3 = plan.target5Spot,
+                    spotPrice = score.spot,
+                    supportWall = score.support,
+                    resistanceWall = score.resistance,
+                    maxPain = score.maxPain,
+                    pcr = score.pcr,
+                    chainScore = score.score,
+                    chainLabel = score.label,
+                    strength = score.strength,
+                    expiry = score.expiry,
+                    daysToExpiry = score.daysToExpiry,
+                    chainConfluence = confluence,
+                    tierPlan = tierPlan,
+                    intradayPlan = intradayPlan,
+                    positionalPlan = positionalPlan,
+                    heroZeroPlan = plan,
+                    note = plan.catalyst,
+                    timestampMillis = score.updatedAtMillis
                 )
             }
             .take(limit)

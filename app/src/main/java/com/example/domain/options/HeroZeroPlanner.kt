@@ -76,10 +76,14 @@ data class HeroZeroPlan(
     val target1Spot: Double,
     val target2Spot: Double,
     val target3Spot: Double,
+    val target4Spot: Double,
+    val target5Spot: Double,
     /** Brenner–Subrahmanyam 0-DTE OTM estimate in option-premium points. */
     val estimatedOptionPremium: Double,
+    val target1xPremium: Double,
     val target2xPremium: Double,
     val target3xPremium: Double,
+    val target4xPremium: Double,
     val target5xPremium: Double,
     val daysToExpiry: Int,
     val expiry: String,
@@ -92,7 +96,7 @@ data class HeroZeroPlan(
     val window: HeroZeroWindow,
     val catalyst: String,
     val exitRule: String,
-    val capitalRule: String = "Size 1–2% max risk capital · Book 50% at 2x for a free ride · Never average down"
+    val capitalRule: String = "Size 1–2% max risk capital · Move SL to cost at 50% of 1x · Trail 0.5R from 1x → 5x"
 ) {
     val isBullish: Boolean get() = direction > 0
 }
@@ -166,9 +170,10 @@ object HeroZeroPlanner {
             label = "BUY ${trimZeros(strike)} $optionType Hero Zero · $shortTag",
             trigger = round2(geometry.trigger),
             stop = round2(geometry.stop),
+            // 1x triggers post-T1 0.5R trailing stop; 3x books mid-runner; 5x is the final Hero target.
             target1 = round2(geometry.target1),
-            target2 = round2(geometry.target2),
-            target3 = round2(geometry.target3),
+            target2 = round2(geometry.target3),
+            target3 = round2(geometry.target5),
             entryType = EntryType.STOP,
             expiryDay = true,
             compositeScore = score.score,
@@ -245,7 +250,9 @@ object HeroZeroPlanner {
         val stop: Double,
         val target1: Double,
         val target2: Double,
-        val target3: Double
+        val target3: Double,
+        val target4: Double,
+        val target5: Double
     )
 
     private fun computeGeometry(
@@ -286,17 +293,16 @@ object HeroZeroPlanner {
         val risk = abs(trigger - stop)
         if (risk <= 0.0) return null
 
-        // Hero Zero targets aim for an asymmetric gamma expansion (2x / 3x / 5x option payoff).
-        val gammaRoom = max(2.8 * risk, 1.50 * gammaMove)
-        if (gammaRoom < MIN_RR * risk) return null
-
+        // Full 1x, 2x, 3x, 4x, 5x risk-multiple target ladder (1R → 5R) with dynamic 0.5R trailing SL.
         return Geometry(
             gammaMove = gammaMove,
             trigger = trigger,
             stop = stop,
-            target1 = trigger + direction * T1_FRACTION * gammaRoom,
-            target2 = trigger + direction * T2_FRACTION * gammaRoom,
-            target3 = trigger + direction * gammaRoom
+            target1 = trigger + direction * 1.0 * risk,
+            target2 = trigger + direction * 2.0 * risk,
+            target3 = trigger + direction * 3.0 * risk,
+            target4 = trigger + direction * 4.0 * risk,
+            target5 = trigger + direction * 5.0 * risk
         )
     }
 
@@ -324,7 +330,7 @@ object HeroZeroPlanner {
         val heroScore = computeHeroScore(score, direction, archetype, window)
         val catalyst = buildCatalyst(score, direction, archetype, isLiveExpiryDay)
         val sqOff = SessionTimes.forSegment(segment).squareOff.format(TIME_HM)
-        val exitRule = "Hard exit by $sqOff · Book 50% at 2x (cost-free runner), trail 3x → 5x"
+        val exitRule = "Hard exit by $sqOff · SL to cost at 50% of 1x · Trail 0.5R as it moves 1x → 5x"
         return HeroZeroPlan(
             underlying = underlying.uppercase(Locale.US),
             direction = direction,
@@ -337,9 +343,13 @@ object HeroZeroPlanner {
             target1Spot = round2(geometry.target1),
             target2Spot = round2(geometry.target2),
             target3Spot = round2(geometry.target3),
+            target4Spot = round2(geometry.target4),
+            target5Spot = round2(geometry.target5),
             estimatedOptionPremium = round2(estPremium),
+            target1xPremium = round2(estPremium * 1.5),
             target2xPremium = round2(estPremium * 2.0),
             target3xPremium = round2(estPremium * 3.0),
+            target4xPremium = round2(estPremium * 4.0),
             target5xPremium = round2(estPremium * 5.0),
             daysToExpiry = score.daysToExpiry,
             expiry = expiry,

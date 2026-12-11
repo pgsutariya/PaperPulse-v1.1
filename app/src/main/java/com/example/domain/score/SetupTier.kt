@@ -241,6 +241,8 @@ object TierPolicies {
             armCutoffBeforeCloseMinutes = 20,
             armRuns = 1,
             armHoldMinutes = 0,
+            breakEvenAtR = 0.5,
+            breakEvenAtTarget1Fraction = 0.5,
             expireAtExpiryCutoff = false
         )
     )

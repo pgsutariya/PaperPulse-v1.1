@@ -312,8 +312,12 @@ class SetupSignalsBridgeTest {
         assertTrue(plan.isLiveExpiryDay)
         assertEquals("CE", plan.optionType)
         assertTrue(plan.contractLabel.startsWith("NIFTY "))
-        assertTrue(plan.target2xPremium > plan.estimatedOptionPremium)
-        assertTrue(plan.target5xPremium > plan.target3xPremium)
+        assertTrue(plan.target1xPremium > plan.estimatedOptionPremium)
+        assertTrue(plan.target2xPremium > plan.target1xPremium)
+        assertTrue(plan.target3xPremium > plan.target2xPremium)
+        assertTrue(plan.target4xPremium > plan.target3xPremium)
+        assertTrue(plan.target5xPremium > plan.target4xPremium)
+        assertTrue(plan.target5Spot > plan.target4Spot && plan.target4Spot > plan.target3Spot && plan.target3Spot > plan.target2Spot && plan.target2Spot > plan.target1Spot)
 
         // Upcoming Expiry Radar excludes 0d DTE and sorts nearest upcoming expiry first (1d BANKNIFTY before 3d FINNIFTY).
         val radar = SetupsViewModel.buildUpcomingHeroZeroWatch(listOf(expiryNifty, finNifty3d, bankNifty1d))
@@ -326,6 +330,20 @@ class SetupSignalsBridgeTest {
         assertEquals("FINNIFTY", radar[1].underlying)
         assertEquals(3, radar[1].daysToExpiry)
         assertEquals("CE", radar[1].optionType)
+
+        // Upcoming Hero Zero cards use the same DataDashSignalItem model as every other signal.
+        val upcomingCards = SetupsViewModel.buildUpcomingHeroZeroSignalItems(listOf(expiryNifty, finNifty3d, bankNifty1d))
+        assertEquals(2, upcomingCards.size)
+        val bnCard = upcomingCards[0]
+        assertEquals("BANKNIFTY", bnCard.symbol)
+        assertEquals(SetupTier.HERO_ZERO, bnCard.tier)
+        assertNotNull(bnCard.triggerPrice)
+        assertNotNull(bnCard.stopLoss)
+        assertNotNull(bnCard.target1)
+        assertNotNull(bnCard.target2)
+        assertNotNull(bnCard.target3)
+        assertNotNull(bnCard.heroZeroPlan)
+        assertEquals(1, bnCard.daysToExpiry)
     }
 
     @Test
@@ -419,6 +437,61 @@ class SetupSignalsBridgeTest {
         assertEquals(51_380.0, scalpItem.stopLoss!!, 1e-9)
         assertEquals(51_400.0, scalpItem.target2!!, 1e-9)
         assertEquals(51_200.0, scalpItem.target3!!, 1e-9)
+    }
+
+    @Test
+    fun buildDataDashSignals_heroZeroMovesStopToCostAtHalfXAndTrailsLivePast1x() {
+        val now = ZonedDateTime.of(2026, 12, 10, 14, 50, 0, 0, ist).toInstant().toEpochMilli()
+
+        // Active Hero Zero on NIFTY: entry 24600, SL 24560 (1R = 40, 0.5R = 20), 1x=24640, 3x=24720, 5x=24800.
+        val activeHeroZero = TrackedSetup(
+            id = "nifty-hz-active",
+            symbol = ChainSetupScope.trackerKey("NIFTY"),
+            tier = SetupTier.HERO_ZERO,
+            direction = 1,
+            label = "BUY 24650 CE Hero Zero · Wall Squeeze",
+            trigger = 24_600.0,
+            stop = 24_560.0,
+            initialStop = 24_560.0,
+            target1 = 24_640.0,
+            target2 = 24_720.0,
+            target3 = 24_800.0,
+            status = SetupStatus.ACTIVE,
+            armedAtMillis = now - 600_000L,
+            triggeredAtMillis = now - 300_000L
+        )
+
+        // At +0.5R (24620 = 50% of 1x) -> SL moves to cost (24600).
+        assertEquals(24_600.0, SetupsViewModel.effectiveLiveStop(activeHeroZero, 24_620.0), 1e-9)
+        // Once live LTP crosses 1x to 24690 (past 2x) -> SL immediately trails 0.5R behind live LTP = 24670.
+        assertEquals(24_670.0, SetupsViewModel.effectiveLiveStop(activeHeroZero, 24_690.0), 1e-9)
+
+        val quotes = mapOf(
+            "NIFTY 50" to Instrument(
+                symbol = "NIFTY 50",
+                displayName = "NIFTY 50",
+                segment = MarketSegment.NSE,
+                type = InstrumentType.STOCK,
+                lotSize = 1,
+                tickSize = BigDecimal("0.05"),
+                ltp = BigDecimal("24690.00"),
+                previousClose = BigDecimal("24500.00"),
+                dayHigh = BigDecimal("24700.00"),
+                dayLow = BigDecimal("24480.00"),
+                volume = 1_500_000L
+            )
+        )
+        val items = SetupsViewModel.buildDataDashSignals(
+            openChainSetups = listOf(activeHeroZero),
+            scores = emptyList(),
+            quotesBySymbol = quotes
+        )
+        val hzCard = items.single()
+        assertTrue(hzCard.isStopAtCost)
+        assertEquals(24_670.0, hzCard.stopLoss!!, 1e-9)
+        assertEquals(24_640.0, hzCard.target1!!, 1e-9)
+        assertEquals(24_720.0, hzCard.target2!!, 1e-9)
+        assertEquals(24_800.0, hzCard.target3!!, 1e-9)
     }
 
     private fun storedScore(

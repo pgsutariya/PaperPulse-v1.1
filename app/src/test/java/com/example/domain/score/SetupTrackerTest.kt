@@ -809,6 +809,57 @@ class SetupTrackerTest {
         assertNull(tooLate.state.tier(SetupTier.HERO_ZERO).open)
     }
 
+    @Test
+    fun `hero zero moves SL to cost at 50 percent of 1x then trails 0_5R continuously through 1x to 5x`() {
+        // 1x..5x ladder: entry 100, stop 98 (1R = 2, 0.5R = 1), T1=102 (1x), T2=106 (3x), T3=110 (5x).
+        val heroZero = SetupTracker.Proposal(
+            direction = 1,
+            label = "BUY 24650 CE Hero Zero · Wall Squeeze",
+            trigger = 100.0,
+            stop = 98.0,
+            target1 = 102.0,
+            target2 = 106.0,
+            target3 = 110.0,
+            entryType = EntryType.STOP,
+            expiryDay = true
+        )
+        var state = run(fresh("CHAIN:NIFTY"), at(14, 30), bar(99.6, 99.4), SetupTier.HERO_ZERO to heroZero).state
+        // Trigger at 100.0.
+        state = run(state, at(14, 35), bar(high = 100.6, low = 99.5), SetupTier.HERO_ZERO to heroZero).state
+        assertEquals(SetupStatus.ACTIVE, state.tier(SetupTier.HERO_ZERO).open!!.status)
+        assertEquals(98.0, state.tier(SetupTier.HERO_ZERO).open!!.stop, 1e-9)
+
+        // Moves 50% toward 1x (101.0 = +0.5R) -> stop shifts to cost (100.0).
+        val toCost = run(state, at(14, 40), bar(high = 101.0, low = 100.2), SetupTier.HERO_ZERO to heroZero)
+        assertEquals(100.0, toCost.state.tier(SetupTier.HERO_ZERO).open!!.stop, 1e-9)
+        assertTrue(toCost.events.any { it is SetupTracker.Event.StopToCost })
+        state = toCost.state
+
+        // Crosses 1x (102.0) to 102.4 -> AT_T1, SL trails 0.5R behind 102.4 = 101.4.
+        state = run(state, at(14, 45), bar(high = 102.4, low = 100.8), SetupTier.HERO_ZERO to heroZero).state
+        assertEquals(SetupStatus.AT_T1, state.tier(SetupTier.HERO_ZERO).open!!.status)
+        assertEquals(101.4, state.tier(SetupTier.HERO_ZERO).open!!.stop, 1e-9)
+
+        // Pushes past 2x (104.0) to 104.6 -> SL trails to 103.6.
+        state = run(state, at(14, 50), bar(high = 104.6, low = 102.0), SetupTier.HERO_ZERO to heroZero).state
+        assertEquals(103.6, state.tier(SetupTier.HERO_ZERO).open!!.stop, 1e-9)
+
+        // Pushes past 3x (106.0) & 4x (108.0) to 108.6 -> AT_T2, SL trails to 107.6.
+        state = run(state, at(14, 55), bar(high = 108.6, low = 104.4), SetupTier.HERO_ZERO to heroZero).state
+        assertEquals(SetupStatus.AT_T2, state.tier(SetupTier.HERO_ZERO).open!!.status)
+        assertEquals(107.6, state.tier(SetupTier.HERO_ZERO).open!!.stop, 1e-9)
+
+        // Pulls back slightly (low 107.8) -> SL never loosens.
+        state = run(state, at(15, 0), bar(high = 108.2, low = 107.8), SetupTier.HERO_ZERO to heroZero).state
+        assertEquals(107.6, state.tier(SetupTier.HERO_ZERO).open!!.stop, 1e-9)
+
+        // Hits 5x (110.0) -> WIN!
+        val won = run(state, at(15, 5), bar(high = 110.2, low = 108.0), SetupTier.HERO_ZERO to heroZero)
+        val closed = won.closed.single()
+        assertEquals(SetupStatus.WIN, closed.status)
+        assertEquals(110.0, closed.exitPrice!!, 1e-9)
+    }
+
     // ------------------------------------------------------------------ the price interval
 
     @Test

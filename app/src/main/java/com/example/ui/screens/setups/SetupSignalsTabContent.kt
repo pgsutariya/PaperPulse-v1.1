@@ -19,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GridOn
@@ -72,7 +71,7 @@ import kotlin.math.abs
 internal fun SetupSignalsTabContent(
     allSignals: List<DataDashSignalItem>,
     filteredSignals: List<DataDashSignalItem>,
-    upcomingHeroZeroWatch: List<HeroZeroPlan> = emptyList(),
+    upcomingHeroZeroSignals: List<DataDashSignalItem> = emptyList(),
     selectedFilter: DataDashSignalFilter,
     isScanning: Boolean,
     onSelectFilter: (DataDashSignalFilter) -> Unit,
@@ -81,7 +80,6 @@ internal fun SetupSignalsTabContent(
     onOpenChart: (symbol: String, timeframe: String) -> Unit,
     onCreateOrder: (InstrumentDetailRoute) -> Unit
 ) {
-    val colors = LocalTradingColors.current
     Column(modifier = Modifier.fillMaxSize()) {
         // Filter chips: All | Hero Zero | Trade | Intraday | Scalp | Sniper | Swing | Buy Option | Futures | Credit Spread
         Row(
@@ -93,47 +91,35 @@ internal fun SetupSignalsTabContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             DataDashSignalFilter.entries.forEach { filter ->
-                val count = allSignals.count { it.matches(filter) }
+                val liveCount = allSignals.count { it.matches(filter) }
+                val count = if (filter == DataDashSignalFilter.HERO_ZERO && liveCount == 0) {
+                    upcomingHeroZeroSignals.size
+                } else {
+                    liveCount
+                }
                 FilterChip(
                     selected = selectedFilter == filter,
                     onClick = { onSelectFilter(filter) },
-                    leadingIcon = if (filter == DataDashSignalFilter.HERO_ZERO) {
-                        {
-                            Icon(
-                                imageVector = Icons.Rounded.Bolt,
-                                contentDescription = null,
-                                tint = colors.amber,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    } else {
-                        null
-                    },
                     label = { Text("${filter.label} ($count)") },
                     modifier = Modifier.testTag("setups_signal_filter_${filter.name.lowercase(Locale.US)}")
                 )
             }
         }
 
-        if (filteredSignals.isEmpty()) {
-            if (selectedFilter == DataDashSignalFilter.HERO_ZERO) {
-                HeroZeroExpiryRadarView(
-                    upcomingWatch = upcomingHeroZeroWatch,
-                    isScanning = isScanning,
-                    onClearFilter = { onSelectFilter(DataDashSignalFilter.ALL) },
-                    onScanNow = onScanNow,
-                    onOpenOptionChain = onOpenOptionChain,
-                    onOpenChart = onOpenChart
-                )
-            } else {
-                SignalsEmptyState(
-                    hasFilter = selectedFilter != DataDashSignalFilter.ALL,
-                    filterLabel = selectedFilter.label,
-                    isScanning = isScanning,
-                    onClearFilter = { onSelectFilter(DataDashSignalFilter.ALL) },
-                    onScanNow = onScanNow
-                )
-            }
+        val displayedSignals = if (filteredSignals.isEmpty() && selectedFilter == DataDashSignalFilter.HERO_ZERO) {
+            upcomingHeroZeroSignals
+        } else {
+            filteredSignals
+        }
+
+        if (displayedSignals.isEmpty()) {
+            SignalsEmptyState(
+                hasFilter = selectedFilter != DataDashSignalFilter.ALL,
+                filterLabel = selectedFilter.label,
+                isScanning = isScanning,
+                onClearFilter = { onSelectFilter(DataDashSignalFilter.ALL) },
+                onScanNow = onScanNow
+            )
             return
         }
 
@@ -144,7 +130,7 @@ internal fun SetupSignalsTabContent(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(filteredSignals, key = { it.id }) { item ->
+            items(displayedSignals, key = { it.id }) { item ->
                 DataDashSignalCard(
                     item = item,
                     onOpenOptionChain = onOpenOptionChain,
@@ -289,7 +275,13 @@ private fun DataDashSignalCard(
         item.chainScore?.let { append(" · ${if (it > 0) "+" else ""}$it") }
     }
     val statusBadge = item.trackedStatus?.let { trackedStatusLabel(it, item.isStopAtCost) }
-        ?: if (item.tier != null) "Chain ${item.tier.label}" else item.daysToExpiry?.let { "${it}d DTE" }
+        ?: if (item.isHeroZero && (item.daysToExpiry ?: 0) > 0) {
+            "${item.daysToExpiry}d DTE"
+        } else if (item.tier != null) {
+            "Chain ${item.tier.label}"
+        } else {
+            item.daysToExpiry?.let { "${it}d DTE" }
+        }
 
     Card(
         modifier = Modifier
@@ -297,12 +289,8 @@ private fun DataDashSignalCard(
             .testTag("setup_signal_card_${item.id}"),
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(
-            width = if (item.isHeroZero) 1.5.dp else 1.dp,
-            color = when {
-                item.isHeroZero -> colors.amber.copy(alpha = 0.65f)
-                item.isTracked -> accentColor.copy(alpha = 0.45f)
-                else -> colors.border
-            }
+            width = 1.dp,
+            color = if (item.isTracked) accentColor.copy(alpha = 0.45f) else colors.border
         ),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
@@ -330,15 +318,6 @@ private fun DataDashSignalCard(
                 extraBadgeText = statusBadge
             )
 
-            // 2b. Dedicated Expiry-Day Hero Zero Gamma Ticket (Strike, Est. OTM, 2x/3x/5x Ladder)
-            item.heroZeroPlan?.let { hzPlan ->
-                HeroZeroTicketPanel(
-                    plan = hzPlan,
-                    segment = item.segment,
-                    colors = colors
-                )
-            }
-
             // 3. Option-Chain Confluence Strip (Alignment, Factor Agreement, Wall Context)
             ChainConfluenceBanner(
                 confluence = item.chainConfluence,
@@ -361,17 +340,29 @@ private fun DataDashSignalCard(
                 } else {
                     ""
                 }
+                val hz = item.heroZeroPlan
                 val t2t3 = buildString {
-                    item.target2?.let { append("T2 ${formatSignalCurrencyPrice(it, item.segment)}") }
-                    item.target3?.let {
-                        if (isNotEmpty()) append(" · ")
-                        append("T3 ${formatSignalCurrencyPrice(it, item.segment)}")
+                    if (hz != null) {
+                        append("2x ${formatSignalCurrencyPrice(hz.target2Spot, item.segment)}")
+                        append(" · 3x ${formatSignalCurrencyPrice(hz.target3Spot, item.segment)}")
+                        append(" · 4x ${formatSignalCurrencyPrice(hz.target4Spot, item.segment)}")
+                        append(" · 5x ${formatSignalCurrencyPrice(hz.target5Spot, item.segment)}")
+                    } else {
+                        item.target2?.let { append("T2 ${formatSignalCurrencyPrice(it, item.segment)}") }
+                        item.target3?.let {
+                            if (isNotEmpty()) append(" · ")
+                            append("T3 ${formatSignalCurrencyPrice(it, item.segment)}")
+                        }
                     }
                     append(rrText)
                     append(origSlText)
                 }
+                val isTrailingLive = item.trackedStatus == SetupStatus.AT_T1 ||
+                    item.trackedStatus == SetupStatus.AT_T2 ||
+                    (item.trackedStatus == SetupStatus.ACTIVE &&
+                        item.direction * (item.stopLoss - item.triggerPrice) > 1e-6)
                 val stopLabel = when {
-                    item.trackedStatus == SetupStatus.AT_T1 || item.trackedStatus == SetupStatus.AT_T2 -> "Trail SL (-0.5R)"
+                    isTrailingLive -> "Trail SL (-0.5R)"
                     item.isStopAtCost -> "SL (Cost)"
                     else -> "Stop"
                 }
@@ -381,6 +372,7 @@ private fun DataDashSignalCard(
                     entryText = formatSignalCurrencyPrice(item.triggerPrice, item.segment),
                     targetText = formatSignalCurrencyPrice(item.target1, item.segment),
                     stopLabel = stopLabel,
+                    targetLabel = if (hz != null) "T1 (1x)" else "Target 1",
                     secondaryTargetsNote = t2t3.ifBlank { null }
                 )
             } else if (wallProgress != null && item.spotPrice != null && item.supportWall != null && item.resistanceWall != null) {
@@ -401,7 +393,7 @@ private fun DataDashSignalCard(
             }
 
             // 5. F&O Structure Plan section (Tier-matched + Intraday & Positional)
-            if (item.tierPlan != null || item.intradayPlan != null || item.positionalPlan != null) {
+            if (item.heroZeroPlan != null || item.tierPlan != null || item.intradayPlan != null || item.positionalPlan != null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -445,7 +437,13 @@ private fun DataDashSignalCard(
                             }
                         }
 
-                        if (item.tier != null && item.tierPlan != null) {
+                        if (item.heroZeroPlan != null) {
+                            HeroZeroPlanRow(
+                                plan = item.heroZeroPlan,
+                                segment = item.segment,
+                                colors = colors
+                            )
+                        } else if (item.tier != null && item.tierPlan != null) {
                             FnoPlanRow(horizon = item.tier.label, plan = item.tierPlan, colors = colors)
                             // Show the alternate horizon when its structure differs (e.g., Buy Option vs Futures).
                             val altHorizon = if (item.tier == SetupTier.SWING || item.tier == SetupTier.TRADE) {
@@ -666,6 +664,42 @@ private fun FnoPlanRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+@Composable
+private fun HeroZeroPlanRow(
+    plan: HeroZeroPlan,
+    segment: com.example.domain.model.MarketSegment,
+    colors: TradingExtendedColors
+) {
+    val planColor = if (plan.isBullish) colors.bullish else colors.bearish
+    val estOtm = formatSignalCurrencyPrice(plan.estimatedOptionPremium, segment)
+    val t1x = formatSignalCurrencyPrice(plan.target1xPremium, segment)
+    val t2x = formatSignalCurrencyPrice(plan.target2xPremium, segment)
+    val t3x = formatSignalCurrencyPrice(plan.target3xPremium, segment)
+    val t4x = formatSignalCurrencyPrice(plan.target4xPremium, segment)
+    val t5x = formatSignalCurrencyPrice(plan.target5xPremium, segment)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = "Hero Zero: ${plan.contractLabel} · Est. $estOtm",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = planColor
+        )
+        Text(
+            text = "Ladder: 1x $t1x · 2x $t2x · 3x $t3x · 4x $t4x · 5x $t5x",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = "${plan.catalyst} · ${plan.exitRule}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

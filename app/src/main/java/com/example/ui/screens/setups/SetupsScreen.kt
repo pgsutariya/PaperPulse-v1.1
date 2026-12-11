@@ -163,7 +163,7 @@ fun SetupsScreen(
             SetupsTab.SIGNALS -> SetupSignalsTabContent(
                 allSignals = state.signals,
                 filteredSignals = state.filteredSignals,
-                upcomingHeroZeroWatch = state.upcomingHeroZeroWatch,
+                upcomingHeroZeroSignals = state.upcomingHeroZeroSignals,
                 selectedFilter = state.selectedFilter,
                 isScanning = state.isScanning,
                 onSelectFilter = viewModel::selectFilter,
