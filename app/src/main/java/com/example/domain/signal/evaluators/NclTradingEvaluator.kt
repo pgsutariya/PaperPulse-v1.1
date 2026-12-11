@@ -98,9 +98,9 @@ class NclTradingEvaluator : StrategyEvaluator {
         fun bd(v: Double): BigDecimal = BigDecimal.valueOf(v).setScale(scale, RoundingMode.HALF_UP)
 
         val reasons = listOf(
-            "NCL $patternTag compression (${String.format("%.0f", (narrowRange / atr) * 100)}% of ATR) on ${tf.label}",
+            "NCL $patternTag compression (${String.format(java.util.Locale.US, "%.0f", (narrowRange / atr) * 100)}% of ATR) on ${tf.label}",
             "Expansion breakout ${if (isLong) "above narrow high" else "below narrow low"} aligned with 20 EMA",
-            "Volume surge ${String.format("%.2f", volRatio)}× avg • Tight SL behind NCL range for 1:2 / 1:3 R:R"
+            "Volume surge ${String.format(java.util.Locale.US, "%.2f", volRatio)}× avg • Tight SL behind NCL range for 1:2 / 1:3 R:R"
         )
 
         return TradeSignal(

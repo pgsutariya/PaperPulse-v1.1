@@ -230,10 +230,10 @@ class WorkspaceAndWatchlistsUnitTest {
             items.value = items.value.filterNot { it.watchlistId == id }
         }
 
-        override suspend fun insertItems(newItems: List<WatchlistItemEntity>) {
-            val existingKeys = items.value.map { it.watchlistId to it.symbol }.toSet()
-            val toAdd = newItems.filterNot { (it.watchlistId to it.symbol) in existingKeys }
-            items.value = items.value + toAdd
+        override suspend fun insertItems(items: List<WatchlistItemEntity>) {
+            val existingKeys = this.items.value.map { it.watchlistId to it.symbol }.toSet()
+            val toAdd = items.filterNot { (it.watchlistId to it.symbol) in existingKeys }
+            this.items.value = this.items.value + toAdd
         }
 
         override suspend fun upsertItem(item: WatchlistItemEntity) {

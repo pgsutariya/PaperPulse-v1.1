@@ -179,6 +179,10 @@ class WatchlistViewModel @Inject constructor(
         }
         viewModelScope.launch {
             marketIntelligenceRepository.refreshAll()
+            while (true) {
+                delay(30_000L)
+                runCatching { marketIntelligenceRepository.refreshGlobalMarketsOnly() }
+            }
         }
     }
 
@@ -823,7 +827,10 @@ class WatchlistViewModel @Inject constructor(
 
     fun refreshGlobalMarkets() {
         viewModelScope.launch {
-            marketIntelligenceRepository.refreshAll()
+            marketIntelligenceRepository.refreshGlobalMarketsOnly()
+            if (latestAllInstruments.isNotEmpty()) {
+                marketIntelligenceRepository.mergeWatchlistInstruments(latestAllInstruments)
+            }
         }
     }
 

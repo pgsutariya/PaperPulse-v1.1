@@ -163,6 +163,7 @@ fun SetupsScreen(
             SetupsTab.SIGNALS -> SetupSignalsTabContent(
                 allSignals = state.signals,
                 filteredSignals = state.filteredSignals,
+                upcomingHeroZeroWatch = state.upcomingHeroZeroWatch,
                 selectedFilter = state.selectedFilter,
                 isScanning = state.isScanning,
                 onSelectFilter = viewModel::selectFilter,
@@ -177,7 +178,7 @@ fun SetupsScreen(
                 quotesBySymbol = state.quotesBySymbol,
                 scoresByUnderlying = state.scoresByUnderlying,
                 emptyMessage = if (state.isEmpty) {
-                    "No option-chain setups tracked yet. Trade, Intraday, Scalp, Sniper, and Swing chain setups arm automatically while markets are open, or tap Scan Now above."
+                    "No option-chain setups tracked yet. Hero Zero, Trade, Intraday, Scalp, Sniper, and Swing chain setups arm automatically while markets are open, or tap Scan Now above."
                 } else {
                     "No option-chain setups open right now."
                 },
@@ -464,28 +465,38 @@ private fun SetupCard(
 ) {
     val colors = LocalTradingColors.current
     val segment = remember(setup.symbol) { ScanUniverse.defaultSegment(setup.symbol) }
-    val referencePrice = if (setup.status.isOpen) {
-        liveInstrument?.ltp?.toDouble() ?: setup.trigger
+    val livePrice = liveInstrument?.ltp?.toDouble()
+    val movedToCostLive = setup.status.isOpen &&
+        livePrice != null &&
+        SetupsViewModel.isLiveBreakEvenReached(setup, livePrice)
+    val isStopAtCost = setup.isStopAtCostOrBetter || movedToCostLive
+    val effectiveStop = if (setup.status.isOpen) {
+        SetupsViewModel.effectiveLiveStop(setup, livePrice)
     } else {
-        setup.exitPrice ?: liveInstrument?.ltp?.toDouble() ?: setup.trigger
+        setup.stop
     }
-    val progress = remember(setup.trigger, setup.stop, setup.target1, referencePrice, setup.isLong) {
+    val referencePrice = if (setup.status.isOpen) {
+        livePrice ?: setup.trigger
+    } else {
+        setup.exitPrice ?: livePrice ?: setup.trigger
+    }
+    val progress = remember(setup.trigger, effectiveStop, setup.target1, referencePrice, setup.isLong) {
         com.example.ui.components.SignalProgressMath.compute(
             entry = setup.trigger,
-            stop = setup.stop,
+            stop = effectiveStop,
             target = setup.target1,
             liveLtp = referencePrice,
             isLong = setup.isLong
         )
     }
-    val validTill = remember(setup.id, setup.status, setup.stop) {
+    val validTill = remember(setup.id, setup.status, effectiveStop) {
         if (setup.status.isOpen) {
             com.example.ui.components.formatTierValidTill(
                 tier = setup.tier,
                 armedAtMillis = setup.armedAtMillis,
                 triggeredAtMillis = setup.triggeredAtMillis,
                 segment = segment,
-                stopPrice = setup.stop,
+                stopPrice = effectiveStop,
                 isLong = setup.isLong
             )
         } else {
@@ -530,7 +541,7 @@ private fun SetupCard(
                 convictionLabel = setup.compositeScore?.let { "${setup.tier.label} · ${if (it > 0) "+" else ""}$it" } ?: setup.tier.label,
                 maxReturnPct = progress.maxReturnPct,
                 validTillText = validTill,
-                extraBadgeText = statusLabel(setup.status)
+                extraBadgeText = statusLabel(setup.status, isStopAtCost)
             )
 
             ChainConfluenceBanner(
@@ -538,13 +549,24 @@ private fun SetupCard(
                 colors = colors
             )
 
+            val stopLabel = when {
+                setup.status == SetupStatus.AT_T1 || setup.status == SetupStatus.AT_T2 -> "Trail SL (-0.5R)"
+                isStopAtCost -> "SL (Cost)"
+                else -> "Stop"
+            }
+            val origSlSuffix = if (isStopAtCost && kotlin.math.abs(setup.initialStop - effectiveStop) > 1e-6) {
+                " · Orig SL ${com.example.ui.components.formatSignalCurrencyPrice(setup.initialStop, segment)}"
+            } else {
+                ""
+            }
             com.example.ui.components.StopEntryTargetProgressSection(
                 metrics = progress,
-                stopText = com.example.ui.components.formatSignalCurrencyPrice(setup.stop, segment),
+                stopText = com.example.ui.components.formatSignalCurrencyPrice(effectiveStop, segment),
                 entryText = com.example.ui.components.formatSignalCurrencyPrice(setup.trigger, segment),
                 targetText = com.example.ui.components.formatSignalCurrencyPrice(setup.target1, segment),
+                stopLabel = stopLabel,
                 secondaryTargetsNote = "T2 ${com.example.ui.components.formatSignalCurrencyPrice(setup.target2, segment)} · " +
-                    "T3 ${com.example.ui.components.formatSignalCurrencyPrice(setup.target3, segment)}"
+                    "T3 ${com.example.ui.components.formatSignalCurrencyPrice(setup.target3, segment)}$origSlSuffix"
             )
 
             if (setup.status.isTriggered) {
@@ -928,17 +950,18 @@ private fun formatIstShortTime(millis: Long): String =
 private fun setupTimingLine(setup: TrackedSetup): String = buildString {
     append("Armed ${formatIstTimestamp(setup.armedAtMillis)}")
     setup.triggeredAtMillis?.let { append(" · Triggered ${formatIstTimestamp(it)}") }
+    setup.breakEvenAtMillis?.let { append(" · SL to cost ${formatIstTimestamp(it)}") }
     setup.closedAtMillis?.let { append(" · Closed ${formatIstTimestamp(it)}") }
 }
 
-private fun statusLabel(status: SetupStatus): String = when (status) {
+private fun statusLabel(status: SetupStatus, isStopAtCost: Boolean = false): String = when (status) {
     SetupStatus.WAITING -> "Waiting"
-    SetupStatus.ACTIVE -> "In trade"
-    SetupStatus.AT_T1 -> "T1 booked"
-    SetupStatus.AT_T2 -> "T2 booked"
+    SetupStatus.ACTIVE -> if (isStopAtCost) "SL at Cost" else "In trade"
+    SetupStatus.AT_T1 -> "T1 · Trail 0.5R"
+    SetupStatus.AT_T2 -> "T2 · Trail 0.5R"
     SetupStatus.WIN -> "Win"
-    SetupStatus.STOPPED_AT_T1 -> "Stopped at T1"
-    SetupStatus.STOPPED_AT_COST -> "Stopped at cost"
+    SetupStatus.STOPPED_AT_T1 -> "Trail SL (post-T2)"
+    SetupStatus.STOPPED_AT_COST -> "Trail SL / Cost"
     SetupStatus.LOSS -> "Loss"
     SetupStatus.TIME -> "Time exit"
     SetupStatus.EXPIRED -> "Expired"

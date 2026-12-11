@@ -3,6 +3,7 @@ package com.example.ui.screens.settings
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -111,7 +112,7 @@ fun BrokerOAuthWebViewDialog(
                         IconButton(
                             onClick = {
                                 runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl)))
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, loginUrl.toUri()))
                                 }
                             },
                             modifier = Modifier.testTag("broker_oauth_external")
@@ -245,7 +246,7 @@ fun BrokerOAuthWebViewDialog(
 }
 
 private fun extractBrokerToken(rawUrl: String): Pair<String, String?>? {
-    val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return null
+    val uri = runCatching { rawUrl.toUri() }.getOrNull() ?: return null
     val token = uri.getQueryParameter("auth_token")
         ?: uri.getQueryParameter("request_token")
         ?: uri.getQueryParameter("access_token")

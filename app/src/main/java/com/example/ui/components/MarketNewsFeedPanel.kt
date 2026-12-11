@@ -1,7 +1,7 @@
 package com.example.ui.components
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -432,7 +432,7 @@ fun MarketNewsArticleCard(
     fun openArticleUrl() {
         if (!MarketNewsRepository.isSafeHttpUrl(article.url)) return
         runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(article.url))
+            val intent = Intent(Intent.ACTION_VIEW, article.url.toUri())
             context.startActivity(intent)
         }
     }

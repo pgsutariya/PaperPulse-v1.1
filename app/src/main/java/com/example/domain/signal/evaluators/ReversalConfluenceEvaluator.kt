@@ -56,7 +56,7 @@ class ReversalConfluenceEvaluator : StrategyEvaluator {
                 var score = 0
                 if (rsiRecent.minOrNull()?.let { it <= 32.0 } == true && rsiCurr > rsiRecent.min()) {
                     score++
-                    bullReasons.add("RSI recovering from oversold (${String.format("%.1f", rsiCurr)})")
+                    bullReasons.add("RSI recovering from oversold (${String.format(java.util.Locale.US, "%.1f", rsiCurr)})")
                 }
                 if (macdCurr.histogram > macdPrev.histogram && (macdPrev.histogram < 0.0 || macdCurr.macd > macdCurr.signal)) {
                     score++
@@ -64,7 +64,7 @@ class ReversalConfluenceEvaluator : StrategyEvaluator {
                 }
                 if (wrRecent.minOrNull()?.let { it <= -80.0 } == true && wrCurr > wrRecent.min()) {
                     score++
-                    bullReasons.add("Williams %R rebounding above -80 (${String.format("%.1f", wrCurr)})")
+                    bullReasons.add("Williams %R rebounding above -80 (${String.format(java.util.Locale.US, "%.1f", wrCurr)})")
                 }
                 if (currCandle.low <= bbCurr.lower * 1.003 || prevCandle.low <= bbPrev.lower * 1.003) {
                     score++
@@ -109,7 +109,7 @@ class ReversalConfluenceEvaluator : StrategyEvaluator {
                 var score = 0
                 if (rsiRecent.maxOrNull()?.let { it >= 68.0 } == true && rsiCurr < rsiRecent.max()) {
                     score++
-                    bearReasons.add("RSI rolling over from overbought (${String.format("%.1f", rsiCurr)})")
+                    bearReasons.add("RSI rolling over from overbought (${String.format(java.util.Locale.US, "%.1f", rsiCurr)})")
                 }
                 if (macdCurr.histogram < macdPrev.histogram && (macdPrev.histogram > 0.0 || macdCurr.macd < macdCurr.signal)) {
                     score++
@@ -117,7 +117,7 @@ class ReversalConfluenceEvaluator : StrategyEvaluator {
                 }
                 if (wrRecent.maxOrNull()?.let { it >= -20.0 } == true && wrCurr < wrRecent.max()) {
                     score++
-                    bearReasons.add("Williams %R dropping from -20 (${String.format("%.1f", wrCurr)})")
+                    bearReasons.add("Williams %R dropping from -20 (${String.format(java.util.Locale.US, "%.1f", wrCurr)})")
                 }
                 if (currCandle.high >= bbCurr.upper * 0.997 || prevCandle.high >= bbPrev.upper * 0.997) {
                     score++

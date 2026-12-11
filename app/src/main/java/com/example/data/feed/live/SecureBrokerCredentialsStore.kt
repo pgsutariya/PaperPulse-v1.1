@@ -3,6 +3,7 @@ package com.example.data.feed.live
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Looper
+import androidx.core.content.edit
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.example.domain.model.MarketSegment
@@ -85,26 +86,26 @@ class SecureBrokerCredentialsStore @Inject constructor(
         _settings.value = newSettings
         initialLoadDeferred.complete(newSettings)
         val persistBlock = {
-            val editor = prefs.edit()
-                .putString(KEY_SELECTED_FEED, newSettings.selectedFeed.name)
-                .putString(KEY_ANGEL_API_KEY, newSettings.angelOneApiKey.trim())
-                .putString(KEY_ANGEL_CLIENT_CODE, newSettings.angelOneClientCode.trim())
-                .putString(KEY_ANGEL_PIN, newSettings.angelOnePin.trim())
-                .putString(KEY_ANGEL_TOTP_SECRET, newSettings.angelOneTotpSecret.trim())
-                .putString(KEY_UPSTOX_API_KEY, newSettings.upstoxApiKey.trim())
-                .putString(KEY_UPSTOX_TOKEN, newSettings.upstoxAccessToken.trim())
-                .putString(KEY_KITE_API_KEY, newSettings.kiteApiKey.trim())
-                .putString(KEY_KITE_TOKEN, newSettings.kiteAccessToken.trim())
-                .putLong(KEY_SIM_INTERVAL, newSettings.simulatedTickIntervalMs.coerceIn(300L, 5000L))
+            prefs.edit {
+                putString(KEY_SELECTED_FEED, newSettings.selectedFeed.name)
+                putString(KEY_ANGEL_API_KEY, newSettings.angelOneApiKey.trim())
+                putString(KEY_ANGEL_CLIENT_CODE, newSettings.angelOneClientCode.trim())
+                putString(KEY_ANGEL_PIN, newSettings.angelOnePin.trim())
+                putString(KEY_ANGEL_TOTP_SECRET, newSettings.angelOneTotpSecret.trim())
+                putString(KEY_UPSTOX_API_KEY, newSettings.upstoxApiKey.trim())
+                putString(KEY_UPSTOX_TOKEN, newSettings.upstoxAccessToken.trim())
+                putString(KEY_KITE_API_KEY, newSettings.kiteApiKey.trim())
+                putString(KEY_KITE_TOKEN, newSettings.kiteAccessToken.trim())
+                putLong(KEY_SIM_INTERVAL, newSettings.simulatedTickIntervalMs.coerceIn(300L, 5000L))
 
-            MarketSegment.entries.forEach { seg ->
-                val cfg = newSettings.segmentConfigs[seg]
-                if (cfg != null) {
-                    editor.putString(segFeedKey(seg), cfg.feedType.name)
-                    editor.putBoolean(segEnabledKey(seg), cfg.isEnabled)
+                MarketSegment.entries.forEach { seg ->
+                    val cfg = newSettings.segmentConfigs[seg]
+                    if (cfg != null) {
+                        putString(segFeedKey(seg), cfg.feedType.name)
+                        putBoolean(segEnabledKey(seg), cfg.isEnabled)
+                    }
                 }
             }
-            editor.apply()
         }
         val isMainThread = runCatching {
             val main = Looper.getMainLooper()
@@ -205,7 +206,7 @@ class SecureBrokerCredentialsStore @Inject constructor(
             .toList()
             .takeLast(MAX_CUSTOM_ANGEL_TOKENS)
             .joinToString(";") { (sym, exch, tok) -> "$sym|$exch|$tok" }
-        prefs.edit().putString(KEY_CUSTOM_ANGEL_TOKENS, encoded).apply()
+        prefs.edit { putString(KEY_CUSTOM_ANGEL_TOKENS, encoded) }
     }
 
     private fun segFeedKey(seg: MarketSegment) = "seg_feed_${seg.name}"

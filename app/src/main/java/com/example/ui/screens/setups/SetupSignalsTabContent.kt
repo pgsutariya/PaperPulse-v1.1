@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GridOn
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.model.OrderSide
 import com.example.domain.options.FnoPlan
 import com.example.domain.options.FnoStructure
+import com.example.domain.options.HeroZeroPlan
 import com.example.domain.score.ChainConfluenceSummary
 import com.example.domain.score.ConfluenceAlignment
 import com.example.domain.score.SetupStatus
@@ -70,6 +72,7 @@ import kotlin.math.abs
 internal fun SetupSignalsTabContent(
     allSignals: List<DataDashSignalItem>,
     filteredSignals: List<DataDashSignalItem>,
+    upcomingHeroZeroWatch: List<HeroZeroPlan> = emptyList(),
     selectedFilter: DataDashSignalFilter,
     isScanning: Boolean,
     onSelectFilter: (DataDashSignalFilter) -> Unit,
@@ -78,8 +81,9 @@ internal fun SetupSignalsTabContent(
     onOpenChart: (symbol: String, timeframe: String) -> Unit,
     onCreateOrder: (InstrumentDetailRoute) -> Unit
 ) {
+    val colors = LocalTradingColors.current
     Column(modifier = Modifier.fillMaxSize()) {
-        // Filter chips: All | Trade | Intraday | Scalp | Sniper | Swing | Buy Option | Futures | Credit Spread
+        // Filter chips: All | Hero Zero | Trade | Intraday | Scalp | Sniper | Swing | Buy Option | Futures | Credit Spread
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -93,6 +97,18 @@ internal fun SetupSignalsTabContent(
                 FilterChip(
                     selected = selectedFilter == filter,
                     onClick = { onSelectFilter(filter) },
+                    leadingIcon = if (filter == DataDashSignalFilter.HERO_ZERO) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = colors.amber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    } else {
+                        null
+                    },
                     label = { Text("${filter.label} ($count)") },
                     modifier = Modifier.testTag("setups_signal_filter_${filter.name.lowercase(Locale.US)}")
                 )
@@ -100,13 +116,24 @@ internal fun SetupSignalsTabContent(
         }
 
         if (filteredSignals.isEmpty()) {
-            SignalsEmptyState(
-                hasFilter = selectedFilter != DataDashSignalFilter.ALL,
-                filterLabel = selectedFilter.label,
-                isScanning = isScanning,
-                onClearFilter = { onSelectFilter(DataDashSignalFilter.ALL) },
-                onScanNow = onScanNow
-            )
+            if (selectedFilter == DataDashSignalFilter.HERO_ZERO) {
+                HeroZeroExpiryRadarView(
+                    upcomingWatch = upcomingHeroZeroWatch,
+                    isScanning = isScanning,
+                    onClearFilter = { onSelectFilter(DataDashSignalFilter.ALL) },
+                    onScanNow = onScanNow,
+                    onOpenOptionChain = onOpenOptionChain,
+                    onOpenChart = onOpenChart
+                )
+            } else {
+                SignalsEmptyState(
+                    hasFilter = selectedFilter != DataDashSignalFilter.ALL,
+                    filterLabel = selectedFilter.label,
+                    isScanning = isScanning,
+                    onClearFilter = { onSelectFilter(DataDashSignalFilter.ALL) },
+                    onScanNow = onScanNow
+                )
+            }
             return
         }
 
@@ -165,9 +192,9 @@ private fun SignalsEmptyState(
         Spacer(Modifier.height(6.dp))
         Text(
             text = if (hasFilter) {
-                "Switch back to All to inspect every Trade, Intraday, Scalp, Sniper, Swing, and F&O Structure Plan signal."
+                "Switch back to All to inspect every Hero Zero, Trade, Intraday, Scalp, Sniper, Swing, and F&O Structure Plan signal."
             } else {
-                "Trade, Intraday, Scalp, Sniper, Swing setups and actionable F&O Structure Plans generate automatically as option chains are scored during open market hours."
+                "Hero Zero (0d DTE), Trade, Intraday, Scalp, Sniper, Swing setups and actionable F&O Structure Plans generate automatically as option chains are scored during open market hours."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -261,7 +288,7 @@ private fun DataDashSignalCard(
         append(tierTag)
         item.chainScore?.let { append(" · ${if (it > 0) "+" else ""}$it") }
     }
-    val statusBadge = item.trackedStatus?.let { trackedStatusLabel(it) }
+    val statusBadge = item.trackedStatus?.let { trackedStatusLabel(it, item.isStopAtCost) }
         ?: if (item.tier != null) "Chain ${item.tier.label}" else item.daysToExpiry?.let { "${it}d DTE" }
 
     Card(
@@ -270,8 +297,12 @@ private fun DataDashSignalCard(
             .testTag("setup_signal_card_${item.id}"),
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(
-            width = 1.dp,
-            color = if (item.isTracked) accentColor.copy(alpha = 0.45f) else colors.border
+            width = if (item.isHeroZero) 1.5.dp else 1.dp,
+            color = when {
+                item.isHeroZero -> colors.amber.copy(alpha = 0.65f)
+                item.isTracked -> accentColor.copy(alpha = 0.45f)
+                else -> colors.border
+            }
         ),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
@@ -299,6 +330,15 @@ private fun DataDashSignalCard(
                 extraBadgeText = statusBadge
             )
 
+            // 2b. Dedicated Expiry-Day Hero Zero Gamma Ticket (Strike, Est. OTM, 2x/3x/5x Ladder)
+            item.heroZeroPlan?.let { hzPlan ->
+                HeroZeroTicketPanel(
+                    plan = hzPlan,
+                    segment = item.segment,
+                    colors = colors
+                )
+            }
+
             // 3. Option-Chain Confluence Strip (Alignment, Factor Agreement, Wall Context)
             ChainConfluenceBanner(
                 confluence = item.chainConfluence,
@@ -307,9 +347,17 @@ private fun DataDashSignalCard(
 
             // 4. Center-Zero Stop — Entry — Target Live Progress Track
             if (ladderProgress != null && item.triggerPrice != null && item.stopLoss != null && item.target1 != null) {
-                val risk = abs(item.triggerPrice - item.stopLoss)
+                val baseStop = item.initialStopLoss ?: item.stopLoss
+                val risk = abs(item.triggerPrice - baseStop)
                 val rrText = if (risk > 0.0 && item.target3 != null) {
                     " · R:R 1:${String.format(Locale.US, "%.1f", abs(item.target3 - item.triggerPrice) / risk)}"
+                } else {
+                    ""
+                }
+                val origSlText = if (item.isStopAtCost && item.initialStopLoss != null &&
+                    abs(item.initialStopLoss - item.stopLoss) > 1e-6
+                ) {
+                    " · Orig SL ${formatSignalCurrencyPrice(item.initialStopLoss, item.segment)}"
                 } else {
                     ""
                 }
@@ -320,12 +368,19 @@ private fun DataDashSignalCard(
                         append("T3 ${formatSignalCurrencyPrice(it, item.segment)}")
                     }
                     append(rrText)
+                    append(origSlText)
+                }
+                val stopLabel = when {
+                    item.trackedStatus == SetupStatus.AT_T1 || item.trackedStatus == SetupStatus.AT_T2 -> "Trail SL (-0.5R)"
+                    item.isStopAtCost -> "SL (Cost)"
+                    else -> "Stop"
                 }
                 StopEntryTargetProgressSection(
                     metrics = ladderProgress,
                     stopText = formatSignalCurrencyPrice(item.stopLoss, item.segment),
                     entryText = formatSignalCurrencyPrice(item.triggerPrice, item.segment),
                     targetText = formatSignalCurrencyPrice(item.target1, item.segment),
+                    stopLabel = stopLabel,
                     secondaryTargetsNote = t2t3.ifBlank { null }
                 )
             } else if (wallProgress != null && item.spotPrice != null && item.supportWall != null && item.resistanceWall != null) {
@@ -418,7 +473,7 @@ private fun DataDashSignalCard(
 
             // 6. Actions: Option Chain, Chart, Trade
             val chartTimeframe = when (item.tier) {
-                SetupTier.SCALP -> Timeframe.M5.name
+                SetupTier.SCALP, SetupTier.HERO_ZERO -> Timeframe.M5.name
                 SetupTier.INTRADAY, SetupTier.SNIPER -> Timeframe.M15.name
                 SetupTier.TRADE -> Timeframe.H1.name
                 SetupTier.SWING -> Timeframe.D1.name
@@ -616,10 +671,10 @@ private fun FnoPlanRow(
 
 private fun formatPrice(value: Double): String = String.format(Locale.US, "%,.2f", value)
 
-private fun trackedStatusLabel(status: SetupStatus): String = when (status) {
+private fun trackedStatusLabel(status: SetupStatus, isStopAtCost: Boolean = false): String = when (status) {
     SetupStatus.WAITING -> "Waiting"
-    SetupStatus.ACTIVE -> "In trade"
-    SetupStatus.AT_T1 -> "T1 booked"
-    SetupStatus.AT_T2 -> "T2 booked"
+    SetupStatus.ACTIVE -> if (isStopAtCost) "SL at Cost" else "In trade"
+    SetupStatus.AT_T1 -> "T1 · Trail 0.5R"
+    SetupStatus.AT_T2 -> "T2 · Trail 0.5R"
     else -> status.name
 }

@@ -182,8 +182,8 @@ class OrderflowSuiteUnitTest {
         assertNotNull(vp.valueAreaHigh)
         assertNotNull(vp.valueAreaLow)
         assertTrue("POC must sit inside heavy-volume zone (104..108)", vp.pocPrice!!.toDouble() in 104.0..108.0)
-        assertTrue(vp.valueAreaHigh!! >= vp.pocPrice!!)
-        assertTrue(vp.valueAreaLow!! <= vp.pocPrice!!)
+        assertTrue(vp.valueAreaHigh!! >= vp.pocPrice)
+        assertTrue(vp.valueAreaLow!! <= vp.pocPrice)
         assertEquals(3950.0, vp.totalVolume, 1e-6)
 
         val tpo = ProfileCalculator.computeMarketProfileTpo(candles, rowCount = 10)
@@ -192,8 +192,8 @@ class OrderflowSuiteUnitTest {
         val allLetters = tpo.rows.joinToString("") { it.letters }
         assertTrue("30-min TPO brackets must include letters A..E", listOf('A', 'B', 'C', 'D', 'E').all { it in allLetters })
         assertTrue("TPO POC should sit in the 104..108 multi-bracket cluster", tpo.pocPrice!!.toDouble() in 104.0..108.0)
-        assertTrue(tpo.valueAreaHigh!! >= tpo.pocPrice!!)
-        assertTrue(tpo.valueAreaLow!! <= tpo.pocPrice!!)
+        assertTrue(tpo.valueAreaHigh!! >= tpo.pocPrice)
+        assertTrue(tpo.valueAreaLow!! <= tpo.pocPrice)
     }
 
     @Test

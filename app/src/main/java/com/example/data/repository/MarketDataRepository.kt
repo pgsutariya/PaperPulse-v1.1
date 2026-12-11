@@ -89,4 +89,17 @@ interface MarketDataRepository {
         volume: Long,
         segment: MarketSegment = MarketSegment.NSE
     ) = Unit
+
+    /**
+     * True when [symbol] has received a real live quote (from a connected broker/FX/crypto feed
+     * or live public market API) rather than only static seed/simulated drift values.
+     */
+    fun hasLiveQuote(symbol: String): Boolean = false
+
+    /**
+     * Pushes live spot index quotes (e.g. from Global Markets live refresh) into the repository
+     * for segments not already driven by a connected live broker feed so Indices Spot and
+     * Global Markets stay strictly synchronized.
+     */
+    suspend fun syncLiveSpotQuotes(ticks: List<PriceTick>) = Unit
 }

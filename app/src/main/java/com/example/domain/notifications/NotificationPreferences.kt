@@ -32,7 +32,7 @@ enum class NotificationCategory(
     ),
     DATA_DASH(
         title = "Data Dash Notifications",
-        description = "Option-chain & F&O 5-tier alerts (Trade, Intraday, Scalp, Sniper, Swing)"
+        description = "Option-chain & F&O tier alerts (Hero Zero, Trade, Intraday, Scalp, Sniper, Swing)"
     ),
     ALERT_SCANNER(
         title = "Alert Scanner Rules",
@@ -216,8 +216,9 @@ data class NotificationPreferences(
 
     companion object {
         private val IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
-        val ALL_DATA_DASH_TIERS: Set<String> = setOf("TRADE", "INTRADAY", "SCALP", "SNIPER", "SWING")
+        val ALL_DATA_DASH_TIERS: Set<String> = setOf("HERO_ZERO", "TRADE", "INTRADAY", "SCALP", "SNIPER", "SWING")
         val ORDERED_DATA_DASH_TIERS: List<Pair<String, String>> = listOf(
+            "HERO_ZERO" to "Hero Zero",
             "TRADE" to "Trade",
             "INTRADAY" to "Intraday",
             "SCALP" to "Scalp",

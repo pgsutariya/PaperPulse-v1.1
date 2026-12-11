@@ -292,7 +292,7 @@ class SignalsViewModel @Inject constructor(
         val patternOpen = SetupBoard.openOrdered(open.filter { !ChainSetupScope.isChainSetup(it) })
         val patternClosed = SetupBoard.journalOrdered(closed.filter { !ChainSetupScope.isChainSetup(it) })
         val tierRows = SetupBoard.tierRows(patternOpen, patternClosed)
-            .filter { it.tier != SetupTier.SNIPER }
+            .filter { it.tier != SetupTier.SNIPER && it.tier != SetupTier.HERO_ZERO }
         PatternSetupsTrackerUiState(
             selectedSubTab = subTab,
             open = patternOpen,

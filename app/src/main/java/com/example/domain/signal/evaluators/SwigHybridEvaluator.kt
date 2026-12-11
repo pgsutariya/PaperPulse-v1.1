@@ -86,10 +86,10 @@ class SwigHybridEvaluator : StrategyEvaluator {
         val confidence = if (freshLtfCross || htf == Timeframe.D1) SignalConfidence.HIGH else SignalConfidence.MEDIUM
 
         val reasons = listOf(
-            "${htf.label} Swing bias ${htfBias.name} (EMA21 ${if (htfBias == SignalDirection.LONG) ">" else "<"} EMA50, RSI ${String.format("%.1f", htfRsiCurr)})",
+            "${htf.label} Swing bias ${htfBias.name} (EMA21 ${if (htfBias == SignalDirection.LONG) ">" else "<"} EMA50, RSI ${String.format(java.util.Locale.US, "%.1f", htfRsiCurr)})",
             "15m trigger aligned with ${htf.label} bias (EMA9/EMA21 + VWAP)",
-            "15m RSI momentum at ${String.format("%.1f", ltfRsiCurr)}",
-            "ATR-scaled 1.5x SL (${String.format("%.2f", slDouble)}) • Target 2.5R"
+            "15m RSI momentum at ${String.format(java.util.Locale.US, "%.1f", ltfRsiCurr)}",
+            "ATR-scaled 1.5x SL (${String.format(java.util.Locale.US, "%.2f", slDouble)}) • Target 2.5R"
         )
 
         val ref = context.currentLtp

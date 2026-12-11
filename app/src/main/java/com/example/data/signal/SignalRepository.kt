@@ -87,6 +87,18 @@ class SignalRepository @Inject constructor(
     private val dismissedSignatures = ConcurrentHashMap<String, Long>()
 
     @Volatile
+    private var activeSignalSymbols: Set<String> = emptySet()
+
+    @Volatile
+    private var recentT1Symbols: Set<String> = emptySet()
+
+    @Volatile
+    private var activeSignalCacheReady: Boolean = false
+
+    @Volatile
+    private var recentT1CacheReady: Boolean = false
+
+    @Volatile
     private var lastPruneMillis: Long = 0L
 
     /**
@@ -290,6 +302,29 @@ class SignalRepository @Inject constructor(
     }
 
     init {
+        appScope.launch(Dispatchers.IO) {
+            signalDao.observeAll().collect { signals ->
+                activeSignalSymbols = signals
+                    .asSequence()
+                    .filter { it.userStatus != "DISMISSED" }
+                    .map { it.symbol }
+                    .toSet()
+                activeSignalCacheReady = true
+            }
+        }
+
+        appScope.launch(Dispatchers.IO) {
+            signalRecordDao.observeAll().collect { records ->
+                val cutoff = System.currentTimeMillis() - 24 * 60 * 60_000L
+                recentT1Symbols = records
+                    .asSequence()
+                    .filter { it.outcome == SignalOutcome.HIT_T1 && it.resolvedAtMillis >= cutoff }
+                    .map { it.symbol }
+                    .toSet()
+                recentT1CacheReady = true
+            }
+        }
+
         appScope.launch(Dispatchers.Default) {
             marketDataRepository.ensureSeeded()
             val universe = instrumentDao.getAllOnce().map { it.toDomain() }
@@ -354,57 +389,65 @@ class SignalRepository @Inject constructor(
      * - Also upgrades recent HIT_T1 records to HIT_T2 if price continues to target2.
      */
     private suspend fun evaluateActiveSignalOutcomes(symbol: String, ltp: BigDecimal, nowMillis: Long) {
-        val active = signalDao.getActiveForSymbol(symbol)
-        for (entity in active) {
-            if (entity.expiresAtMillis != null && entity.expiresAtMillis <= nowMillis) {
-                archiveSignal(entity, SignalOutcome.EXPIRED, ltp, nowMillis)
-                signalDao.deleteById(entity.id)
-                continue
-            }
-            val isLong = entity.direction == SignalDirection.LONG
-            val outcome = when {
-                isLong && ltp <= entity.stopLoss -> SignalOutcome.HIT_SL
-                !isLong && ltp >= entity.stopLoss -> SignalOutcome.HIT_SL
-                isLong && ltp >= entity.target2 -> SignalOutcome.HIT_T2
-                !isLong && ltp <= entity.target2 -> SignalOutcome.HIT_T2
-                isLong && ltp >= entity.target1 -> SignalOutcome.HIT_T1
-                !isLong && ltp <= entity.target1 -> SignalOutcome.HIT_T1
-                else -> null
-            }
-            if (outcome != null) {
-                archiveSignal(entity, outcome, ltp, nowMillis)
-                signalDao.deleteById(entity.id)
-                notificationManager.notifySignalEvent(
-                    title = "Signal ${outcome.label}: ${entity.symbol}",
-                    body = "${entity.direction.name} ${entity.strategy.shortLabel} (${entity.timeframe.label}) reached ${RiskMath.formatPrice(ltp, entity.segment)}",
-                    cueEvent = AudioCueEvent.SIGNAL_OUTCOME,
-                    isOutcome = true
-                )
+        val checkActive = !activeSignalCacheReady || symbol in activeSignalSymbols
+        val checkT1 = !recentT1CacheReady || symbol in recentT1Symbols
+        if (!checkActive && !checkT1) return
+
+        if (checkActive) {
+            val active = signalDao.getActiveForSymbol(symbol)
+            for (entity in active) {
+                if (entity.expiresAtMillis != null && entity.expiresAtMillis <= nowMillis) {
+                    archiveSignal(entity, SignalOutcome.EXPIRED, ltp, nowMillis)
+                    signalDao.deleteById(entity.id)
+                    continue
+                }
+                val isLong = entity.direction == SignalDirection.LONG
+                val outcome = when {
+                    isLong && ltp <= entity.stopLoss -> SignalOutcome.HIT_SL
+                    !isLong && ltp >= entity.stopLoss -> SignalOutcome.HIT_SL
+                    isLong && ltp >= entity.target2 -> SignalOutcome.HIT_T2
+                    !isLong && ltp <= entity.target2 -> SignalOutcome.HIT_T2
+                    isLong && ltp >= entity.target1 -> SignalOutcome.HIT_T1
+                    !isLong && ltp <= entity.target1 -> SignalOutcome.HIT_T1
+                    else -> null
+                }
+                if (outcome != null) {
+                    archiveSignal(entity, outcome, ltp, nowMillis)
+                    signalDao.deleteById(entity.id)
+                    notificationManager.notifySignalEvent(
+                        title = "Signal ${outcome.label}: ${entity.symbol}",
+                        body = "${entity.direction.name} ${entity.strategy.shortLabel} (${entity.timeframe.label}) reached ${RiskMath.formatPrice(ltp, entity.segment)}",
+                        cueEvent = AudioCueEvent.SIGNAL_OUTCOME,
+                        isOutcome = true
+                    )
+                }
             }
         }
 
         // Upgrade recent T1-hit records to T2-hit if price keeps running to Target 2 within 24h
-        val t1Records = signalRecordDao.getT1HitForSymbol(symbol)
-        for (rec in t1Records) {
-            if (nowMillis - rec.resolvedAtMillis > 24 * 60 * 60_000L) continue
-            val isLong = rec.direction == SignalDirection.LONG
-            val hitT2 = if (isLong) ltp >= rec.target2 else ltp <= rec.target2
-            if (hitT2) {
-                val pnlPct = computeSignalPnlPercent(rec.entryPrice, ltp, isLong)
-                signalRecordDao.upsert(
-                    rec.copy(
-                        outcome = SignalOutcome.HIT_T2,
-                        resolvedPrice = ltp,
-                        pnlPercent = pnlPct,
-                        resolvedAtMillis = nowMillis
+        if (checkT1) {
+            val t1Records = signalRecordDao.getT1HitForSymbol(symbol)
+            for (rec in t1Records) {
+                if (nowMillis - rec.resolvedAtMillis > 24 * 60 * 60_000L) continue
+                val isLong = rec.direction == SignalDirection.LONG
+                val hitT2 = if (isLong) ltp >= rec.target2 else ltp <= rec.target2
+                if (hitT2) {
+                    val pnlPct = computeSignalPnlPercent(rec.entryPrice, ltp, isLong)
+                    signalRecordDao.upsert(
+                        rec.copy(
+                            outcome = SignalOutcome.HIT_T2,
+                            resolvedPrice = ltp,
+                            pnlPercent = pnlPct,
+                            resolvedAtMillis = nowMillis
+                        )
                     )
-                )
-                notificationManager.notifySignalEvent(
-                    title = "Signal Target 2 Hit: ${rec.symbol}",
-                    body = "${rec.direction.name} ${rec.strategy.shortLabel} extended to T2 @ ${RiskMath.formatPrice(ltp, rec.segment)}",
-                    cueEvent = AudioCueEvent.SIGNAL_OUTCOME,
-                    isOutcome = true
-                )
+                    notificationManager.notifySignalEvent(
+                        title = "Signal Target 2 Hit: ${rec.symbol}",
+                        body = "${rec.direction.name} ${rec.strategy.shortLabel} extended to T2 @ ${RiskMath.formatPrice(ltp, rec.segment)}",
+                        cueEvent = AudioCueEvent.SIGNAL_OUTCOME,
+                        isOutcome = true
+                    )
+                }
             }
         }
     }

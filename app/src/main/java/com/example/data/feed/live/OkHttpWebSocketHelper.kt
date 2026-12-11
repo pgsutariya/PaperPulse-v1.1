@@ -1,7 +1,5 @@
 package com.example.data.feed.live
 
-import android.system.Os
-import android.system.OsConstants
 import com.example.domain.model.PriceTick
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +16,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
-import java.io.FileDescriptor
 import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
@@ -26,28 +23,17 @@ import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 
 /**
- * SocketFactory enabling SO_KEEPALIVE and ~30s TCP keepalive idle where supported.
+ * SocketFactory enabling SO_KEEPALIVE and TCP_NODELAY using public Socket APIs.
+ * WebSocket liveness is further maintained by OkHttpClient.pingInterval(25s).
  */
 class KeepAliveSocketFactory(
-    private val delegate: SocketFactory = SocketFactory.getDefault(),
-    private val keepAliveIdleSeconds: Int = 30
+    private val delegate: SocketFactory = SocketFactory.getDefault()
 ) : SocketFactory() {
 
     private fun configure(socket: Socket): Socket {
         runCatching {
             socket.keepAlive = true
             socket.tcpNoDelay = true
-            // Best-effort OS TCP_KEEPIDLE (~30s) via ParcelFileDescriptor / FileDescriptor if exposed
-            val implField = Socket::class.java.getDeclaredField("impl").apply { isAccessible = true }
-            val impl = implField.get(socket)
-            if (impl != null) {
-                val fdMethod = impl.javaClass.getDeclaredMethod("getFileDescriptor").apply { isAccessible = true }
-                val fd = fdMethod.invoke(impl) as? FileDescriptor
-                if (fd != null) {
-                    val tcpKeepIdle = 4 // Linux TCP_KEEPIDLE
-                    Os.setsockoptInt(fd, OsConstants.IPPROTO_TCP, tcpKeepIdle, keepAliveIdleSeconds)
-                }
-            }
         }
         return socket
     }

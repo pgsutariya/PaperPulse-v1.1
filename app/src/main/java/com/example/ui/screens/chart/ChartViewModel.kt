@@ -88,8 +88,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -383,19 +385,32 @@ class ChartViewModel @Inject constructor(
         )
     }
 
+    private val spotIndexSymbolSet = SPOT_INDEX_SYMBOLS.toSet()
+
+    private val spotIndexInstrumentsFlow = marketDataRepository.instruments
+        .map { allInsts ->
+            val bySym = HashMap<String, Instrument>(spotIndexSymbolSet.size)
+            for (inst in allInsts) {
+                val upper = inst.symbol.uppercase()
+                if (upper in spotIndexSymbolSet) {
+                    bySym[upper] = inst
+                }
+            }
+            SPOT_INDEX_SYMBOLS.mapNotNull { bySym[it] }
+        }
+        .distinctUntilChanged()
+
     private val tradeOnChartBundleFlow = combine(
         _symbol,
-        marketDataRepository.instruments,
+        spotIndexInstrumentsFlow,
         tradingRepository.positions,
         tradingRepository.orders,
         _tradeOnChart
-    ) { sym, allInsts, positions, orders, toc ->
-        val bySym = allInsts.associateBy { it.symbol.uppercase() }
-        val spots = SPOT_INDEX_SYMBOLS.mapNotNull { bySym[it] }
+    ) { sym, spots, positions, orders, toc ->
         val pos = positions.firstOrNull { it.symbol.equals(sym, ignoreCase = true) }
         val pending = orders.filter { it.symbol.equals(sym, ignoreCase = true) && it.status == OrderStatus.PENDING }
         TradeOnChartBundle(sym, spots, pos, pending, toc)
-    }
+    }.distinctUntilChanged()
 
     private val stopChartAndPerfFlow = combine(
         _indicesStopChart,
@@ -408,7 +423,7 @@ class ChartViewModel @Inject constructor(
             selectedPanelTab = panelTab,
             instrumentPerformance = computeInstrumentJournalPerformance(sym, journalEntries)
         )
-    }
+    }.distinctUntilChanged()
 
     private val analyticalOverlayFlow = combine(
         _showConfluenceSidePanel,

@@ -626,7 +626,7 @@ fun InstrumentDetailScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "SL ${RiskMath.formatPrice(sig.stopLoss, sig.segment)} • T1 ${RiskMath.formatPrice(sig.target1, sig.segment)} • 1:${String.format("%.1f", sig.riskRewardRatio)}",
+                                        text = "SL ${RiskMath.formatPrice(sig.stopLoss, sig.segment)} • T1 ${RiskMath.formatPrice(sig.target1, sig.segment)} • 1:${String.format(java.util.Locale.US, "%.1f", sig.riskRewardRatio)}",
                                         style = MonoPriceSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

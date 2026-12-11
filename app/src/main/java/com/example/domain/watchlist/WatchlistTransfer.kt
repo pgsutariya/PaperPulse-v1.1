@@ -303,7 +303,7 @@ object WatchlistTransferCodec {
 
         lines.forEachIndexed { index, rawLine ->
             val lineNumber = index + 1
-            val line = rawLine.removePrefix("﻿").trim()
+            val line = rawLine.removePrefix("\uFEFF").trim()
             if (line.isEmpty()) {
                 ignored++
                 return@forEachIndexed

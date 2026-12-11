@@ -89,12 +89,12 @@ class ScalpStrategyEvaluator : StrategyEvaluator {
 
             val reasons = buildList {
                 add("EMA9/EMA21 ${if (direction == SignalDirection.LONG) "bullish" else "bearish"} crossover (${tf.label})")
-                add("Price ${if (direction == SignalDirection.LONG) "above" else "below"} EMA50 baseline (${String.format("%.2f", e50Curr)})")
-                if (rsiMomentumOk) add("RSI(14) momentum aligned at ${String.format("%.1f", rsiCurr)}")
+                add("Price ${if (direction == SignalDirection.LONG) "above" else "below"} EMA50 baseline (${String.format(java.util.Locale.US, "%.2f", e50Curr)})")
+                if (rsiMomentumOk) add("RSI(14) momentum aligned at ${String.format(java.util.Locale.US, "%.1f", rsiCurr)}")
                 stochCurr?.takeIf { stochMomentumOk }?.let { st ->
-                    add("Stoch %K/${if (direction == SignalDirection.LONG) ">" else "<"}%D (${String.format("%.0f", st.k)}/${String.format("%.0f", st.d)})")
+                    add("Stoch %K/${if (direction == SignalDirection.LONG) ">" else "<"}%D (${String.format(java.util.Locale.US, "%.0f", st.k)}/${String.format(java.util.Locale.US, "%.0f", st.d)})")
                 }
-                add("ATR volatility filter passed (${String.format("%.2f", atrCurr)})")
+                add("ATR volatility filter passed (${String.format(java.util.Locale.US, "%.2f", atrCurr)})")
             }
 
             val expiryMillis = when (tf) {

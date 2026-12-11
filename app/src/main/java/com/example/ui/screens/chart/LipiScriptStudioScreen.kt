@@ -1,6 +1,7 @@
 package com.example.ui.screens.chart
 
 import androidx.compose.foundation.BorderStroke
+import androidx.core.graphics.toColorInt
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -711,6 +712,6 @@ private fun MultiSeriesPreviewCanvas(
 
 private fun parseHexColor(hex: String, fallback: Color): Color {
     return runCatching {
-        Color(android.graphics.Color.parseColor(hex))
+        Color(hex.toColorInt())
     }.getOrDefault(fallback)
 }

@@ -28,6 +28,7 @@ import com.example.data.local.toDomain
 import com.example.domain.depth.DepthCapability
 import com.example.domain.engine.OptionChainSnapshot
 import com.example.domain.engine.OptionLegQuote
+import com.example.domain.engine.RiskMath
 import com.example.domain.engine.TokenLiveTick
 import com.example.domain.model.FeedConnectionState
 import com.example.domain.model.FeedSourceType
@@ -38,17 +39,21 @@ import com.example.domain.model.PriceTick
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -157,8 +162,14 @@ class MarketDataRepositoryImpl private constructor(
 
     override val brokerSettings: StateFlow<BrokerFeedSettings> = credentialsStore.settings
 
-    override val instruments: Flow<List<Instrument>> =
-        instrumentDao.observeAll().map { entities -> entities.map { it.toDomain() } }
+    private val instrumentCache = ConcurrentHashMap<String, InstrumentEntity>()
+    private val dirtySymbols = ConcurrentHashMap.newKeySet<String>()
+    private val liveSyncedSymbols = ConcurrentHashMap.newKeySet<String>()
+    private val uiSnapshotDirty = AtomicBoolean(false)
+    private val healthRefreshDirty = AtomicBoolean(false)
+    private val _instrumentsState = MutableStateFlow<List<Instrument>>(emptyList())
+
+    override val instruments: Flow<List<Instrument>> = _instrumentsState.asStateFlow()
 
     private val activeInstances = ConcurrentHashMap<MarketSegment, ActiveFeedInstance>()
     private val segmentLiveStatuses = ConcurrentHashMap<MarketSegment, Pair<LiveConnectionStatus, String>>()
@@ -172,21 +183,56 @@ class MarketDataRepositoryImpl private constructor(
     @Volatile
     private var isAppInBackground = false
 
+    @Volatile
+    private var fallbackSimRunning = false
+
+    @Volatile
+    private var lastHealthRefreshMillis = 0L
+
     init {
         attachProcessLifecycleObserver()
+
+        // Coalesce high-frequency tick updates into a single shared UI snapshot (max ~3 Hz)
+        // and throttle steady-state feed health recomputations to at most 1 Hz.
+        appScope.launch(Dispatchers.Default) {
+            while (isActive) {
+                delay(UI_SNAPSHOT_INTERVAL_MS)
+                if (uiSnapshotDirty.compareAndSet(true, false)) {
+                    publishInstrumentsSnapshot()
+                }
+                if (healthRefreshDirty.get() &&
+                    System.currentTimeMillis() - lastHealthRefreshMillis >= HEALTH_REFRESH_MIN_INTERVAL_MS
+                ) {
+                    if (healthRefreshDirty.compareAndSet(true, false)) {
+                        refreshFeedHealthState()
+                    }
+                }
+            }
+        }
+
+        // Batch dirty instrument price updates into a single Room transaction every 3 seconds
+        // instead of executing 50-100 individual SQLite UPDATEs + Room invalidations per second.
+        appScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(DB_FLUSH_INTERVAL_MS)
+                guarded("flushing batched instrument updates") {
+                    flushDirtyInstrumentsToDb()
+                }
+            }
+        }
 
         // Seed initial data, populate universe, and start all configured segment feeds concurrently
         appScope.launch(Dispatchers.IO) {
             guarded("seeding the instrument universe") {
                 ensureSeeded()
-                val universe = instrumentDao.getAllOnce().map { it.toDomain() }
-                populateUniverse(universe)
+                val entities = instrumentDao.getAllOnce()
+                syncCacheFromEntities(entities)
+                populateUniverse(entities.map { it.toDomain() })
 
                 val savedSettings = credentialsStore.awaitLoaded()
                 _segmentConfigs.value = savedSettings.segmentConfigs
                 _activeFeedType.value = savedSettings.selectedFeed
                 simulatedFeed.tickIntervalMs = savedSettings.simulatedTickIntervalMs
-                simulatedFeed.start()
 
                 val currentConfigs = _segmentConfigs.value
                 currentConfigs.values.forEach { cfg ->
@@ -250,7 +296,9 @@ class MarketDataRepositoryImpl private constructor(
     }
 
     override fun observeInstrument(symbol: String): Flow<Instrument?> {
-        return instrumentDao.observeBySymbol(symbol).map { it?.toDomain() }
+        return _instrumentsState
+            .map { list -> list.firstOrNull { it.symbol == symbol } }
+            .distinctUntilChanged()
     }
 
     override fun observeFeedStatus(): Flow<Map<FeedType, LiveConnectionStatus>> =
@@ -569,7 +617,9 @@ class MarketDataRepositoryImpl private constructor(
         )
 
         instrumentDao.upsertAll(listOf(entity))
-        val updatedUniverse = instrumentDao.getAllOnce().map { it.toDomain() }
+        instrumentCache[entity.symbol] = entity
+        publishInstrumentsSnapshot()
+        val updatedUniverse = instrumentCache.values.map { it.toDomain() }
         populateUniverse(updatedUniverse)
 
         if (!isYahooToken && !isCustomToken && angel != null && result.exchangeTypeCode > 0) {
@@ -686,17 +736,21 @@ class MarketDataRepositoryImpl private constructor(
     fun onAppBackground() {
         isAppInBackground = true
         activeInstances.values.forEach { instance ->
-            if (instance.feedType != FeedType.SIMULATED) {
-                instance.stop()
+            instance.stop()
+        }
+        syncFallbackSimulatorRunning()
+        marketDepthRepository?.stopCryptoDepth()
+        appScope.launch(Dispatchers.IO) {
+            guarded("flushing instruments on background") {
+                flushDirtyInstrumentsToDb()
             }
         }
-        marketDepthRepository?.stopCryptoDepth()
     }
 
     fun onAppForeground() {
         isAppInBackground = false
         _segmentConfigs.value.values.forEach { cfg ->
-            if (cfg.isEnabled && cfg.feedType != FeedType.SIMULATED) {
+            if (cfg.isEnabled) {
                 startSegmentInstance(cfg.segment, cfg.feedType)
             }
         }
@@ -748,9 +802,56 @@ class MarketDataRepositoryImpl private constructor(
     }
 
     private suspend fun ensureUniverseLoaded() {
-        if (cachedUniverse.isEmpty() || symbolToSegment.isEmpty()) {
-            val universe = instrumentDao.getAllOnce().map { it.toDomain() }
-            populateUniverse(universe)
+        if (cachedUniverse.isEmpty() || symbolToSegment.isEmpty() || instrumentCache.isEmpty()) {
+            val entities = instrumentDao.getAllOnce()
+            syncCacheFromEntities(entities)
+            populateUniverse(entities.map { it.toDomain() })
+        }
+    }
+
+    private fun syncCacheFromEntities(entities: List<InstrumentEntity>) {
+        entities.forEach { entity ->
+            instrumentCache.putIfAbsent(entity.symbol, entity)
+        }
+        publishInstrumentsSnapshot()
+    }
+
+    private fun publishInstrumentsSnapshot() {
+        val snapshot = instrumentCache.values
+            .asSequence()
+            .map { it.toDomain() }
+            .sortedWith(compareBy<Instrument>({ it.segment.name }, { it.symbol }))
+            .toList()
+        _instrumentsState.value = snapshot
+    }
+
+    private suspend fun flushDirtyInstrumentsToDb() {
+        if (dirtySymbols.isEmpty()) return
+        val batch = ArrayList<InstrumentEntity>()
+        val iterator = dirtySymbols.iterator()
+        while (iterator.hasNext()) {
+            val sym = iterator.next()
+            iterator.remove()
+            instrumentCache[sym]?.let { batch.add(it) }
+        }
+        if (batch.isNotEmpty()) {
+            instrumentDao.upsertAll(batch)
+        }
+    }
+
+    private fun syncFallbackSimulatorRunning() {
+        val needsFallback = !isAppInBackground && _segmentConfigs.value.values.any { cfg ->
+            if (cfg.feedType == FeedType.SIMULATED) return@any false
+            val status = segmentLiveStatuses[cfg.segment]?.first ?: LiveConnectionStatus.DISCONNECTED
+            val connectedLive = cfg.isEnabled && status == LiveConnectionStatus.CONNECTED
+            !connectedLive && cfg.segment !in _openPositionSegments.value
+        }
+        if (needsFallback && !fallbackSimRunning) {
+            fallbackSimRunning = true
+            simulatedFeed.start()
+        } else if (!needsFallback && fallbackSimRunning) {
+            fallbackSimRunning = false
+            simulatedFeed.stop()
         }
     }
 
@@ -782,7 +883,8 @@ class MarketDataRepositoryImpl private constructor(
         fromLiveFeed: Boolean,
         fromFallbackSimulator: Boolean
     ) {
-        val existing = instrumentDao.getBySymbol(tick.symbol)
+        val existing = instrumentCache[tick.symbol]
+            ?: instrumentDao.getBySymbol(tick.symbol)?.also { instrumentCache[it.symbol] = it }
         val segment = symbolToSegment[tick.symbol] ?: existing?.segment?.also {
             symbolToSegment[tick.symbol] = it
         }
@@ -801,6 +903,9 @@ class MarketDataRepositoryImpl private constructor(
 
         val ts = tick.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
         lastTickTimestamps[segment] = ts
+        if (fromLiveFeed || (!fromFallbackSimulator && tick.previousClose != null)) {
+            liveSyncedSymbols.add(tick.symbol.uppercase())
+        }
 
         if (existing != null) {
             val direction = tick.ltp.compareTo(existing.ltp)
@@ -818,14 +923,18 @@ class MarketDataRepositoryImpl private constructor(
                 sparkline = updatedSpark,
                 lastTickDirection = if (direction != 0) direction else existing.lastTickDirection
             )
-            instrumentDao.update(updated)
+            instrumentCache[tick.symbol] = updated
+            dirtySymbols.add(tick.symbol)
+            uiSnapshotDirty.set(true)
         }
 
-        refreshFeedHealthState()
+        healthRefreshDirty.set(true)
         _ticks.emit(tick)
     }
 
     private fun refreshFeedHealthState() {
+        lastHealthRefreshMillis = System.currentTimeMillis()
+        healthRefreshDirty.set(false)
         val configs = _segmentConfigs.value
         val openSegs = _openPositionSegments.value
         val suspendedSet = mutableSetOf<MarketSegment>()
@@ -954,6 +1063,7 @@ class MarketDataRepositoryImpl private constructor(
                 _liveStatusMessage.value
             )
         }
+        syncFallbackSimulatorRunning()
     }
 
     override suspend fun ensureEquityInstrument(
@@ -968,7 +1078,7 @@ class MarketDataRepositoryImpl private constructor(
     ) {
         val cleanSymbol = symbol.trim().uppercase()
         if (cleanSymbol.isBlank()) return
-        val existing = instrumentDao.getBySymbol(cleanSymbol)
+        val existing = instrumentCache[cleanSymbol] ?: instrumentDao.getBySymbol(cleanSymbol)
         if (existing != null) return
         val safeLtp = ltp.max(BigDecimal("0.05"))
         val safePrev = previousClose.takeIf { it > BigDecimal.ZERO } ?: safeLtp
@@ -1002,12 +1112,85 @@ class MarketDataRepositoryImpl private constructor(
             lastTickDirection = if (safeLtp >= safePrev) 1 else -1
         )
         instrumentDao.upsertAll(listOf(entity))
-        val updatedUniverse = instrumentDao.getAllOnce().map { it.toDomain() }
+        instrumentCache[entity.symbol] = entity
+        publishInstrumentsSnapshot()
+        val updatedUniverse = instrumentCache.values.map { it.toDomain() }
         populateUniverse(updatedUniverse)
+    }
+
+    override fun hasLiveQuote(symbol: String): Boolean {
+        val clean = symbol.trim().uppercase()
+        if (clean in liveSyncedSymbols) return true
+        val seg = symbolToSegment[clean] ?: instrumentCache[clean]?.segment ?: return false
+        val cfg = _segmentConfigs.value[seg] ?: return false
+        val status = segmentLiveStatuses[seg]?.first ?: LiveConnectionStatus.DISCONNECTED
+        return cfg.isEnabled && cfg.feedType != FeedType.SIMULATED && status == LiveConnectionStatus.CONNECTED
+    }
+
+    override suspend fun syncLiveSpotQuotes(ticks: List<PriceTick>) {
+        if (ticks.isEmpty()) return
+        ensureUniverseLoaded()
+        var changed = false
+        for (tick in ticks) {
+            if (tick.ltp <= BigDecimal.ZERO) continue
+            val clean = tick.symbol.trim().uppercase()
+            val existing = instrumentCache[clean] ?: instrumentDao.getBySymbol(clean)?.also {
+                instrumentCache[it.symbol] = it
+            } ?: continue
+            val cfg = _segmentConfigs.value[existing.segment]
+            val liveStatus = segmentLiveStatuses[existing.segment]?.first ?: LiveConnectionStatus.DISCONNECTED
+            // Never overwrite a segment that is actively connected to a real-time broker/FX WebSocket feed.
+            val hasConnectedLiveFeed = cfg != null &&
+                cfg.isEnabled &&
+                cfg.feedType != FeedType.SIMULATED &&
+                liveStatus == LiveConnectionStatus.CONNECTED
+            if (hasConnectedLiveFeed) continue
+
+            val roundedLtp = RiskMath.roundToTick(tick.ltp.max(existing.tickSize), existing.tickSize)
+            val roundedPrev = tick.previousClose
+                ?.takeIf { it > BigDecimal.ZERO }
+                ?.let { RiskMath.roundToTick(it, existing.tickSize) }
+                ?: existing.previousClose
+            val roundedHigh = tick.dayHigh
+                ?.takeIf { it > BigDecimal.ZERO }
+                ?.let { RiskMath.roundToTick(it, existing.tickSize).max(roundedLtp) }
+                ?: existing.dayHigh.max(roundedLtp)
+            val roundedLow = tick.dayLow
+                ?.takeIf { it > BigDecimal.ZERO }
+                ?.let { RiskMath.roundToTick(it, existing.tickSize).min(roundedLtp) }
+                ?: existing.dayLow.min(roundedLtp)
+            val direction = roundedLtp.compareTo(existing.ltp)
+            val updatedSpark = if (direction != 0) {
+                (existing.sparkline + roundedLtp).takeLast(24)
+            } else {
+                existing.sparkline
+            }
+            val updated = existing.copy(
+                ltp = roundedLtp,
+                previousClose = roundedPrev,
+                dayHigh = roundedHigh,
+                dayLow = roundedLow,
+                volume = tick.volume ?: existing.volume,
+                sparkline = updatedSpark,
+                lastTickDirection = if (direction != 0) direction else existing.lastTickDirection
+            )
+            instrumentCache[clean] = updated
+            liveSyncedSymbols.add(clean)
+            dirtySymbols.add(clean)
+            simulatedFeed.updatePublicAnchor(clean, roundedLtp)
+            feedFactory.updateSimulatedPublicAnchor(clean, roundedLtp)
+            changed = true
+        }
+        if (changed) {
+            publishInstrumentsSnapshot()
+        }
     }
 
     companion object {
         private const val TAG = "MarketDataRepository"
+        private const val UI_SNAPSHOT_INTERVAL_MS = 350L
+        private const val DB_FLUSH_INTERVAL_MS = 3_000L
+        private const val HEALTH_REFRESH_MIN_INTERVAL_MS = 1_000L
 
         /**
          * Pure per-segment tick routing & safety predicate:

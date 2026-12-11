@@ -15,6 +15,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
+import androidx.core.graphics.toColorInt
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -391,7 +392,7 @@ private fun LightweightChartWebViewSurface(
                 )
                 // Painted before the page loads, so the first frame is the chart background rather
                 // than a white or black flash.
-                setBackgroundColor(android.graphics.Color.parseColor(background))
+                setBackgroundColor(background.toColorInt())
                 isFocusable = true
                 isFocusableInTouchMode = true
                 isClickable = true

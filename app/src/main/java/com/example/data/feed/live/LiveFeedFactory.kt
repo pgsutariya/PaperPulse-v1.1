@@ -28,6 +28,7 @@ data class FeedInstanceBundle(
 interface LiveFeedFactory {
     fun create(feedType: FeedType, simulatedTickIntervalMs: Long): FeedInstanceBundle
     fun getAngelOneFeed(): AngelOnePriceFeed? = null
+    fun updateSimulatedPublicAnchor(symbol: String, price: BigDecimal) = Unit
 }
 
 /**
@@ -126,6 +127,10 @@ class DefaultLiveFeedFactory private constructor(
     private val sharedSlots = ConcurrentHashMap<FeedType, SharedFeedSlot>()
 
     override fun getAngelOneFeed(): AngelOnePriceFeed = singletonAngelOneFeed
+
+    override fun updateSimulatedPublicAnchor(symbol: String, price: BigDecimal) {
+        (sharedSlots[FeedType.SIMULATED]?.delegate as? SimulatedFeed)?.updatePublicAnchor(symbol, price)
+    }
 
     override fun create(feedType: FeedType, simulatedTickIntervalMs: Long): FeedInstanceBundle {
         return when (feedType) {

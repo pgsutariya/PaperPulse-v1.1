@@ -52,7 +52,7 @@ class TradingCalculatorsTest {
         assertEquals(90.0, r.average, eps)
         assertEquals(1800.0, r.invested, eps)
         assertTrue(r.averaging!!.possible)
-        assertEquals(7L, r.averaging!!.shares)
+        assertEquals(7L, r.averaging.shares)
         assertFalse(ok(TradingCalculators.stockAverage(listOf(Buy(100.0, 1.0)), 110.0, 90.0)).averaging!!.possible)
     }
 

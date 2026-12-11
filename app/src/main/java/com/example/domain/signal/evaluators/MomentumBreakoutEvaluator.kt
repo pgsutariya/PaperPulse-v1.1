@@ -98,8 +98,8 @@ class MomentumBreakoutEvaluator : StrategyEvaluator {
 
         val reasons = listOf(
             "10 SMA ${if (isLong) "above" else "below"} 30 SMA trend filter on ${tf.label}",
-            "Breakout ${if (isLong) "above 10-bar high (${String.format("%.2f", swingHigh)})" else "below 10-bar low (${String.format("%.2f", swingLow)})"}",
-            "Momentum candle (${(bodyRatio * 100).toInt()}% body) • Volume ${String.format("%.2f", volRatio)}× avg • RSI(14) ${String.format("%.1f", rsi)}",
+            "Breakout ${if (isLong) "above 10-bar high (${String.format(java.util.Locale.US, "%.2f", swingHigh)})" else "below 10-bar low (${String.format(java.util.Locale.US, "%.2f", swingLow)})"}",
+            "Momentum candle (${(bodyRatio * 100).toInt()}% body) • Volume ${String.format(java.util.Locale.US, "%.2f", volRatio)}× avg • RSI(14) ${String.format(java.util.Locale.US, "%.1f", rsi)}",
             "1:2 R:R profit target • Use Trailing SL to lock gains"
         )
 

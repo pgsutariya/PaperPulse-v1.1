@@ -192,7 +192,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -242,6 +244,7 @@ class MainShellViewModel @Inject constructor(
 
     val marketSentiment: StateFlow<MarketSentimentSnapshot> = marketIntelligenceRepository.stocks
         .map { stocks -> MarketSentimentCalculator.compute(stocks) }
+        .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -252,12 +255,15 @@ class MainShellViewModel @Inject constructor(
     val sentimentSyncLabel: StateFlow<String> = marketIntelligenceRepository.lastSyncLabel
 
     init {
-        viewModelScope.launch {
-            marketDataRepository.instruments.collect { liveList ->
-                if (liveList.isNotEmpty()) {
-                    marketIntelligenceRepository.mergeWatchlistInstruments(liveList)
+        viewModelScope.launch(Dispatchers.Default) {
+            marketDataRepository.instruments
+                .conflate()
+                .collect { liveList ->
+                    if (liveList.isNotEmpty()) {
+                        marketIntelligenceRepository.mergeWatchlistInstruments(liveList)
+                        delay(2_500L)
+                    }
                 }
-            }
         }
     }
 
@@ -277,7 +283,10 @@ class MainShellViewModel @Inject constructor(
             openPositionsCount = positions.size,
             pendingOrdersCount = orders.count { it.status == OrderStatus.PENDING },
             activeSignalsCount = signals.size,
-            openSetupsCount = openSetups.count { it.tier == com.example.domain.score.SetupTier.SNIPER }
+            openSetupsCount = openSetups.count {
+                it.tier == com.example.domain.score.SetupTier.SNIPER ||
+                    it.tier == com.example.domain.score.SetupTier.HERO_ZERO
+            }
         )
     }.stateIn(
         scope = viewModelScope,

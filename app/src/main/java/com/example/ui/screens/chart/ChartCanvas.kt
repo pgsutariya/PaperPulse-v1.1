@@ -1,6 +1,7 @@
 package com.example.ui.screens.chart
 
 import androidx.compose.foundation.Canvas
+import androidx.core.graphics.toColorInt
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.runtime.Composable
@@ -1322,7 +1323,7 @@ fun PriceChartCanvas(
             if (tLine.price.isFinite() && tLine.price > 0.0) {
                 val ty = yOf(tLine.price)
                 if (ty in (topHudH + 2f)..(plotBottom - 2f)) {
-                    val lineCol = runCatching { Color(android.graphics.Color.parseColor(tLine.colorHex)) }
+                    val lineCol = runCatching { Color(tLine.colorHex.toColorInt()) }
                         .getOrDefault(palette.primary)
                     hLine(ty, 0f, chartW, lineCol, width = tLine.lineWidth, dashed = tLine.dashed)
                     val badgeW = (tLine.label.length * 5.6f + 12f).coerceIn(48f, chartW * 0.65f)

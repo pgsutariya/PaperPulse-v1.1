@@ -272,8 +272,8 @@ private fun EmptyNote(text: String) {
     )
 }
 
-private fun pct(v: Double): String = String.format("%.1f%%", v * 100)
-private fun signed(v: Double): String = (if (v >= 0) "+" else "") + String.format("%.2f", v)
+private fun pct(v: Double): String = String.format(java.util.Locale.US, "%.1f%%", v * 100)
+private fun signed(v: Double): String = (if (v >= 0) "+" else "") + String.format(java.util.Locale.US, "%.2f", v)
 private fun money(v: BigDecimal): String =
     "₹" + v.setScale(2, RoundingMode.HALF_UP).toPlainString()
 
@@ -418,7 +418,7 @@ private fun ScannerPane(
                 StatRow("Last price", money(row.ltp))
                 StatRow(
                     "RSI 14 (daily)",
-                    row.scan.rsi?.let { String.format("%.1f", it) } ?: "—",
+                    row.scan.rsi?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "—",
                     when {
                         row.scan.rsi == null -> Color.Unspecified
                         row.scan.rsi < 30.0 -> colors.bullish
@@ -465,15 +465,15 @@ private fun ScannerPane(
                 } else {
                     StatRow(
                         "Opening-range breakout",
-                        "bar ${breakout.barIndex} @ " + String.format("%.2f", breakout.price),
+                        "bar ${breakout.barIndex} @ " + String.format(java.util.Locale.US, "%.2f", breakout.price),
                         colors.bullish
                     )
                     StatRow(
                         "Over the range high by",
-                        String.format("%.2f%%", breakout.pctOver)
+                        String.format(java.util.Locale.US, "%.2f%%", breakout.pctOver)
                     )
                     breakout.volumeMultiple?.let {
-                        StatRow("Volume vs range average", String.format("%.2f×", it))
+                        StatRow("Volume vs range average", String.format(java.util.Locale.US, "%.2f×", it))
                     }
                 }
 
@@ -493,7 +493,7 @@ private fun ScannerPane(
                     val netSign = if (amd.profile.netDelta >= 0.0) "+" else ""
                     StatRow(
                         "POC / Delta Flow",
-                        "${String.format("%.2f", amd.profile.pocPrice)} • Δ $netSign${String.format("%.0f", amd.profile.netDelta)} (${amd.deltaDataLabel})",
+                        "${String.format(java.util.Locale.US, "%.2f", amd.profile.pocPrice)} • Δ $netSign${String.format(java.util.Locale.US, "%.0f", amd.profile.netDelta)} (${amd.deltaDataLabel})",
                         if (amd.profile.netDelta >= 0.0) colors.bullish else colors.bearish
                     )
                     if (row.isDeltaVetoed && !state.workbench.deltaValidationAtPocRetest) {
@@ -669,11 +669,11 @@ private fun SimulatorPane(
                         signed(mc.averageR) + "R",
                         if (mc.averageR >= 0) colors.bullish else colors.bearish
                     )
-                    StatRow("Target is worth", String.format("%.2fR", mc.rAtTarget))
-                    StatRow("Close, median", String.format("%.2f", mc.medianClose))
+                    StatRow("Target is worth", String.format(java.util.Locale.US, "%.2fR", mc.rAtTarget))
+                    StatRow("Close, median", String.format(java.util.Locale.US, "%.2f", mc.medianClose))
                     StatRow(
                         "Close, 5th to 95th",
-                        String.format("%.2f – %.2f", mc.p5Close, mc.p95Close)
+                        String.format(java.util.Locale.US, "%.2f – %.2f", mc.p5Close, mc.p95Close)
                     )
                 }
             }

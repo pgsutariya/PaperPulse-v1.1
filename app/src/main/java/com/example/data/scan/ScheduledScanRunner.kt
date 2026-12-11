@@ -386,7 +386,7 @@ class ScheduledScanRunner @Inject constructor(
                 dayLow = day?.low,
                 dayOpen = day?.open,
                 proposals = if (blackout == null) {
-                    ChainTierProposals.proposeAll(score = score, segment = segment)
+                    ChainTierProposals.proposeAll(score = score, segment = segment, nowMillis = nowMillis)
                 } else {
                     emptyMap()
                 }
@@ -479,8 +479,8 @@ class ScheduledScanRunner @Inject constructor(
                     "Booked at ${fmt(event.price)} (${rMultiple(event.r)}) · stop now ${fmt(setup.stop)}"
 
             is SetupTracker.Event.StopToCost ->
-                "$head: stop at cost" to
-                    "Moved to ${fmt(setup.trigger)} after reaching ${rMultiple(event.mfe)}"
+                "$head: SL moved to cost" to
+                    "Stop moved cost-to-cost (${fmt(setup.trigger)}) after 50% move (${rMultiple(event.mfe)})"
 
             is SetupTracker.Event.OpposingSignal ->
                 "$head: opposite signal" to

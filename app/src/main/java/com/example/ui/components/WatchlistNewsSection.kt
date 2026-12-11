@@ -1,7 +1,7 @@
 package com.example.ui.components
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -360,7 +360,7 @@ fun SearchGroundingBriefingCard(
                     onOpenSource = { src ->
                         if (MarketNewsRepository.isSafeHttpUrl(src.url)) {
                             runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(src.url)))
+                                context.startActivity(Intent(Intent.ACTION_VIEW, src.url.toUri()))
                             }
                         }
                     }

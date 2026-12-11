@@ -89,8 +89,8 @@ class Ema50RsiMacdEvaluator : StrategyEvaluator {
         fun bd(v: Double): BigDecimal = BigDecimal.valueOf(v).setScale(scale, RoundingMode.HALF_UP)
 
         val reasons = listOf(
-            "Price ${if (isLong) "above" else "below"} 50 EMA (${String.format("%.2f", e50)}) on ${tf.label}",
-            "RSI(14) at ${String.format("%.1f", rsi)} inside optimal ${if (isLong) "50–70" else "30–50"} trend momentum band",
+            "Price ${if (isLong) "above" else "below"} 50 EMA (${String.format(java.util.Locale.US, "%.2f", e50)}) on ${tf.label}",
+            "RSI(14) at ${String.format(java.util.Locale.US, "%.1f", rsi)} inside optimal ${if (isLong) "50–70" else "30–50"} trend momentum band",
             "MACD(12,26,9) ${if (isLong) "bullish" else "bearish"} signal crossover${if (zeroLineBonus) " with zero-line confirmation" else ""}",
             "Swing-structure SL • T1 = 1.5R, T2 = 2.0R"
         )

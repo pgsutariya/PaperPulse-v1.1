@@ -110,8 +110,8 @@ class AsrTradingEvaluator : StrategyEvaluator {
         fun bd(v: Double): BigDecimal = BigDecimal.valueOf(v).setScale(scale, RoundingMode.HALF_UP)
 
         val reasons = listOf(
-            "$setupLabel at auto-detected ASR zone ${String.format("%.2f", anchorZone.price)} (${anchorZone.touches} swing touches)",
-            "Timeframe ${tf.label} • Volume ${String.format("%.2f", volRatio)}× 20-bar avg",
+            "$setupLabel at auto-detected ASR zone ${String.format(java.util.Locale.US, "%.2f", anchorZone.price)} (${anchorZone.touches} swing touches)",
+            "Timeframe ${tf.label} • Volume ${String.format(java.util.Locale.US, "%.2f", volRatio)}× 20-bar avg",
             "SL protected outside ASR liquidity zone • T1 = 1.6R, T2 = 2.6R"
         )
 

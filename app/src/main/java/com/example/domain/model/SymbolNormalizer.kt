@@ -72,7 +72,7 @@ object SymbolNormalizer {
      * the symbol then fails to resolve and gets reported as unknown, which is the truthful outcome.
      */
     fun splitVenue(raw: String): VenueQualified {
-        val upper = raw.trim().removePrefix("﻿").trim().uppercase(Locale.US)
+        val upper = raw.trim().removePrefix("\uFEFF").trim().uppercase(Locale.US)
         if (upper.isEmpty()) return VenueQualified(null, "")
 
         var venue: String? = null

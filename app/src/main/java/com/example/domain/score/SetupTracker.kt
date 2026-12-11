@@ -474,8 +474,8 @@ object SetupTracker {
             }
         }
 
+        val favouredExtreme = if (long) hi else lo
         if (!justTriggered) {
-            val favouredExtreme = if (long) hi else lo
             val adverseExtreme = if (long) lo else hi
             su = su.copy(
                 mfe = round2(max(su.mfe, su.rAt(favouredExtreme))),
@@ -492,7 +492,10 @@ object SetupTracker {
                 }
             }
             if (favoured(su.target1)) {
-                su = su.copy(status = SetupStatus.AT_T1, t1AtMillis = nowMillis, stop = su.trigger)
+                val bestOnT1 = if (long) max(su.target1, hi) else min(su.target1, lo)
+                val mfeAtT1 = round2(max(su.mfe, su.rAt(bestOnT1)))
+                val atT1Base = su.copy(status = SetupStatus.AT_T1, t1AtMillis = nowMillis, mfe = mfeAtT1)
+                su = atT1Base.copy(stop = trailedStopAfterT1(atT1Base, bestOnT1))
                 events += Event.TargetBooked(su, 1, su.target1, su.rAt(su.target1))
                 if (!justTriggered && against(su.trigger)) {
                     return closing(
@@ -501,41 +504,67 @@ object SetupTracker {
                         "T1 and the entry touched in the same interval — worst case assumed"
                     )
                 }
-                return ladderFromT1(su, events, nowMillis) { favoured(it) }
+                return ladderFromT1(su, events, nowMillis, bestOnT1) { favoured(it) }
             }
-            val breakEven = policy.breakEvenAtR
-            if (breakEven != null && !justTriggered && su.breakEvenAtMillis == null && su.mfe >= breakEven) {
-                // Takes effect from the NEXT run: the order of moves inside this interval is unknown,
-                // so the stop cannot be credited with a fill it may not have had.
-                su = su.copy(stop = su.trigger, breakEvenAtMillis = nowMillis)
-                events += Event.StopToCost(su, su.mfe)
+            if (!justTriggered && su.breakEvenAtMillis == null) {
+                val t1R = su.rAt(su.target1)
+                val bestT1Progress = max(
+                    su.target1ProgressAt(favouredExtreme),
+                    if (t1R > 1e-9) su.mfe / t1R else 0.0
+                )
+                if (policy.shouldMoveStopToCost(mfeR = su.mfe, target1Progress = bestT1Progress)) {
+                    // Takes effect from the NEXT run: the order of moves inside this interval is unknown,
+                    // so the stop cannot be credited with a fill it may not have had.
+                    su = su.copy(stop = su.trigger, breakEvenAtMillis = nowMillis)
+                    events += Event.StopToCost(su, su.mfe)
+                }
             }
             return Step(su, events, null)
         }
 
         if (su.status == SetupStatus.AT_T1) {
-            if (against(su.stop)) return closing(SetupStatus.STOPPED_AT_COST, fillPrice(su.stop))
-            return ladderFromT1(su, events, nowMillis) { favoured(it) }
+            if (against(su.stop)) {
+                return closing(
+                    SetupStatus.STOPPED_AT_COST,
+                    fillPrice(su.stop),
+                    "remainder stopped on 0.5R trailing stop"
+                )
+            }
+            return ladderFromT1(su, events, nowMillis, favouredExtreme) { favoured(it) }
         }
 
         if (su.status == SetupStatus.AT_T2) {
-            if (against(su.stop)) return closing(SetupStatus.STOPPED_AT_T1, fillPrice(su.stop))
+            if (against(su.stop)) {
+                return closing(
+                    SetupStatus.STOPPED_AT_T1,
+                    fillPrice(su.stop),
+                    "runner stopped on 0.5R trailing stop"
+                )
+            }
             if (favoured(su.target3)) return closing(SetupStatus.WIN, su.target3)
+            su = su.copy(stop = trailedStopAfterT1(su, favouredExtreme))
+            return Step(su, events, null)
         }
 
         return Step(su, events, null)
     }
 
-    /** Books T2 and then T3 if the interval reached them. */
+    /**
+     * Books T2 and then T3 if the interval reached them, while trailing the protective stop
+     * [POST_T1_TRAIL_R] (0.5R) behind the best price reached (never loosening, and never worse
+     * than entry after T1 or T1 after T2).
+     */
     private fun ladderFromT1(
         setup: TrackedSetup,
         events: MutableList<Event>,
         nowMillis: Long,
+        bestPrice: Double,
         favoured: (Double) -> Boolean
     ): Step {
-        var su = setup
+        var su = setup.copy(stop = trailedStopAfterT1(setup, bestPrice))
         if (!favoured(su.target2)) return Step(su, events, null)
-        su = su.copy(status = SetupStatus.AT_T2, t2AtMillis = nowMillis, stop = su.target1)
+        val atT2 = su.copy(status = SetupStatus.AT_T2, t2AtMillis = nowMillis)
+        su = atT2.copy(stop = trailedStopAfterT1(atT2, bestPrice))
         events += Event.TargetBooked(su, 2, su.target2, su.rAt(su.target2))
         if (!favoured(su.target3)) return Step(su, events, null)
         return Step(su, events, closeSetup(su, SetupStatus.WIN, nowMillis, su.target3, ""))
@@ -619,7 +648,7 @@ object SetupTracker {
         }
 
         if (su.status == SetupStatus.WAITING) {
-            if (su.expiryDay && now >= times.entryCutoffOnExpiry) {
+            if (su.expiryDay && policy.expireAtExpiryCutoff && now >= times.entryCutoffOnExpiry) {
                 return closing(SetupStatus.EXPIRED, null, "expiry day — too late to enter")
             }
             val touched = su.touchedAtMillis
@@ -698,9 +727,18 @@ object SetupTracker {
         val points = round(setup.resultR * setup.riskDistance).toInt()
         val what = when (setup.status) {
             SetupStatus.WIN -> "T3 hit — win"
-            SetupStatus.STOPPED_AT_T1 -> "Runner stopped at T1"
-            SetupStatus.STOPPED_AT_COST ->
-                if (setup.t1AtMillis == null) "Stopped at cost" else "Remainder stopped at the entry"
+            SetupStatus.STOPPED_AT_T1 ->
+                if (setup.exitPrice != null && setup.direction * (setup.exitPrice - setup.target1) > 1e-6) {
+                    "Runner stopped on 0.5R trail"
+                } else {
+                    "Runner stopped at T1"
+                }
+            SetupStatus.STOPPED_AT_COST -> when {
+                setup.t1AtMillis == null -> "Stopped at cost"
+                setup.exitPrice != null && setup.direction * (setup.exitPrice - setup.trigger) > 1e-6 ->
+                    "Remainder stopped on 0.5R trail"
+                else -> "Remainder stopped at the entry"
+            }
             SetupStatus.LOSS -> "Stop hit — loss"
             SetupStatus.TIME -> "Time exit"
             SetupStatus.EXPIRED -> "Expired"
@@ -742,6 +780,31 @@ object SetupTracker {
         }
         return Tally(wins, losses, scratches, round2(triggered.sumOf { it.resultR }))
     }
+
+    /** Distance behind best price (in R multiples) for the post-T1 trailing stop across all tiers. */
+    const val POST_T1_TRAIL_R: Double = 0.5
+
+    /**
+     * Computes the post-T1 trailing stop placed [POST_T1_TRAIL_R] (0.5R) behind the best favourable
+     * price reached so far. Never loosens [TrackedSetup.stop], and never sits worse than entry
+     * after T1 (or T1 after T2).
+     */
+    internal fun trailedStopAfterT1(setup: TrackedSetup, bestPrice: Double): Double {
+        val bestFromMfe = setup.trigger + setup.direction * setup.mfe * setup.riskDistance
+        val peak = tighterStop(bestPrice, bestFromMfe, setup.direction)
+        val trailDist = POST_T1_TRAIL_R * setup.riskDistance
+        val candidate = round2(peak - setup.direction * trailDist)
+        val floor = if (setup.t2AtMillis != null) {
+            tighterStop(setup.trigger, setup.target1, setup.direction)
+        } else {
+            setup.trigger
+        }
+        val withFloor = tighterStop(candidate, floor, setup.direction)
+        return tighterStop(setup.stop, withFloor, setup.direction)
+    }
+
+    private fun tighterStop(a: Double, b: Double, direction: Int): Double =
+        if (direction > 0) max(a, b) else min(a, b)
 
     private fun round2(x: Double): Double = round(x * 100.0) / 100.0
 

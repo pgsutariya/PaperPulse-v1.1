@@ -3,6 +3,7 @@ package com.example.data.ai
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Looper
+import androidx.core.content.edit
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -206,16 +207,16 @@ class SecureAiConfigStore @Inject constructor(
         )
         _config.value = sanitized
         val persistBlock = {
-            prefs.edit()
-                .putString(KEY_PROVIDER, sanitized.provider.name)
-                .putString(KEY_API_KEY, sanitized.apiKey)
-                .putString(KEY_MODEL, sanitized.modelName)
-                .putString(KEY_BASE_URL, sanitized.customBaseUrl)
-                .putBoolean(KEY_AUTO_CONNECT, sanitized.autoConnect)
-                .putString(keyForProvider(sanitized.provider), sanitized.apiKey)
-                .putString(modelForProvider(sanitized.provider), sanitized.modelName)
-                .putString(baseUrlForProvider(sanitized.provider), sanitized.customBaseUrl)
-                .apply()
+            prefs.edit {
+                putString(KEY_PROVIDER, sanitized.provider.name)
+                putString(KEY_API_KEY, sanitized.apiKey)
+                putString(KEY_MODEL, sanitized.modelName)
+                putString(KEY_BASE_URL, sanitized.customBaseUrl)
+                putBoolean(KEY_AUTO_CONNECT, sanitized.autoConnect)
+                putString(keyForProvider(sanitized.provider), sanitized.apiKey)
+                putString(modelForProvider(sanitized.provider), sanitized.modelName)
+                putString(baseUrlForProvider(sanitized.provider), sanitized.customBaseUrl)
+            }
         }
         val isMainThread = runCatching {
             val main = Looper.getMainLooper()

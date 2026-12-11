@@ -98,7 +98,7 @@ class SetupBoardTest {
         assertEquals(80, row.hitRatePercent)
         assertEquals(-0.2, row.expectancyR!!, 1e-9)
         assertTrue("the hit rate flatters it", row.hitRatePercent!! > 50)
-        assertTrue("expectancy tells the truth", row.expectancyR!! < 0.0)
+        assertTrue("expectancy tells the truth", row.expectancyR < 0.0)
         assertEquals(-1.0, row.tally.netR, 1e-9)
     }
 

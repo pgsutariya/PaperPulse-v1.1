@@ -153,5 +153,5 @@ object MetricScreener {
     }
 
     private fun fmt(v: Double): String =
-        if (v == v.toLong().toDouble()) v.toLong().toString() else String.format("%.2f", v)
+        if (v == v.toLong().toDouble()) v.toLong().toString() else String.format(java.util.Locale.US, "%.2f", v)
 }

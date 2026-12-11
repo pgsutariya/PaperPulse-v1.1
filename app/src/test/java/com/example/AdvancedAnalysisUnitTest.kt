@@ -108,9 +108,9 @@ class AdvancedAnalysisUnitTest {
         assertEquals(108.3, setup.entry!!, 1e-6)
         val sl = setup.stopLoss!!
         assertTrue("SL must sit below the retest swing low (105.3)", sl < 105.3)
-        val risk = setup.entry!! - sl
+        val risk = setup.entry - sl
         assertEquals(9, setup.targets.size)
-        assertEquals(setup.entry!! + 2.0 * risk, setup.targets.first { it.ratio == 2.0 }.price, 1e-6)
+        assertEquals(setup.entry + 2.0 * risk, setup.targets.first { it.ratio == 2.0 }.price, 1e-6)
     }
 
     @Test

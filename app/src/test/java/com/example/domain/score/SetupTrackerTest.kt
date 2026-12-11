@@ -138,35 +138,126 @@ class SetupTrackerTest {
     }
 
     @Test
-    fun `T1 then a drift back to the entry is a profit, not a scratch`() {
+    fun `T1 trails the stop 0_5R behind the best price instead of sitting at entry`() {
         var state = armedScalp()
+        // Entry 100, stop 98 (1R = 2, 0.5R = 1), T1 104. High reaches 104.5 -> trail stop = 104.5 - 1.0 = 103.5.
         state = run(state, at(10, 5), bar(high = 104.5, low = 99.5), SetupTier.SCALP to longProposal()).state
 
         val open = state.tier(SetupTier.SCALP).open!!
         assertEquals(SetupStatus.AT_T1, open.status)
-        assertEquals("the stop follows T1 up to the entry", 100.0, open.stop, 1e-9)
+        assertEquals("the stop trails 0.5R behind the 104.5 high", 103.5, open.stop, 1e-9)
 
-        val update = run(state, at(10, 10), bar(high = 102.0, low = 99.9), SetupTier.SCALP to longProposal())
+        val update = run(state, at(10, 10), bar(high = 104.0, low = 103.0), SetupTier.SCALP to longProposal())
         val closed = update.closed.single()
         assertEquals(SetupStatus.STOPPED_AT_COST, closed.status)
-        // Half the position was booked two R up; only the remainder came back to cost.
-        assertEquals(1.0, closed.resultR, 1e-9)
+        assertEquals(103.5, closed.exitPrice!!, 1e-9)
+        // Half booked at T1 (+2.0R), remainder exited on 0.5R trail at 103.5 (+1.75R) -> 1.875 rounded to 1.88R.
+        assertEquals(1.88, closed.resultR, 1e-9)
+        assertTrue(SetupTracker.headline(closed).contains("0.5R trail"))
     }
 
     @Test
-    fun `T2 then a stop at T1 still banks most of the move`() {
+    fun `T2 keeps trailing 0_5R behind the best price while T3 stays the final target`() {
         var state = armedScalp()
+        // High reaches 106.5 (past T2=106, below T3=108) -> trail stop = 106.5 - 1.0 = 105.5 (tighter than T1=104).
         state = run(state, at(10, 5), bar(high = 106.5, low = 99.5), SetupTier.SCALP to longProposal()).state
 
         val open = state.tier(SetupTier.SCALP).open!!
         assertEquals(SetupStatus.AT_T2, open.status)
-        assertEquals("the stop follows T2 up to T1", 104.0, open.stop, 1e-9)
+        assertEquals("the stop trails 0.5R behind 106.5", 105.5, open.stop, 1e-9)
 
+        // Pullback hits the 105.5 trailing stop -> locks more profit than sitting at T1 (104.0).
         val update = run(state, at(10, 10), bar(high = 107.0, low = 103.5), SetupTier.SCALP to longProposal())
         val closed = update.closed.single()
         assertEquals(SetupStatus.STOPPED_AT_T1, closed.status)
-        assertEquals(0.5 * 2.0 + 0.25 * 3.0 + 0.25 * 2.0, closed.resultR, 1e-9)
-        assertEquals(2.25, closed.resultR, 1e-9)
+        assertEquals(105.5, closed.exitPrice!!, 1e-9)
+        // 0.5*2.0 + 0.25*3.0 + 0.25*2.75 = 2.4375 -> 2.44R.
+        assertEquals(2.44, closed.resultR, 1e-9)
+        assertTrue(SetupTracker.headline(closed).contains("0.5R trail"))
+    }
+
+    @Test
+    fun `all tiers trail 0_5R behind best price after T1, never loosen, and keep T2 and T3 as targets`() {
+        val base = longProposal()
+        for (tier in SetupTier.ordered) {
+            // Confirm/arm across every tier including TRADE/INTRADAY/SNIPER/SWING/HERO_ZERO.
+            val proposal = if (tier == SetupTier.HERO_ZERO) base.copy(expiryDay = true) else base
+            var state = fresh("NIFTY-${tier.name}")
+            state = run(state, at(10, 0), bar(99.6, 99.4), tier to proposal).state
+            if (state.tier(tier).open == null) {
+                state = run(state, at(10, 6), bar(99.6, 99.4), tier to proposal).state
+            }
+            assertNotNull("Tier $tier should be armed", state.tier(tier).open)
+
+            // Trigger + hit T1 (high 104.4 -> trail stop = 103.4).
+            state = run(state, at(10, 10), bar(high = 104.4, low = 99.8), tier to proposal).state
+            var open = state.tier(tier).open!!
+            assertEquals("Tier $tier should be AT_T1", SetupStatus.AT_T1, open.status)
+            assertEquals("Tier $tier initial post-T1 trail", 103.4, open.stop, 1e-9)
+
+            // Higher high 105.6 before T2 -> trail tightens to 104.6.
+            state = run(state, at(10, 14), bar(high = 105.6, low = 104.0), tier to proposal).state
+            open = state.tier(tier).open!!
+            assertEquals(SetupStatus.AT_T1, open.status)
+            assertEquals("Tier $tier trail advances with best price", 104.6, open.stop, 1e-9)
+
+            // Shallow pullback (high 105.2, low 104.8) -> trail must NEVER loosen.
+            state = run(state, at(10, 18), bar(high = 105.2, low = 104.8), tier to proposal).state
+            open = state.tier(tier).open!!
+            assertEquals("Tier $tier trail never loosens", 104.6, open.stop, 1e-9)
+
+            // Hits T2 (high 107.2, low 105.0) -> status AT_T2, trail = 106.2; T3 (108.0) still target.
+            state = run(state, at(10, 22), bar(high = 107.2, low = 105.0), tier to proposal).state
+            open = state.tier(tier).open!!
+            assertEquals("Tier $tier books T2", SetupStatus.AT_T2, open.status)
+            assertEquals("Tier $tier trail advances past T2", 106.2, open.stop, 1e-9)
+
+            // Hits T3 (108.0) -> WIN!
+            val winUpdate = run(state, at(10, 26), bar(high = 108.4, low = 106.8), tier to proposal)
+            val closed = winUpdate.closed.single()
+            assertEquals("Tier $tier wins at T3", SetupStatus.WIN, closed.status)
+            assertEquals(108.0, closed.exitPrice!!, 1e-9)
+            assertEquals(2.75, closed.resultR, 1e-9)
+        }
+    }
+
+    @Test
+    fun `short trades trail 0_5R above best low after T1 and keep entry floor for tight T1`() {
+        // Short: entry 100, stop 102 (1R = 2, 0.5R = 1), T1 96, T2 94, T3 92.
+        var state = run(fresh(), at(10, 0), bar(100.4, 100.2), SetupTier.SCALP to longProposal(direction = -1)).state
+        state = run(state, at(10, 5), bar(high = 100.2, low = 95.4), SetupTier.SCALP to longProposal(direction = -1)).state
+        var open = state.tier(SetupTier.SCALP).open!!
+        assertEquals(SetupStatus.AT_T1, open.status)
+        assertEquals("short trail sits 0.5R above 95.4 low", 96.4, open.stop, 1e-9)
+
+        // Drops further to 94.6 (below T1, above T2) -> stop tightens to 95.6.
+        state = run(state, at(10, 10), bar(high = 96.0, low = 94.6), SetupTier.SCALP to longProposal(direction = -1)).state
+        open = state.tier(SetupTier.SCALP).open!!
+        assertEquals(95.6, open.stop, 1e-9)
+
+        // Bounce hits 95.6 trailing stop -> exits with positive remainder profit.
+        val closed = run(state, at(10, 15), bar(high = 96.2, low = 95.0), SetupTier.SCALP to longProposal(direction = -1))
+            .closed.single()
+        assertEquals(SetupStatus.STOPPED_AT_COST, closed.status)
+        assertEquals(95.6, closed.exitPrice!!, 1e-9)
+        // rAt(T1=96)=2.0, rAt(95.6)=2.2 -> 0.5*2.0 + 0.5*2.2 = 2.10R.
+        assertEquals(2.1, closed.resultR, 1e-9)
+
+        // Tight T1 (< 0.5R from entry): stop must still floor at entry (100.0) rather than sitting behind entry.
+        val tight = SetupTracker.Proposal(
+            direction = 1,
+            label = "BUY tight T1",
+            trigger = 100.0,
+            stop = 96.0,   // 1R = 4, 0.5R = 2
+            target1 = 101.0, // only +0.25R
+            target2 = 104.0,
+            target3 = 108.0
+        )
+        var tightState = run(fresh("TIGHT"), at(10, 0), bar(99.6, 99.4), SetupTier.SCALP to tight).state
+        tightState = run(tightState, at(10, 5), bar(high = 101.2, low = 99.8), SetupTier.SCALP to tight).state
+        val tightOpen = tightState.tier(SetupTier.SCALP).open!!
+        assertEquals(SetupStatus.AT_T1, tightOpen.status)
+        assertEquals("tight T1 still floors stop at entry", 100.0, tightOpen.stop, 1e-9)
     }
 
     // ------------------------------------------------------------------ ambiguous intervals
@@ -249,6 +340,82 @@ class SetupTrackerTest {
         val closed = update.closed.single()
         assertEquals(SetupStatus.STOPPED_AT_COST, closed.status)
         assertEquals(0.0, closed.resultR, 1e-9)
+    }
+
+    @Test
+    fun `a swing that moves 50 percent toward T1 moves its stop to cost and exits at breakeven`() {
+        // Typical Data Dash Swing geometry: entry 24500, stop 24350 (1R = 150), T1 24640 (0.93R).
+        // 50% progress to T1 is 24570 (+0.47R).
+        val swingProposal = SetupTracker.Proposal(
+            direction = 1,
+            label = "BUY F&O cycle swing · 3d DTE",
+            trigger = 24_500.0,
+            stop = 24_350.0,
+            target1 = 24_640.0,
+            target2 = 24_745.0,
+            target3 = 24_850.0,
+            entryType = EntryType.LIMIT
+        )
+        var state = fresh("CHAIN:NIFTY")
+        state = run(state, at(15, 20), bar(24_560.0, 24_540.0), SetupTier.SWING to swingProposal).state
+        assertEquals(SetupStatus.WAITING, state.tier(SetupTier.SWING).open!!.status)
+
+        // Next session: pulls back to limit entry 24500 and fills.
+        state = run(state, at(9, 20, day = 19), bar(24_550.0, 24_490.0), SetupTier.SWING to swingProposal).state
+        var open = state.tier(SetupTier.SWING).open!!
+        assertEquals(SetupStatus.ACTIVE, open.status)
+        assertEquals(24_350.0, open.stop, 1e-9)
+
+        // Moves 40% toward T1 (24556) — not yet 50%, stop remains at original SL.
+        state = run(state, at(9, 30, day = 19), bar(24_556.0, 24_510.0), SetupTier.SWING to swingProposal).state
+        open = state.tier(SetupTier.SWING).open!!
+        assertEquals(24_350.0, open.stop, 1e-9)
+        assertNull(open.breakEvenAtMillis)
+
+        // Moves 50% toward T1 (24570) — stop immediately shifts cost-to-cost (24500).
+        val moved = run(state, at(9, 40, day = 19), bar(24_570.0, 24_540.0), SetupTier.SWING to swingProposal)
+        open = moved.state.tier(SetupTier.SWING).open!!
+        assertEquals(24_500.0, open.stop, 1e-9)
+        assertNotNull(open.breakEvenAtMillis)
+        assertTrue(moved.events.any { it is SetupTracker.Event.StopToCost })
+
+        // Pulls back to entry on the next poll -> closed at cost (0.0R), avoiding a -1R loss.
+        val closedUpdate = run(moved.state, at(10, 0, day = 19), bar(24_520.0, 24_480.0), SetupTier.SWING to swingProposal)
+        val closed = closedUpdate.closed.single()
+        assertEquals(SetupStatus.STOPPED_AT_COST, closed.status)
+        assertEquals(24_500.0, closed.exitPrice!!, 1e-9)
+        assertEquals(0.0, closed.resultR, 1e-9)
+    }
+
+    @Test
+    fun `a data dash trade with T1 under 1R moves its stop to cost once it moves 50 percent toward T1`() {
+        // Short Data Dash Trade: entry 50000, stop 50200 (1R = 200), T1 49840 (0.80R).
+        // 50% progress to T1 is 49920 (+0.40R).
+        val tradeProposal = SetupTracker.Proposal(
+            direction = -1,
+            label = "SELL chain pullback · target 49600",
+            trigger = 50_000.0,
+            stop = 50_200.0,
+            target1 = 49_840.0,
+            target2 = 49_720.0,
+            target3 = 49_600.0,
+            entryType = EntryType.LIMIT
+        )
+        var state = fresh("CHAIN:BANKNIFTY")
+        state = run(state, at(10, 0), bar(49_950.0, 49_930.0), SetupTier.TRADE to tradeProposal).state
+        state = run(state, at(10, 6), bar(49_950.0, 49_930.0), SetupTier.TRADE to tradeProposal).state
+        assertEquals(SetupStatus.WAITING, state.tier(SetupTier.TRADE).open!!.status)
+
+        // Limit entry fills at 50000.
+        state = run(state, at(10, 10), bar(50_010.0, 49_940.0), SetupTier.TRADE to tradeProposal).state
+        assertEquals(SetupStatus.ACTIVE, state.tier(SetupTier.TRADE).open!!.status)
+
+        // Drops to 49920 (50% of entry-to-T1 distance, +0.40R) -> SL moves to cost (50000).
+        val moved = run(state, at(10, 15), bar(49_980.0, 49_920.0), SetupTier.TRADE to tradeProposal)
+        val open = moved.state.tier(SetupTier.TRADE).open!!
+        assertEquals(50_000.0, open.stop, 1e-9)
+        assertNotNull(open.breakEvenAtMillis)
+        assertTrue(moved.events.any { it is SetupTracker.Event.StopToCost })
     }
 
     @Test
@@ -594,9 +761,11 @@ class SetupTrackerTest {
         state = run(state, at(10, 10), bar(high = 104.5, low = 99.5), SetupTier.TRADE to longProposal()).state
         assertEquals(SetupStatus.AT_T1, state.tier(SetupTier.TRADE).open!!.status)
 
-        val update = run(state, at(15, 16), bar(high = 105.0, low = 103.5, spot = 104.5), SetupTier.TRADE to null)
+        val update = run(state, at(15, 16), bar(high = 105.0, low = 103.8, spot = 104.5), SetupTier.TRADE to null)
         assertTrue("the runner carries", update.closed.isEmpty())
-        assertEquals(SetupStatus.AT_T1, update.state.tier(SetupTier.TRADE).open!!.status)
+        val open = update.state.tier(SetupTier.TRADE).open!!
+        assertEquals(SetupStatus.AT_T1, open.status)
+        assertEquals(104.0, open.stop, 1e-9)
     }
 
     @Test
@@ -610,6 +779,34 @@ class SetupTrackerTest {
         assertEquals(SetupStatus.TIME, closed.status)
         assertTrue(closed.note.contains("max hold 45 min"))
         assertEquals(1.0, closed.resultR, 1e-9)
+    }
+
+    @Test
+    fun `a hero zero expiry setup arms past the standard expiry cutoff and squares off before close`() {
+        val heroZero = longProposal().copy(
+            label = "BUY 24650 CE Hero Zero · Wall Squeeze",
+            expiryDay = true
+        )
+        // Standard expiry cutoff is 14:45 IST, but HERO_ZERO targets final-hour / 3 PM gamma moves up to 15:10 IST.
+        var state = run(fresh("CHAIN:NIFTY"), at(14, 55), bar(99.6, 99.4), SetupTier.HERO_ZERO to heroZero).state
+        val armed = state.tier(SetupTier.HERO_ZERO).open
+        assertNotNull("HERO_ZERO must arm at 14:55 IST past the 14:45 standard expiry cutoff", armed)
+        assertEquals(SetupStatus.WAITING, armed!!.status)
+
+        // Triggers on the 3:00 PM institutional candle.
+        state = run(state, at(15, 0), bar(high = 101.5, low = 99.5, spot = 101.2), SetupTier.HERO_ZERO to heroZero).state
+        assertEquals(SetupStatus.ACTIVE, state.tier(SetupTier.HERO_ZERO).open!!.status)
+
+        // Hard square-off at 15:15 IST before exchange close.
+        val sqOff = run(state, at(15, 15), bar(high = 103.0, low = 101.5, spot = 102.0), SetupTier.HERO_ZERO to null)
+        val closed = sqOff.closed.single()
+        assertEquals(SetupStatus.TIME, closed.status)
+        assertEquals(102.0, closed.exitPrice!!, 1e-9)
+        assertEquals(1.0, closed.resultR, 1e-9)
+
+        // Will not arm past its own 20-min-before-close cutoff (15:10 IST).
+        val tooLate = run(fresh("CHAIN:NIFTY"), at(15, 12), bar(99.6, 99.4), SetupTier.HERO_ZERO to heroZero)
+        assertNull(tooLate.state.tier(SetupTier.HERO_ZERO).open)
     }
 
     // ------------------------------------------------------------------ the price interval

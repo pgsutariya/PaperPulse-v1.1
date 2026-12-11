@@ -647,10 +647,10 @@ private fun patternSetupTimingLine(setup: TrackedSetup): String = buildString {
 private fun patternStatusLabel(status: SetupStatus): String = when (status) {
     SetupStatus.WAITING -> "Waiting"
     SetupStatus.ACTIVE -> "In trade"
-    SetupStatus.AT_T1 -> "T1 booked"
-    SetupStatus.AT_T2 -> "T2 booked"
+    SetupStatus.AT_T1 -> "T1 · Trail 0.5R"
+    SetupStatus.AT_T2 -> "T2 · Trail 0.5R"
     SetupStatus.WIN -> "Win"
-    SetupStatus.STOPPED_AT_T1 -> "Stopped at T1"
+    SetupStatus.STOPPED_AT_T1 -> "Trail SL (post-T2)"
     SetupStatus.STOPPED_AT_COST -> "Stopped at cost"
     SetupStatus.LOSS -> "Loss"
     SetupStatus.TIME -> "Time exit"

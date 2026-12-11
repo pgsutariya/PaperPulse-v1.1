@@ -101,10 +101,10 @@ class IntradayOrbVwapEvaluator : StrategyEvaluator {
             }
 
             val reasons = listOf(
-                "Opening Range (${String.format("%.2f", orbLow)}–${String.format("%.2f", orbHigh)}) breakout + retest rejection",
-                "Price ${if (direction == SignalDirection.LONG) "above" else "below"} session VWAP (${String.format("%.2f", vwapCurr)})",
-                "RSI(14) confirmation at ${String.format("%.1f", rsiCurr)}",
-                "Stop at ${String.format("%.2f", slDouble)} (move SL to breakeven after T1)"
+                "Opening Range (${String.format(java.util.Locale.US, "%.2f", orbLow)}–${String.format(java.util.Locale.US, "%.2f", orbHigh)}) breakout + retest rejection",
+                "Price ${if (direction == SignalDirection.LONG) "above" else "below"} session VWAP (${String.format(java.util.Locale.US, "%.2f", vwapCurr)})",
+                "RSI(14) confirmation at ${String.format(java.util.Locale.US, "%.1f", rsiCurr)}",
+                "Stop at ${String.format(java.util.Locale.US, "%.2f", slDouble)} (move SL to breakeven after T1)"
             )
 
             val ref = context.currentLtp

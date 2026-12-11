@@ -101,6 +101,22 @@ data class TrackedSetup(
         return if (risk <= 0.0) 0.0 else direction * (price - trigger) / risk
     }
 
+    /**
+     * Signed progress of [price] from [trigger] toward [target1] (`0.5` = 50% of the move to T1,
+     * `1.0` = T1 reached).
+     */
+    fun target1ProgressAt(price: Double): Double {
+        val targetDist = abs(target1 - trigger)
+        return if (targetDist <= 1e-9) 0.0 else direction * (price - trigger) / targetDist
+    }
+
+    /** True once the live stop-loss has been moved to entry (cost-to-cost) or beyond. */
+    val isStopAtCostOrBetter: Boolean
+        get() = breakEvenAtMillis != null ||
+            t1AtMillis != null ||
+            t2AtMillis != null ||
+            (status.isTriggered && direction * (stop - trigger) >= -1e-9)
+
     /** True when [price] is at or beyond [level] in the trade's favour. */
     fun reached(level: Double, price: Double): Boolean =
         if (direction > 0) price >= level else price <= level

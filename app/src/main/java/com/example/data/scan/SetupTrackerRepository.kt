@@ -6,14 +6,18 @@ import com.example.data.local.toEntity
 import com.example.domain.analysis.SessionCalendar
 import com.example.domain.model.MarketSegment
 import com.example.domain.score.SessionTimes
+import com.example.domain.score.SetupStatus
 import com.example.domain.score.SetupTier
 import com.example.domain.score.SetupTracker
+import com.example.domain.score.TierPolicies
 import com.example.domain.score.TrackedSetup
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.max
+import kotlin.math.round
 
 /**
  * Loads the tracker's state for a symbol, advances it by one run, and writes the result back.
@@ -109,6 +113,60 @@ class SetupTrackerRepository @Inject constructor(
             state.tiers.map { (tier, tierState) -> tierState.toEntity(state.symbol, tier) }
         )
         dao.upsertSymbolState(state.toEntity())
+    }
+
+    /**
+     * Immediately trails an open [SetupStatus.ACTIVE] setup's stop-loss to cost ([TrackedSetup.trigger])
+     * when a live quote reaches the tier's break-even threshold (50% move to T1 or +0.5R for
+     * [SetupTier.TRADE] and [SetupTier.SWING]). Persists the updated stop to Room so subsequent
+     * scans and restarts preserve it.
+     */
+    suspend fun promoteStopToCostIfEligible(
+        setup: TrackedSetup,
+        livePrice: Double,
+        nowMillis: Long = System.currentTimeMillis()
+    ): TrackedSetup? {
+        if (setup.status != SetupStatus.ACTIVE || setup.breakEvenAtMillis != null || livePrice <= 0.0) {
+            return null
+        }
+        val policy = TierPolicies[setup.tier]
+        val liveR = setup.rAt(livePrice)
+        val bestR = round(max(setup.mfe, liveR) * 100.0) / 100.0
+        val t1R = setup.rAt(setup.target1)
+        val bestT1Progress = max(
+            setup.target1ProgressAt(livePrice),
+            if (t1R > 1e-9) bestR / t1R else 0.0
+        )
+        if (!policy.shouldMoveStopToCost(mfeR = bestR, target1Progress = bestT1Progress)) {
+            return null
+        }
+        val updated = setup.copy(
+            stop = setup.trigger,
+            breakEvenAtMillis = nowMillis,
+            mfe = bestR
+        )
+        dao.upsertSetups(listOf(updated.toEntity()))
+        return updated
+    }
+
+    /**
+     * Immediately advances an open [SetupStatus.AT_T1] or [SetupStatus.AT_T2] setup's trailing
+     * stop-loss to 0.5R behind [livePrice] across all tiers when live price sets a new best.
+     */
+    suspend fun trailStopAfterT1IfEligible(
+        setup: TrackedSetup,
+        livePrice: Double
+    ): TrackedSetup? {
+        if ((setup.status != SetupStatus.AT_T1 && setup.status != SetupStatus.AT_T2) || livePrice <= 0.0) {
+            return null
+        }
+        val newStop = SetupTracker.trailedStopAfterT1(setup, livePrice)
+        val tightened = setup.direction * (newStop - setup.stop) > 1e-6
+        if (!tightened) return null
+        val bestR = round(max(setup.mfe, setup.rAt(livePrice)) * 100.0) / 100.0
+        val updated = setup.copy(stop = newStop, mfe = bestR)
+        dao.upsertSetups(listOf(updated.toEntity()))
+        return updated
     }
 
     /** Drops journal entries older than [retentionDays]. */

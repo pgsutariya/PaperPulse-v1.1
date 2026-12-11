@@ -92,9 +92,9 @@ class SwingHeikinAshiEvaluator : StrategyEvaluator {
 
             val reasons = listOf(
                 "Strong ${if (direction == SignalDirection.LONG) "bullish" else "bearish"} Heikin Ashi bar (no ${if (direction == SignalDirection.LONG) "lower" else "upper"} wick)",
-                "Price & rising/falling EMA50 (${String.format("%.2f", e50Curr)}) trend aligned on ${tf.label}",
-                "RSI(14) in healthy swing zone (${String.format("%.1f", rsiCurr)})",
-                "ATR(14) volatility filter confirmed (${String.format("%.2f", atrCurr)})"
+                "Price & rising/falling EMA50 (${String.format(java.util.Locale.US, "%.2f", e50Curr)}) trend aligned on ${tf.label}",
+                "RSI(14) in healthy swing zone (${String.format(java.util.Locale.US, "%.1f", rsiCurr)})",
+                "ATR(14) volatility filter confirmed (${String.format(java.util.Locale.US, "%.2f", atrCurr)})"
             )
 
             val ref = context.currentLtp

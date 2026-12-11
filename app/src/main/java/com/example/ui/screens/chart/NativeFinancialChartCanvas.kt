@@ -2,6 +2,7 @@ package com.example.ui.screens.chart
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import androidx.core.graphics.toColorInt
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -60,7 +61,7 @@ private val AXIS_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd M
 private fun parseHexColorOr(hex: String?, fallback: Color): Color {
     if (hex.isNullOrBlank()) return fallback
     return runCatching {
-        Color(android.graphics.Color.parseColor(hex.trim()))
+        Color(hex.trim().toColorInt())
     }.getOrDefault(fallback)
 }
 
@@ -176,8 +177,8 @@ fun NativeFinancialChartCanvas(
 
     val bgColor = if (isDarkTheme) Color(0xFF0B1220) else Color(0xFFF8FAFC)
     val gridColor = if (isDarkTheme) Color(0xFF1E293B) else Color(0xFFE2E8F0)
-    val axisTextArgb = if (isDarkTheme) android.graphics.Color.parseColor("#94A3B8") else android.graphics.Color.parseColor("#475569")
-    val strongTextArgb = if (isDarkTheme) android.graphics.Color.parseColor("#F8FAFC") else android.graphics.Color.parseColor("#0F172A")
+    val axisTextArgb = if (isDarkTheme) 0xFF94A3B8.toInt() else 0xFF475569.toInt()
+    val strongTextArgb = if (isDarkTheme) 0xFFF8FAFC.toInt() else 0xFF0F172A.toInt()
     val hudBgColor = if (isDarkTheme) Color(0xDD0F172A) else Color(0xE8FFFFFF)
     val bullColor = if (isDarkTheme) Color(0xFF26A69A) else Color(0xFF0F9D82)
     val bearColor = if (isDarkTheme) Color(0xFFEF5350) else Color(0xFFE02F3F)

@@ -6,6 +6,7 @@ import com.example.domain.audio.AudioCueSettings
 import com.example.domain.audio.BreakoutVolatilityAlert
 import com.example.domain.audio.PriceBreakoutVolatilityDetector
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,8 +17,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Application-scoped monitor that watches live instrument quotes and triggers Web Audio API
- * sound alerts whenever LTP crosses intraday highs/lows or fires a rapid price volatility spike.
+ * Application-scoped monitor that watches live instrument ticks and triggers native audio
+ * alerts whenever LTP crosses intraday highs/lows or fires a rapid price volatility spike.
  */
 @Singleton
 class PriceBreakoutAudioMonitor @Inject constructor(
@@ -38,39 +39,37 @@ class PriceBreakoutAudioMonitor @Inject constructor(
     fun start() {
         if (!started.compareAndSet(false, true)) return
 
-        appScope.launch {
+        appScope.launch(Dispatchers.IO) {
             preferencesRepository.audioCueSettingsFlow.collect { settings ->
                 latestSettings = settings
             }
         }
 
-        appScope.launch {
-            marketDataRepository.instruments.collect { instruments ->
+        appScope.launch(Dispatchers.Default) {
+            marketDataRepository.ticks.collect { tick ->
                 val settings = latestSettings
-                val now = System.currentTimeMillis()
+                val now = tick.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
                 val cooldownMs = settings.breakoutCooldownSec.coerceIn(5, 600) * 1000L
 
-                for (inst in instruments) {
-                    val alerts = detector.onTick(
-                        symbol = inst.symbol,
-                        ltp = inst.ltp.toDouble(),
-                        reportedDayHigh = inst.dayHigh.toDouble(),
-                        reportedDayLow = inst.dayLow.toDouble(),
-                        timestampMs = now,
-                        volatilityThresholdPct = settings.volatilityThresholdPct,
-                        cooldownMs = cooldownMs
-                    )
-                    if (alerts.isEmpty()) continue
+                val alerts = detector.onTick(
+                    symbol = tick.symbol,
+                    ltp = tick.ltp.toDouble(),
+                    reportedDayHigh = tick.dayHigh?.toDouble() ?: 0.0,
+                    reportedDayLow = tick.dayLow?.toDouble() ?: 0.0,
+                    timestampMs = now,
+                    volatilityThresholdPct = settings.volatilityThresholdPct,
+                    cooldownMs = cooldownMs
+                )
+                if (alerts.isEmpty()) return@collect
 
-                    _recentAlerts.update { existing ->
-                        (alerts.reversed() + existing).take(12)
-                    }
+                _recentAlerts.update { existing ->
+                    (alerts.reversed() + existing).take(12)
+                }
 
-                    // Play the highest-priority triggered alert for this tick (breakout before volatility)
-                    val cueToPlay = alerts.firstOrNull { settings.shouldPlay(it.event) }
-                    if (cueToPlay != null) {
-                        audioCueEngine.playForEvent(cueToPlay.event)
-                    }
+                // Play the highest-priority triggered alert for this tick (breakout before volatility)
+                val cueToPlay = alerts.firstOrNull { settings.shouldPlay(it.event) }
+                if (cueToPlay != null) {
+                    audioCueEngine.playForEvent(cueToPlay.event)
                 }
             }
         }

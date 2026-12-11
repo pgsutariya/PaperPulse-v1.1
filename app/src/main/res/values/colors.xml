@@ -2,6 +2,4 @@
 <resources>
     <!-- Mirrors ObsidianBg in ui/theme/Color.kt; used for the pre-Compose window background. -->
     <color name="obsidian_bg">#FF0B0E14</color>
-    <color name="black">#FF000000</color>
-    <color name="white">#FFFFFFFF</color>
 </resources>

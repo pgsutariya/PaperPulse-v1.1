@@ -49,7 +49,7 @@ class LightweightChartBridgeTest {
 
         bridge.onChartClick(142.5, 88.0, 2460.75, 1738400000.0)
         assertEquals(2460.75, clicked!!.price, 1e-6)
-        assertEquals(142.5f, clicked!!.x, 1e-4f)
+        assertEquals(142.5f, clicked.x, 1e-4f)
 
         bridge.onLastPriceLabelTapped(2462.25)
         assertEquals(2462.25, tappedPrice!!, 1e-6)
@@ -59,7 +59,7 @@ class LightweightChartBridgeTest {
 
         bridge.onVisibleRangeChanged(10.0, 95.5)
         assertEquals(10.0, visibleRange!!.from, 1e-6)
-        assertEquals(95.5, visibleRange!!.to, 1e-6)
+        assertEquals(95.5, visibleRange.to, 1e-6)
 
         bridge.onChartReady()
         assertTrue(readyCalled)

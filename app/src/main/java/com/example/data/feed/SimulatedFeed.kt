@@ -73,6 +73,18 @@ class SimulatedFeed private constructor(
         }
     }
 
+    /**
+     * Synchronizes an external live quote (e.g. from Global Markets live refresh) into the
+     * simulator's live anchor so spot index prices never fight or drift from live market quotes.
+     */
+    fun updatePublicAnchor(symbol: String, price: BigDecimal) {
+        if (price <= BigDecimal.ZERO) return
+        val clean = symbol.trim().uppercase()
+        val matchedKey = universe.keys.firstOrNull { it.equals(clean, ignoreCase = true) } ?: clean
+        currentPrices[matchedKey] = price
+        publicAnchoredPrices[matchedKey] = price
+    }
+
     override fun start() {
         if (tickerJob?.isActive == true) return
         _connectionState.value = FeedConnectionState.Connected(
@@ -113,7 +125,7 @@ class SimulatedFeed private constructor(
                                 detail = "Live NSE/BSE/MCX Public Data (${quotes.size} symbols)"
                             )
                         }
-                        delay(8_000L)
+                        delay(15_000L)
                     } else {
                         // Retry quickly while waiting for universe to finish seeding
                         delay(500L)
@@ -122,13 +134,20 @@ class SimulatedFeed private constructor(
             }
         }
 
-        tickerJob = appScope.launch {
+        tickerJob = appScope.launch(Dispatchers.Default) {
             while (isActive) {
                 val now = System.currentTimeMillis()
                 universe.values.forEach { inst ->
                     val current = currentPrices[inst.symbol] ?: inst.ltp
                     val isSessionOpen = MarketClock.isMarketSessionOpen(inst.segment, inst.type, now)
                     val anchored = publicAnchoredPrices[inst.symbol]
+                    // Major spot index benchmarks anchored to real live public quotes must stay
+                    // faithful to the actual market spot price rather than adding fake random jitter
+                    // that causes Indices Spot and Global Markets to disagree.
+                    if (anchored != null && anchored > BigDecimal.ZERO && isSpotIndexBenchmark(inst.symbol)) {
+                        currentPrices[inst.symbol] = anchored
+                        return@forEach
+                    }
                     // Keep smoother, lower-amplitude ticks when anchored to real public quotes or after India close
                     val baseVol = when {
                         inst.type == InstrumentType.OPTIONS -> 0.0045
@@ -194,5 +213,20 @@ class SimulatedFeed private constructor(
         val nudged = RiskMath.roundToTick(current.multiply(multiplier).max(inst.tickSize), inst.tickSize)
         currentPrices[symbol] = nudged
         _ticks.emit(PriceTick(symbol, nudged, System.currentTimeMillis()))
+    }
+
+    internal companion object {
+        private val SPOT_INDEX_BENCHMARKS = setOf(
+            "NIFTY",
+            "NIFTY 50",
+            "BANKNIFTY",
+            "NIFTY BANK",
+            "FINNIFTY",
+            "SENSEX",
+            "MIDCPNIFTY"
+        )
+
+        internal fun isSpotIndexBenchmark(symbol: String): Boolean =
+            symbol.trim().uppercase() in SPOT_INDEX_BENCHMARKS
     }
 }

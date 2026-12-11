@@ -23,7 +23,9 @@ object ChainSetupScope {
         "$PREFIX${underlying.trim().uppercase(Locale.US)}"
 
     fun isChainSetup(setup: TrackedSetup): Boolean =
-        setup.symbol.startsWith(PREFIX, ignoreCase = true) || setup.tier == SetupTier.SNIPER
+        setup.symbol.startsWith(PREFIX, ignoreCase = true) ||
+            setup.tier == SetupTier.SNIPER ||
+            setup.tier == SetupTier.HERO_ZERO
 
     fun displaySymbol(rawSymbol: String): String =
         if (rawSymbol.startsWith(PREFIX, ignoreCase = true)) {
@@ -227,10 +229,11 @@ object ChainTierProposals {
     const val T1_FRACTION = 0.40
     const val T2_FRACTION = 0.70
 
-    /** Generates option-chain proposals for all 5 tiers in [SetupTier.ordered]. */
+    /** Generates option-chain proposals for all 6 tiers in [SetupTier.ordered]. */
     fun proposeAll(
         score: CompositeScore?,
-        segment: MarketSegment
+        segment: MarketSegment,
+        nowMillis: Long? = null
     ): Map<SetupTier, SetupTracker.Proposal?> {
         if (score == null) return SetupTier.ordered.associateWith { null }
         val sessionMinutes = SessionCalendar.regularSessionMinutes(segment)
@@ -239,18 +242,32 @@ object ChainTierProposals {
             SetupTier.INTRADAY to proposeIntraday(score, sessionMinutes),
             SetupTier.SCALP to proposeScalp(score, sessionMinutes),
             SetupTier.SNIPER to proposeSniper(score, sessionMinutes),
-            SetupTier.SWING to proposeSwing(score, sessionMinutes)
+            SetupTier.SWING to proposeSwing(score, sessionMinutes),
+            SetupTier.HERO_ZERO to proposeHeroZero(score, sessionMinutes, segment, nowMillis)
         )
     }
 
     /** Short description of how Data Dash derives each tier from the option chain. */
     fun tierStrategySubtitle(tier: SetupTier): String = when (tier) {
-        SetupTier.TRADE -> "Chain wall pullback · BE at +0.5R"
+        SetupTier.TRADE -> "Chain wall pullback · SL to cost at 50%"
         SetupTier.INTRADAY -> "Session OI wall-to-wall momentum"
         SetupTier.SCALP -> "45m OI-flow micro-breakout"
         SetupTier.SNIPER -> "Defended Put/Call wall confirmed bounce"
-        SetupTier.SWING -> "Multi-session F&O expiry-cycle swing"
+        SetupTier.SWING -> "Multi-session F&O swing · SL to cost at 50%"
+        SetupTier.HERO_ZERO -> "0d DTE expiry gamma squeeze · 2x/3x/5x OTM"
     }
+
+    fun proposeHeroZero(
+        score: CompositeScore,
+        sessionMinutes: Long,
+        segment: MarketSegment = MarketSegment.NSE,
+        nowMillis: Long? = null
+    ): SetupTracker.Proposal? = com.example.domain.options.HeroZeroPlanner.proposeSetup(
+        score = score,
+        sessionMinutes = sessionMinutes,
+        segment = segment,
+        nowMillis = nowMillis
+    )
 
     private fun proposeSniper(
         score: CompositeScore,

@@ -161,9 +161,9 @@ class Confluence70Evaluator : StrategyEvaluator {
 
         val reasons = buildList {
             add("SMA 5/8 ${if (isLong) "bullish" else "bearish"} alignment over SMA 13/20 on ${entryTf.label}")
-            add("Williams 5-bar Fractal Fib 50% Equilibrium @ ${String.format("%.2f", fib50)}")
-            add("50 EMA confluence (${String.format("%.2f", e50)}) + ${if (isLong) "Bullish" else "Bearish"} Breaker/FVG zone")
-            add("RSI(14) ${String.format("%.1f", rsi)} ${if (isLong) "above" else "below"} signal MA (${String.format("%.1f", rsiMa)}) • $score/7 confluences")
+            add("Williams 5-bar Fractal Fib 50% Equilibrium @ ${String.format(java.util.Locale.US, "%.2f", fib50)}")
+            add("50 EMA confluence (${String.format(java.util.Locale.US, "%.2f", e50)}) + ${if (isLong) "Bullish" else "Bearish"} Breaker/FVG zone")
+            add("RSI(14) ${String.format(java.util.Locale.US, "%.1f", rsi)} ${if (isLong) "above" else "below"} signal MA (${String.format(java.util.Locale.US, "%.1f", rsiMa)}) • $score/7 confluences")
         }
 
         return TradeSignal(

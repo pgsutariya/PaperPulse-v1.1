@@ -8,6 +8,7 @@ import com.example.domain.engine.RiskMath
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -77,7 +78,7 @@ class PriceAlertRepository @Inject constructor(
     fun startMonitoring() {
         if (!started.compareAndSet(false, true)) return
 
-        applicationScope.launch {
+        applicationScope.launch(Dispatchers.IO) {
             activeAlerts.collect { alerts ->
                 val grouped = alerts.groupBy { it.symbol.uppercase(Locale.US) }
                 activeBySymbol.clear()
@@ -87,20 +88,10 @@ class PriceAlertRepository @Inject constructor(
             }
         }
 
-        applicationScope.launch {
+        applicationScope.launch(Dispatchers.Default) {
             marketDataRepository.ticks.collect { tick ->
-                evaluatePrice(tick.symbol, tick.ltp)
-            }
-        }
-
-        applicationScope.launch {
-            marketDataRepository.instruments.collect { instruments ->
                 if (activeBySymbol.isEmpty()) return@collect
-                for (inst in instruments) {
-                    if (activeBySymbol.containsKey(inst.symbol.uppercase(Locale.US))) {
-                        evaluatePrice(inst.symbol, inst.ltp)
-                    }
-                }
+                evaluatePrice(tick.symbol, tick.ltp)
             }
         }
     }

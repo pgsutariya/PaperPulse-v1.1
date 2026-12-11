@@ -104,7 +104,7 @@ class BtstStbtEvaluator : StrategyEvaluator {
                 if (isBtst) "Strong close near high (${(closePosition * 100).toInt()}% of 10-bar range)"
                 else "Weak close near low (${(closePosition * 100).toInt()}% of 10-bar range)"
             )
-            add("RSI(14) at ${String.format("%.1f", rsi)} • Vol ${String.format("%.2f", volRatio)}× 20-bar avg")
+            add("RSI(14) at ${String.format(java.util.Locale.US, "%.1f", rsi)} • Vol ${String.format(java.util.Locale.US, "%.2f", volRatio)}× 20-bar avg")
             add("Overnight Carry Forward setup • ATR(14) risk buffer")
         }
 

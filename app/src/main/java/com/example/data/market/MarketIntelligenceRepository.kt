@@ -13,8 +13,11 @@ import com.example.domain.market.QuarterlyFinancialResult
 import com.example.domain.market.StockFundamentalProfile
 import com.example.domain.market.StockMarketSnapshot
 import com.example.domain.market.TechnicalIndicatorCalculator
+import com.example.data.feed.live.FeedType
+import com.example.data.feed.live.LiveConnectionStatus
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
+import com.example.domain.model.PriceTick
 import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +27,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -90,6 +94,7 @@ class MarketIntelligenceRepository @Inject constructor(
     val lastSyncLabel: StateFlow<String> = _lastSyncLabel.asStateFlow()
 
     val availableSectors: List<String> = NSE_UNIVERSE.map { it.sector }.distinct().sorted()
+    private val cryptoSpecBySymbol = CRYPTO_UNIVERSE.associateBy { it.symbol }
 
     private val fundamentalDetailsCache = ConcurrentHashMap<String, LiveFundamentalDetails>()
 
@@ -124,39 +129,64 @@ class MarketIntelligenceRepository @Inject constructor(
      */
     fun mergeWatchlistInstruments(watchlistInstruments: List<Instrument>) {
         if (watchlistInstruments.isEmpty()) return
-        val bySym = watchlistInstruments.associateBy { it.symbol.uppercase() }
+        val bySym = HashMap<String, Instrument>(watchlistInstruments.size)
+        watchlistInstruments.forEach { inst ->
+            bySym[inst.symbol.uppercase(Locale.US)] = inst
+        }
 
-        val updatedStocks = _stocks.value.map { snap ->
-            val liveInst = bySym[snap.symbol.uppercase()] ?: return@map snap
+        var stocksChanged = false
+        val currentStocks = _stocks.value
+        val updatedStocks = currentStocks.map { snap ->
+            val liveInst = bySym[snap.symbol.uppercase(Locale.US)] ?: return@map snap
             if (liveInst.ltp <= BigDecimal.ZERO) return@map snap
-            val new52High = snap.fiftyTwoWeekHigh.max(liveInst.dayHigh).max(liveInst.ltp)
-            val new52Low = snap.fiftyTwoWeekLow.min(liveInst.dayLow).min(liveInst.ltp)
+            val newDayHigh = liveInst.dayHigh.max(liveInst.ltp)
+            val newDayLow = liveInst.dayLow.min(liveInst.ltp)
+            val newVolume = liveInst.volume.coerceAtLeast(snap.volume)
             val prev = liveInst.previousClose.takeIf { it > BigDecimal.ZERO } ?: snap.previousClose
+            val ltpChanged = liveInst.ltp.compareTo(snap.ltp) != 0
+            val unchanged = !ltpChanged &&
+                prev.compareTo(snap.previousClose) == 0 &&
+                newDayHigh.compareTo(snap.dayHigh) == 0 &&
+                newDayLow.compareTo(snap.dayLow) == 0 &&
+                newVolume == snap.volume
+            if (unchanged) return@map snap
+
+            stocksChanged = true
+            val new52High = snap.fiftyTwoWeekHigh.max(newDayHigh)
+            val new52Low = snap.fiftyTwoWeekLow.min(newDayLow)
             snap.copy(
                 ltp = liveInst.ltp,
                 previousClose = prev,
-                dayHigh = liveInst.dayHigh.max(liveInst.ltp),
-                dayLow = liveInst.dayLow.min(liveInst.ltp),
-                volume = liveInst.volume.coerceAtLeast(snap.volume),
+                dayHigh = newDayHigh,
+                dayLow = newDayLow,
+                volume = newVolume,
                 fiftyTwoWeekHigh = new52High,
                 fiftyTwoWeekLow = new52Low,
-                scorecard = FundamentalAnalyzer.score(snap.profile, liveInst.ltp.toDouble())
+                scorecard = if (ltpChanged) {
+                    FundamentalAnalyzer.score(snap.profile, liveInst.ltp.toDouble())
+                } else {
+                    snap.scorecard
+                }
             )
         }
-        _stocks.value = updatedStocks
+        if (stocksChanged) {
+            _stocks.value = updatedStocks
+        }
 
         val cryptoByPair = watchlistInstruments
             .filter { it.segment == MarketSegment.CRYPTO && it.ltp > BigDecimal.ZERO }
             .associateBy { normalizeCryptoPair(it.symbol) }
 
         if (cryptoByPair.isNotEmpty()) {
-            val specBySym = CRYPTO_UNIVERSE.associateBy { it.symbol }
-            _cryptoAssets.value = _cryptoAssets.value.map { asset ->
+            var cryptoChanged = false
+            val updatedCrypto = _cryptoAssets.value.map { asset ->
                 val inst = cryptoByPair[asset.symbol] ?: return@map asset
                 val price = inst.ltp.toDouble()
                 val prev = inst.previousClose.takeIf { it > BigDecimal.ZERO }?.toDouble() ?: asset.previousCloseUsd
+                if (price == asset.priceUsd && prev == asset.previousCloseUsd) return@map asset
+                cryptoChanged = true
                 val chgPct = if (prev > 0.0) ((price - prev) / prev) * 100.0 else asset.changePercent24h
-                val supply = specBySym[asset.symbol]?.circulatingSupply ?: 0.0
+                val supply = cryptoSpecBySymbol[asset.symbol]?.circulatingSupply ?: 0.0
                 val mcap = if (supply > 0.0) price * supply else asset.marketCapUsd
                 asset.copy(
                     priceUsd = price,
@@ -165,7 +195,93 @@ class MarketIntelligenceRepository @Inject constructor(
                     marketCapUsd = mcap
                 )
             }
+            if (cryptoChanged) {
+                _cryptoAssets.value = updatedCrypto
+            }
         }
+
+        // Sync overlapping spot indices & FX (NIFTY 50, SENSEX, BANKNIFTY, USD/INR, GIFT NIFTY)
+        // so Global Markets and Indices Spot always show the exact same live price & 1-day % change.
+        mergeGlobalMarketsFromInstruments(bySym)
+    }
+
+    private fun mergeGlobalMarketsFromInstruments(bySym: Map<String, Instrument>) {
+        val currentGlobals = _globalMarkets.value
+        if (currentGlobals.isEmpty()) return
+
+        var globalsChanged = false
+        val firstPass = currentGlobals.map { quote ->
+            val candidates = GLOBAL_TO_LOCAL_SPOT_SYMBOLS[quote.symbol.uppercase(Locale.US)]
+                ?: return@map quote
+            val liveInst = candidates.firstNotNullOfOrNull { sym ->
+                bySym[sym]?.takeIf { it.ltp > BigDecimal.ZERO }
+            } ?: return@map quote
+
+            val instIsLive = marketDataRepository.hasLiveQuote(liveInst.symbol)
+            // Never let unanchored static seed prices overwrite an already-live Global Markets quote.
+            if (!instIsLive && quote.isLive) return@map quote
+
+            val newPrice = liveInst.ltp.toDouble()
+            val newPrev = liveInst.previousClose.takeIf { it > BigDecimal.ZERO }?.toDouble()
+                ?: quote.previousClose
+            val newIsLive = instIsLive || quote.isLive
+            val newSession = if (instIsLive) "LIVE" else quote.sessionLabel
+
+            if (kotlin.math.abs(newPrice - quote.price) < 1e-6 &&
+                kotlin.math.abs(newPrev - quote.previousClose) < 1e-6 &&
+                newIsLive == quote.isLive
+            ) {
+                return@map quote
+            }
+            globalsChanged = true
+            quote.copy(
+                price = newPrice,
+                previousClose = newPrev,
+                isLive = newIsLive,
+                sessionLabel = newSession
+            )
+        }
+
+        // Keep synthetic GIFT NIFTY basis synchronized with live NIFTY 50.
+        val niftyQuote = firstPass.firstOrNull { it.symbol == "NIFTY 50" }
+        val finalGlobals = if (niftyQuote != null && niftyQuote.price > 0.0) {
+            firstPass.map { q ->
+                if (q.symbol == "GIFT NIFTY" && q.yahooSymbol.isBlank()) {
+                    val giftPrice = niftyQuote.price * GIFT_NIFTY_BASIS
+                    val giftPrev = niftyQuote.previousClose * GIFT_NIFTY_BASIS
+                    if (kotlin.math.abs(giftPrice - q.price) > 1e-4 ||
+                        kotlin.math.abs(giftPrev - q.previousClose) > 1e-4 ||
+                        niftyQuote.isLive != q.isLive
+                    ) {
+                        globalsChanged = true
+                        q.copy(
+                            price = giftPrice,
+                            previousClose = giftPrev,
+                            isLive = niftyQuote.isLive,
+                            sessionLabel = if (niftyQuote.isLive) "GIFT LIVE" else q.sessionLabel
+                        )
+                    } else {
+                        q
+                    }
+                } else {
+                    q
+                }
+            }
+        } else {
+            firstPass
+        }
+
+        if (globalsChanged) {
+            _globalMarkets.value = finalGlobals
+        }
+    }
+
+    /**
+     * Fast refresh exclusively for Global Markets & overlapping Indices Spot (1m/1d live quotes)
+     * without re-fetching 6-month NSE stock histories.
+     */
+    suspend fun refreshGlobalMarketsOnly(): Int = withContext(Dispatchers.IO) {
+        refreshGlobalMarkets()
     }
 
     suspend fun refreshAll() = withContext(Dispatchers.IO) {
@@ -377,63 +493,123 @@ class MarketIntelligenceRepository @Inject constructor(
     }
 
     private suspend fun refreshGlobalMarkets(): Int = coroutineScope {
+        val currentBySymbol = _globalMarkets.value.associateBy { it.symbol.uppercase(Locale.US) }
+        val repoInstruments = runCatching { marketDataRepository.instruments.firstOrNull().orEmpty() }
+            .getOrDefault(emptyList())
+            .associateBy { it.symbol.uppercase(Locale.US) }
+        val segConfigs = marketDataRepository.segmentConfigs.value
+        val segStatuses = marketDataRepository.segmentStatuses.value
+
+        fun connectedBrokerInstrumentFor(globalSymbol: String): Instrument? {
+            val candidates = GLOBAL_TO_LOCAL_SPOT_SYMBOLS[globalSymbol.uppercase(Locale.US)] ?: return null
+            val inst = candidates.firstNotNullOfOrNull { sym ->
+                repoInstruments[sym]?.takeIf { it.ltp > BigDecimal.ZERO }
+            } ?: return null
+            val cfg = segConfigs[inst.segment]
+            val status = segStatuses[inst.segment]?.connectionStatus ?: LiveConnectionStatus.DISCONNECTED
+            val brokerConnected = cfg != null &&
+                cfg.isEnabled &&
+                cfg.feedType != FeedType.SIMULATED &&
+                status == LiveConnectionStatus.CONNECTED &&
+                marketDataRepository.hasLiveQuote(inst.symbol)
+            return if (brokerConnected) inst else null
+        }
+
         val jobs = GLOBAL_BENCHMARKS.map { spec ->
             async {
-                val meta = if (spec.yahooSymbol.isNotBlank()) {
-                    runCatching { fetchYahooChartMeta(spec.yahooSymbol, range = "5d") }.getOrNull()
+                val brokerInst = connectedBrokerInstrumentFor(spec.symbol)
+                val meta = if (brokerInst == null && spec.yahooSymbol.isNotBlank()) {
+                    runCatching { fetchYahooChartMeta(spec.yahooSymbol, range = "1d") }.getOrNull()
+                        ?: runCatching { fetchYahooChartMeta(spec.yahooSymbol, range = "5d") }.getOrNull()
                 } else null
-                spec to meta
+                Triple(spec, brokerInst, meta)
             }
         }
         val results = jobs.awaitAll()
-        val niftyLive = results.firstOrNull { it.first.symbol == "NIFTY 50" }?.second
+        val now = System.currentTimeMillis()
+        val spotSyncTicks = mutableListOf<PriceTick>()
         var liveHits = 0
-        val updated = results.map { (spec, meta) ->
-            if (meta != null && meta.price > 0.0) {
-                liveHits++
-                GlobalMarketQuote(
-                    symbol = spec.symbol,
-                    yahooSymbol = spec.yahooSymbol,
-                    name = spec.name,
-                    region = spec.region,
-                    price = meta.price,
-                    previousClose = meta.previousClose ?: spec.fallbackPrevClose,
-                    currency = spec.currency,
-                    sessionLabel = meta.marketState ?: "LIVE",
-                    isLive = true
-                )
-            } else if (spec.symbol == "GIFT NIFTY" && niftyLive != null && niftyLive.price > 0.0) {
-                // GIFT NIFTY tracks NIFTY 50 futures with a ~0.28% cost-of-carry basis when direct futures feed is unavailable
-                liveHits++
-                val basis = 1.0028
-                val giftPrice = niftyLive.price * basis
-                val giftPrev = (niftyLive.previousClose ?: spec.fallbackPrevClose) * basis
-                GlobalMarketQuote(
-                    symbol = spec.symbol,
-                    yahooSymbol = spec.yahooSymbol,
-                    name = spec.name,
-                    region = spec.region,
-                    price = giftPrice,
-                    previousClose = giftPrev,
-                    currency = spec.currency,
+
+        val firstPass = results.map { (spec, brokerInst, meta) ->
+            when {
+                brokerInst != null -> {
+                    liveHits++
+                    GlobalMarketQuote(
+                        symbol = spec.symbol,
+                        yahooSymbol = spec.yahooSymbol,
+                        name = spec.name,
+                        region = spec.region,
+                        price = brokerInst.ltp.toDouble(),
+                        previousClose = brokerInst.previousClose.takeIf { it > BigDecimal.ZERO }?.toDouble()
+                            ?: spec.fallbackPrevClose,
+                        currency = spec.currency,
+                        sessionLabel = "LIVE",
+                        isLive = true
+                    )
+                }
+                meta != null && meta.price > 0.0 -> {
+                    liveHits++
+                    val localSpotSymbol = GLOBAL_TO_PRIMARY_LOCAL_SPOT[spec.symbol.uppercase(Locale.US)]
+                    if (localSpotSymbol != null) {
+                        spotSyncTicks += PriceTick(
+                            symbol = localSpotSymbol,
+                            ltp = BigDecimal.valueOf(meta.price),
+                            timestampMillis = now,
+                            previousClose = meta.previousClose?.takeIf { it > 0.0 }?.let { BigDecimal.valueOf(it) },
+                            dayHigh = meta.dayHigh?.takeIf { it > 0.0 }?.let { BigDecimal.valueOf(it) },
+                            dayLow = meta.dayLow?.takeIf { it > 0.0 }?.let { BigDecimal.valueOf(it) },
+                            volume = meta.volume
+                        )
+                    }
+                    GlobalMarketQuote(
+                        symbol = spec.symbol,
+                        yahooSymbol = spec.yahooSymbol,
+                        name = spec.name,
+                        region = spec.region,
+                        price = meta.price,
+                        previousClose = meta.previousClose ?: spec.fallbackPrevClose,
+                        currency = spec.currency,
+                        sessionLabel = meta.marketState ?: "LIVE",
+                        isLive = true
+                    )
+                }
+                else -> {
+                    // Preserve last known live quote rather than reverting to stale hardcoded fallback.
+                    currentBySymbol[spec.symbol.uppercase(Locale.US)]?.takeIf { it.isLive }
+                        ?: GlobalMarketQuote(
+                            symbol = spec.symbol,
+                            yahooSymbol = spec.yahooSymbol,
+                            name = spec.name,
+                            region = spec.region,
+                            price = spec.fallbackPrice,
+                            previousClose = spec.fallbackPrevClose,
+                            currency = spec.currency,
+                            sessionLabel = "REF",
+                            isLive = false
+                        )
+                }
+            }
+        }
+
+        val niftyLiveQuote = firstPass.firstOrNull { it.symbol == "NIFTY 50" && it.isLive && it.price > 0.0 }
+        val updated = firstPass.map { quote ->
+            if (quote.symbol == "GIFT NIFTY" && quote.yahooSymbol.isBlank() && niftyLiveQuote != null) {
+                if (!quote.isLive) liveHits++
+                quote.copy(
+                    price = niftyLiveQuote.price * GIFT_NIFTY_BASIS,
+                    previousClose = niftyLiveQuote.previousClose * GIFT_NIFTY_BASIS,
                     sessionLabel = "GIFT LIVE",
                     isLive = true
                 )
             } else {
-                GlobalMarketQuote(
-                    symbol = spec.symbol,
-                    yahooSymbol = spec.yahooSymbol,
-                    name = spec.name,
-                    region = spec.region,
-                    price = spec.fallbackPrice,
-                    previousClose = spec.fallbackPrevClose,
-                    currency = spec.currency,
-                    sessionLabel = "REF",
-                    isLive = false
-                )
+                quote
             }
         }
+
         _globalMarkets.value = updated
+        if (spotSyncTicks.isNotEmpty()) {
+            runCatching { marketDataRepository.syncLiveSpotQuotes(spotSyncTicks) }
+        }
         liveHits
     }
 
@@ -521,7 +697,7 @@ class MarketIntelligenceRepository @Inject constructor(
         }.getOrDefault(false)
     }
 
-    private data class YahooMetaQuote(
+    internal data class YahooMetaQuote(
         val price: Double,
         val previousClose: Double?,
         val dayHigh: Double?,
@@ -535,9 +711,10 @@ class MarketIntelligenceRepository @Inject constructor(
 
     private fun fetchYahooChartMeta(yahooSymbol: String, range: String): YahooMetaQuote? {
         val encoded = URLEncoder.encode(yahooSymbol, "UTF-8")
+        val interval = if (range == "1d") "1m" else "1d"
         val mirrors = listOf(
-            "https://query1.finance.yahoo.com/v8/finance/chart/$encoded?interval=1d&range=$range",
-            "https://query2.finance.yahoo.com/v8/finance/chart/$encoded?interval=1d&range=$range"
+            "https://query1.finance.yahoo.com/v8/finance/chart/$encoded?interval=$interval&range=$range",
+            "https://query2.finance.yahoo.com/v8/finance/chart/$encoded?interval=$interval&range=$range"
         )
         for (url in mirrors) {
             val req = Request.Builder()
@@ -551,38 +728,7 @@ class MarketIntelligenceRepository @Inject constructor(
                 }
             }.getOrNull() ?: continue
 
-            val parsed = runCatching {
-                val root = JSONObject(body)
-                val result = root.optJSONObject("chart")
-                    ?.optJSONArray("result")
-                    ?.optJSONObject(0) ?: return@runCatching null
-                val meta = result.optJSONObject("meta") ?: return@runCatching null
-                val price = meta.optDouble("regularMarketPrice", Double.NaN)
-                if (price.isNaN() || price <= 0.0) return@runCatching null
-                val prev = meta.optDouble("chartPreviousClose", Double.NaN)
-                    .takeIf { !it.isNaN() && it > 0.0 }
-                    ?: meta.optDouble("previousClose", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
-                val dayHigh = meta.optDouble("regularMarketDayHigh", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
-                val dayLow = meta.optDouble("regularMarketDayLow", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
-                val vol = meta.optLong("regularMarketVolume", -1L).takeIf { it >= 0L }
-                val high52 = meta.optDouble("fiftyTwoWeekHigh", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
-                val low52 = meta.optDouble("fiftyTwoWeekLow", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
-                val state = meta.optString("marketState").takeIf { it.isNotBlank() }
-
-                val closesArr = result.optJSONObject("indicators")
-                    ?.optJSONArray("quote")
-                    ?.optJSONObject(0)
-                    ?.optJSONArray("close")
-                val closes = mutableListOf<Double>()
-                if (closesArr != null) {
-                    for (i in 0 until closesArr.length()) {
-                        val v = closesArr.optDouble(i, Double.NaN)
-                        if (!v.isNaN() && v > 0.0) closes += v
-                    }
-                }
-                YahooMetaQuote(price, prev, dayHigh, dayLow, vol, high52, low52, state, closes)
-            }.getOrNull()
-
+            val parsed = parseYahooChartMeta(body, range)
             if (parsed != null) return parsed
         }
         return null
@@ -1032,11 +1178,85 @@ class MarketIntelligenceRepository @Inject constructor(
         val fallbackVolUsd: Double
     )
 
-    private companion object {
+    internal companion object {
         const val BROWSER_UA =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-        val CRYPTO_UNIVERSE = listOf(
+        private const val GIFT_NIFTY_BASIS = 1.0028
+
+        private val GLOBAL_TO_LOCAL_SPOT_SYMBOLS: Map<String, List<String>> = mapOf(
+            "NIFTY 50" to listOf("NIFTY", "NIFTY 50"),
+            "SENSEX" to listOf("SENSEX"),
+            "BANKNIFTY" to listOf("BANKNIFTY", "NIFTY BANK"),
+            "USD/INR" to listOf("USDINR", "USD/INR")
+        )
+
+        private val GLOBAL_TO_PRIMARY_LOCAL_SPOT: Map<String, String> = mapOf(
+            "NIFTY 50" to "NIFTY",
+            "SENSEX" to "SENSEX",
+            "BANKNIFTY" to "BANKNIFTY",
+            "USD/INR" to "USDINR"
+        )
+
+        /**
+         * Parses Yahoo Finance v8 chart JSON into [YahooMetaQuote] while accurately resolving
+         * yesterday's 1-day previous close even for multi-day ranges (`5d`, `6mo`) where
+         * `chartPreviousClose` is the close from the start of the range rather than yesterday.
+         */
+        internal fun parseYahooChartMeta(body: String, range: String): YahooMetaQuote? = runCatching {
+            val root = kotlinx.serialization.json.Json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
+                ?: return@runCatching null
+            val chart = root["chart"] as? kotlinx.serialization.json.JsonObject ?: return@runCatching null
+            val resultArr = chart["result"] as? kotlinx.serialization.json.JsonArray ?: return@runCatching null
+            val result = resultArr.firstOrNull() as? kotlinx.serialization.json.JsonObject ?: return@runCatching null
+            val meta = result["meta"] as? kotlinx.serialization.json.JsonObject ?: return@runCatching null
+
+            fun num(obj: kotlinx.serialization.json.JsonObject, key: String): Double? =
+                (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
+                    ?.takeIf { !it.isNaN() && it.isFinite() && it > 0.0 }
+
+            fun longVal(obj: kotlinx.serialization.json.JsonObject, key: String): Long? =
+                (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
+                    ?.takeIf { it >= 0L }
+
+            val price = num(meta, "regularMarketPrice") ?: return@runCatching null
+
+            val closesArr = ((result["indicators"] as? kotlinx.serialization.json.JsonObject)
+                ?.get("quote") as? kotlinx.serialization.json.JsonArray)
+                ?.firstOrNull()
+                ?.let { it as? kotlinx.serialization.json.JsonObject }
+                ?.get("close") as? kotlinx.serialization.json.JsonArray
+            val closes = mutableListOf<Double>()
+            if (closesArr != null) {
+                for (el in closesArr) {
+                    val v = (el as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
+                    if (v != null && !v.isNaN() && v.isFinite() && v > 0.0) closes += v
+                }
+            }
+
+            val regularPrev = num(meta, "regularMarketPreviousClose")
+            val directPrev = num(meta, "previousClose")
+            val chartPrev = num(meta, "chartPreviousClose")
+            val dailyPrev = if (range != "1d" && closes.size >= 2) {
+                val last = closes.last()
+                if (kotlin.math.abs(last - price) / price < 0.0005) closes[closes.size - 2] else last
+            } else {
+                null
+            }
+            val prev = regularPrev ?: directPrev ?: if (range == "1d") chartPrev else (dailyPrev ?: chartPrev)
+
+            val dayHigh = num(meta, "regularMarketDayHigh")
+            val dayLow = num(meta, "regularMarketDayLow")
+            val vol = longVal(meta, "regularMarketVolume")
+            val high52 = num(meta, "fiftyTwoWeekHigh")
+            val low52 = num(meta, "fiftyTwoWeekLow")
+            val state = (meta["marketState"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.content?.takeIf { it.isNotBlank() && it != "null" }
+
+            YahooMetaQuote(price, prev, dayHigh, dayLow, vol, high52, low52, state, closes)
+        }.getOrNull()
+
+        private val CRYPTO_UNIVERSE = listOf(
             CryptoSpec("BTCUSDT", "BTC", "Bitcoin", "Layer 1", 19_780_000.0, 96420.0, 94150.0, 48_500_000_000.0),
             CryptoSpec("ETHUSDT", "ETH", "Ethereum", "Layer 1", 120_400_000.0, 3412.5, 3318.0, 24_200_000_000.0),
             CryptoSpec("SOLUSDT", "SOL", "Solana", "Layer 1", 475_000_000.0, 238.4, 227.6, 6_850_000_000.0),
@@ -1055,7 +1275,7 @@ class MarketIntelligenceRepository @Inject constructor(
             CryptoSpec("SUIUSDT", "SUI", "Sui Network", "Layer 1", 2_850_000_000.0, 3.42, 3.19, 1_450_000_000.0)
         )
 
-        val GLOBAL_BENCHMARKS = listOf(
+        private val GLOBAL_BENCHMARKS = listOf(
             GlobalSpec("NIFTY 50", "^NSEI", "NSE NIFTY 50", GlobalRegion.INDIA, "₹", 24468.50, 24355.00),
             GlobalSpec("SENSEX", "^BSESN", "BSE SENSEX 30", GlobalRegion.INDIA, "₹", 80420.15, 80112.40),
             GlobalSpec("GIFT NIFTY", "", "NSE IX GIFT NIFTY Futures", GlobalRegion.INDIA, "₹", 24538.00, 24422.50),

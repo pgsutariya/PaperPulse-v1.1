@@ -100,11 +100,77 @@ class ExecutionEngine private constructor(
     @Volatile
     private var started = false
 
+    @Volatile
+    private var cachedConfig: TradingConfig? = null
+
+    @Volatile
+    private var activeOrderSymbols: Set<String> = emptySet()
+
+    @Volatile
+    private var openPositionSymbols: Set<String> = emptySet()
+
+    @Volatile
+    private var ordersCacheReady = false
+
+    @Volatile
+    private var positionsCacheReady = false
+
     suspend fun <T> withEngineLock(block: suspend () -> T): T = evaluationMutex.withLock { block() }
 
     fun start() {
         if (started) return
         started = true
+
+        // Keep lightweight in-memory caches of config, pending order symbols, and open position
+        // symbols so high-frequency ticks and 1s heartbeats skip mutex/SQLite/DataStore work in O(1).
+        appScope.launch(Dispatchers.IO) {
+            try {
+                prefsRepository.configFlow.collect { cfg ->
+                    cachedConfig = cfg
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                android.util.Log.w("ExecutionEngine", "configFlow collector stopped", t)
+            }
+        }
+
+        appScope.launch(Dispatchers.IO) {
+            try {
+                orderDao.observeAll().collect { orders ->
+                    activeOrderSymbols = orders
+                        .asSequence()
+                        .filter { it.status == OrderStatus.PENDING }
+                        .map { it.symbol }
+                        .toSet()
+                    ordersCacheReady = true
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (database.isOpen) {
+                    android.util.Log.w("ExecutionEngine", "orderDao observer stopped", t)
+                }
+            }
+        }
+
+        appScope.launch(Dispatchers.IO) {
+            try {
+                positionDao.observeAll().collect { positions ->
+                    openPositionSymbols = positions
+                        .asSequence()
+                        .map { it.symbol }
+                        .toSet()
+                    positionsCacheReady = true
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (database.isOpen) {
+                    android.util.Log.w("ExecutionEngine", "positionDao observer stopped", t)
+                }
+            }
+        }
 
         // Self-heal any legacy open positions with orphaned OCO badges or expired protective legs
         appScope.launch(Dispatchers.IO) {
@@ -119,10 +185,15 @@ class ExecutionEngine private constructor(
             }
         }
 
-        // Tick-driven evaluation
+        // Tick-driven evaluation (O(1) fast-path skip for symbols with no pending orders or open positions)
         appScope.launch(Dispatchers.IO) {
             marketDataRepository.ticks.collect { tick ->
                 if (!database.isOpen) return@collect
+                if (ordersCacheReady && positionsCacheReady &&
+                    tick.symbol !in activeOrderSymbols && tick.symbol !in openPositionSymbols
+                ) {
+                    return@collect
+                }
                 try {
                     evaluateTick(tick.symbol, tick.ltp, tick.timestampMillis)
                 } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -140,6 +211,11 @@ class ExecutionEngine private constructor(
             while (isActive) {
                 delay(1000L)
                 if (!database.isOpen) break
+                if (ordersCacheReady && positionsCacheReady &&
+                    activeOrderSymbols.isEmpty() && openPositionSymbols.isEmpty()
+                ) {
+                    continue
+                }
                 try {
                     evaluateTimeEvents(System.currentTimeMillis())
                 } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -286,7 +362,7 @@ class ExecutionEngine private constructor(
 
     suspend fun evaluateTick(symbol: String, ltp: BigDecimal, nowMillis: Long) {
         evaluationMutex.withLock {
-            val config = prefsRepository.getConfig()
+            val config = cachedConfig ?: prefsRepository.getConfig()
             val instrument = instrumentDao.getBySymbol(symbol) ?: return
             if (instrument.segment in marketDataRepository.suspendedSegments.value) return
 
@@ -390,7 +466,7 @@ class ExecutionEngine private constructor(
 
     suspend fun evaluateTimeEvents(nowMillis: Long) {
         evaluationMutex.withLock {
-            val config = prefsRepository.getConfig()
+            val config = cachedConfig ?: prefsRepository.getConfig()
             expireOrdersForTime(nowMillis)
 
             val openPositions = positionDao.getAllOnce()

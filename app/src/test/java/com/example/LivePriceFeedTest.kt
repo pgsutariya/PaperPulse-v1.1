@@ -313,7 +313,6 @@ class LivePriceFeedTest {
         }
         collectJob.cancel()
         localScope.coroutineContext[kotlinx.coroutines.Job]?.cancelAndJoin()
-        Unit
 
         assertTrue(collected.any { it.symbol == "RELIANCE" && it.ltp.compareTo(BigDecimal("1299.50")) == 0 })
         assertTrue(collected.any { it.symbol == "BTCUSDT" && it.ltp.compareTo(BigDecimal("92500.00")) == 0 })

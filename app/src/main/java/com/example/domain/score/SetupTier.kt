@@ -24,11 +24,14 @@ enum class SetupTier(val label: String) {
     SNIPER("Sniper"),
 
     /** Decided near the close, valid through the next session, held up to five. */
-    SWING("Swing");
+    SWING("Swing"),
+
+    /** Expiry-day (0 DTE) high-convexity OTM gamma breakout trade. */
+    HERO_ZERO("Hero Zero");
 
     companion object {
         /** Tiers in the order they are evaluated and shown. */
-        val ordered: List<SetupTier> = listOf(TRADE, INTRADAY, SCALP, SNIPER, SWING)
+        val ordered: List<SetupTier> = listOf(TRADE, INTRADAY, SCALP, SNIPER, SWING, HERO_ZERO)
     }
 }
 
@@ -72,6 +75,11 @@ data class TierPolicy(
     val cancelOnFade: Boolean = true,
     /** Profit, in R, that moves the stop to break-even. Null leaves the stop where it is. */
     val breakEvenAtR: Double? = null,
+    /**
+     * Fraction of the entry-to-T1 distance (e.g. `0.5` = 50% move toward T1) that moves the stop
+     * to cost-to-cost (break-even). Null disables T1-progress break-even.
+     */
+    val breakEvenAtTarget1Fraction: Double? = null,
     /** Square off at the close unless T1 is already booked. */
     val overnightNeedsT1: Boolean = false,
     /** Armed within this many minutes of the close, a setup becomes same-day only. */
@@ -83,7 +91,12 @@ data class TierPolicy(
     /** Sessions an untriggered setup stays valid for, beyond the one it was armed in. */
     val waitSessions: Int? = null,
     /** Sessions a triggered setup may be held for. */
-    val maxSessions: Int? = null
+    val maxSessions: Int? = null,
+    /**
+     * Whether untriggered setups expire at [SessionTimes.entryCutoffOnExpiry] (45 min before close)
+     * on expiry day. Disabled for [SetupTier.HERO_ZERO], which targets late-session gamma moves.
+     */
+    val expireAtExpiryCutoff: Boolean = true
 ) {
     /** Latest arming time for a segment whose session closes at [close]. */
     fun armCutoff(close: LocalTime): LocalTime = close.minusMinutes(armCutoffBeforeCloseMinutes)
@@ -105,6 +118,17 @@ data class TierPolicy(
      */
     fun holdHorizonMinutes(sessionMinutes: Long): Long =
         maxHoldMinutes ?: ((maxSessions ?: 1).toLong() * sessionMinutes)
+
+    /**
+     * True when this tier trails its stop-loss to cost (entry) and the trade has progressed far
+     * enough in its favour — either [breakEvenAtR] in R-multiples or [breakEvenAtTarget1Fraction]
+     * of the entry-to-T1 distance.
+     */
+    fun shouldMoveStopToCost(mfeR: Double, target1Progress: Double): Boolean {
+        val byR = breakEvenAtR != null && mfeR >= breakEvenAtR
+        val byTarget1 = breakEvenAtTarget1Fraction != null && target1Progress >= breakEvenAtTarget1Fraction
+        return byR || byTarget1
+    }
 }
 
 /**
@@ -156,6 +180,7 @@ object TierPolicies {
             armRuns = 2,
             armHoldMinutes = 5,
             breakEvenAtR = 0.5,
+            breakEvenAtTarget1Fraction = 0.5,
             overnightNeedsT1 = true,
             lateWithinMinutesOfClose = 120
         ),
@@ -202,8 +227,21 @@ object TierPolicies {
             armRuns = 1,
             armHoldMinutes = 0,
             cancelOnFade = false,
+            breakEvenAtR = 0.5,
+            breakEvenAtTarget1Fraction = 0.5,
             waitSessions = 1,
             maxSessions = 5
+        ),
+        SetupTier.HERO_ZERO to TierPolicy(
+            waitMinutes = 25,
+            maxHoldMinutes = 90,
+            sameDay = true,
+            cooldownMinutes = 15,
+            // Expiry gamma squeezes regularly fire into the last 20-30 minutes before close.
+            armCutoffBeforeCloseMinutes = 20,
+            armRuns = 1,
+            armHoldMinutes = 0,
+            expireAtExpiryCutoff = false
         )
     )
 
@@ -216,5 +254,6 @@ object TierPolicies {
         SetupTier.SCALP -> "15 min to trigger · max hold 45 min"
         SetupTier.SNIPER -> "30 min for the touch · max hold 60 min"
         SetupTier.SWING -> "next session · hold up to 5 sessions"
+        SetupTier.HERO_ZERO -> "0d DTE expiry gamma · 25 min to trigger · square-off at close"
     }
 }

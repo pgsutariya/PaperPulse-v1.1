@@ -90,7 +90,8 @@ class PublicMarketQuotePoller @Inject constructor(
                 // 3. Collect all distinct Yahoo symbols needed for NSE, BSE & MCX (including option underlyings)
                 val nonCrypto = instruments.filter { it.segment != MarketSegment.CRYPTO }
                 val symbolJobs = nonCrypto
-                    .mapNotNull { yahooMappingFor(it)?.yahooSymbol }
+                    .mapNotNull { yahooMappingFor(it) }
+                    .flatMap { it.candidateSymbols }
                     .distinct()
                     .map { ySym ->
                         async {
@@ -103,8 +104,11 @@ class PublicMarketQuotePoller @Inject constructor(
 
                 for (inst in nonCrypto) {
                     val mapping = yahooMappingFor(inst) ?: continue
-                    val raw = fetchedYahoo[mapping.yahooSymbol] ?: continue
-                    if (raw.price <= 0.0) continue
+                    val raw = mapping.candidateSymbols
+                        .asSequence()
+                        .mapNotNull { fetchedYahoo[it] }
+                        .firstOrNull { it.price > 0.0 }
+                        ?: continue
 
                     if (inst.type == InstrumentType.OPTIONS && inst.strikePrice != null && inst.optionType != null) {
                         val spot = raw.price
@@ -247,9 +251,10 @@ class PublicMarketQuotePoller @Inject constructor(
                 val meta = result.optJSONObject("meta") ?: return@runCatching null
                 val price = meta.optDouble("regularMarketPrice", Double.NaN)
                 if (price.isNaN() || price <= 0.0) return@runCatching null
-                val prevClose = meta.optDouble("chartPreviousClose", Double.NaN)
+                val prevClose = meta.optDouble("regularMarketPreviousClose", Double.NaN)
                     .takeIf { !it.isNaN() && it > 0.0 }
                     ?: meta.optDouble("previousClose", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
+                    ?: meta.optDouble("chartPreviousClose", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
                 val dayHigh = meta.optDouble("regularMarketDayHigh", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
                 val dayLow = meta.optDouble("regularMarketDayLow", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
                 val volume = meta.optLong("regularMarketVolume", -1L).takeIf { it >= 0L }
@@ -267,15 +272,23 @@ class PublicMarketQuotePoller @Inject constructor(
     private data class YahooMapping(
         val yahooSymbol: String,
         val sourceLabel: String,
+        val fallbackSymbols: List<String> = emptyList(),
         val convertFactor: (usdInr: Double) -> Double = { 1.0 }
-    )
+    ) {
+        val candidateSymbols: List<String>
+            get() = if (fallbackSymbols.isEmpty()) listOf(yahooSymbol) else listOf(yahooSymbol) + fallbackSymbols
+    }
 
     private fun yahooMappingFor(inst: Instrument): YahooMapping? {
         val sym = inst.symbol.uppercase()
         return when (inst.segment) {
             MarketSegment.NSE -> when {
-                sym.startsWith("BANKNIFTY") -> YahooMapping("^NSEBANK", "NSE Live Public")
-                sym.startsWith("FINNIFTY") -> YahooMapping("NIFTY_FIN_SERVICE.NS", "NSE Live Public")
+                sym.startsWith("BANKNIFTY") || sym == "NIFTY BANK" -> YahooMapping("^NSEBANK", "NSE Live Public")
+                sym.startsWith("FINNIFTY") -> YahooMapping(
+                    yahooSymbol = "NIFTY_FIN_SERVICE.NS",
+                    sourceLabel = "NSE Live Public",
+                    fallbackSymbols = listOf("^CNXFIN")
+                )
                 sym.startsWith("MIDCPNIFTY") -> YahooMapping("NIFTY_MID_SELECT.NS", "NSE Live Public")
                 sym.startsWith("NIFTY") -> YahooMapping("^NSEI", "NSE Live Public")
                 inst.type == InstrumentType.STOCK -> {

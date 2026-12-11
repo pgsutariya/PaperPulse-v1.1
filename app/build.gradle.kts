@@ -30,7 +30,7 @@ android {
   // The bundles in it are built by tools/chart-vendor (npm ci && npm run build).
   sourceSets {
     getByName("main") {
-      assets.srcDir("../web/shared")
+      assets.directories.add("../web/shared")
     }
   }
 
@@ -70,6 +70,7 @@ android {
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
+    isCoreLibraryDesugaringEnabled = true
   }
   buildFeatures {
     compose = true
@@ -88,6 +89,15 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  lint {
+    // Platform-pinned dependency & AGP versions must not be upgraded; disabling NewerVersionAvailable
+    // also avoids slow Maven Central network lookups during lint analysis.
+    disable += setOf(
+      "GradleDependency",
+      "AndroidGradlePluginVersion",
+      "NewerVersionAvailable"
+    )
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -103,6 +113,7 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
+  coreLibraryDesugaring(libs.desugar.jdk.libs)
   implementation(platform(libs.androidx.compose.bom))
   implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
