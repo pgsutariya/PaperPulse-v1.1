@@ -124,7 +124,10 @@ data class DataDashSignalItem(
     /** Dedicated expiry-day Hero Zero gamma breakout ticket (strike, est. premium, 2x/3x/5x ladder). */
     val heroZeroPlan: HeroZeroPlan? = null,
     val note: String = "",
-    val timestampMillis: Long
+    val timestampMillis: Long,
+    val armedAtMillis: Long = timestampMillis,
+    val triggeredAtMillis: Long? = null,
+    val breakEvenAtMillis: Long? = null
 ) {
     val isSniper: Boolean get() = tier == SetupTier.SNIPER
     val isHeroZero: Boolean get() = tier == SetupTier.HERO_ZERO
@@ -200,13 +203,14 @@ private data class SetupsControlState(
 class SetupsViewModel @Inject constructor(
     private val setupTracker: SetupTrackerRepository,
     optionScoreService: OptionScoreService,
-    marketDataRepository: MarketDataRepository,
+    private val marketDataRepository: MarketDataRepository,
     private val prefsRepository: TradingPreferencesRepository,
     private val scheduledScanRunner: ScheduledScanRunner
 ) : ViewModel() {
 
     private val controlState = MutableStateFlow(SetupsControlState())
     private val promotedBreakEvenIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val ensuredUnderlyings = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     val uiState: StateFlow<SetupsUiState> = combine(
         setupTracker.openSetups,
@@ -272,6 +276,31 @@ class SetupsViewModel @Inject constructor(
         )
         val orderedScores = SetupBoard.byConviction(scores) { it.score }
         val scoresMap = orderedScores.associateBy { it.underlying.uppercase(Locale.US) }
+
+        // Ensure every MCX / BSE / NSE F&O underlying displayed in Data Dash exists in the live
+        // instrument universe so its spot price, progress track, and trailing stops move live.
+        if (instruments.isNotEmpty()) {
+            for (score in orderedScores) {
+                val u = score.underlying.trim().uppercase(Locale.US)
+                if (u.isBlank()) continue
+                if (resolveLiveInstrument(u, quotesMap, u) == null && ensuredUnderlyings.add(u)) {
+                    val seg = ScanUniverse.defaultSegment(u)
+                    val fallbackSpot = score.spot.takeIf { it > 0.0 }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            marketDataRepository.ensureInstrumentAvailable(
+                                symbol = u,
+                                preferredSegment = seg,
+                                fallbackPrice = fallbackSpot
+                            )
+                        }.onFailure {
+                            ensuredUnderlyings.remove(u)
+                        }
+                    }
+                }
+            }
+        }
+
         val signalItems = buildDataDashSignals(
             openChainSetups = open,
             scores = orderedScores,
@@ -463,7 +492,10 @@ class SetupsViewModel @Inject constructor(
                         positionalPlan = positionalPlan,
                         heroZeroPlan = heroZeroPlan,
                         note = setup.note,
-                        timestampMillis = setup.armedAtMillis
+                        timestampMillis = setup.armedAtMillis,
+                        armedAtMillis = setup.armedAtMillis,
+                        triggeredAtMillis = setup.triggeredAtMillis,
+                        breakEvenAtMillis = setup.breakEvenAtMillis
                     )
                 }
 

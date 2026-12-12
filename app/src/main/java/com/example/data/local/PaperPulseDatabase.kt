@@ -34,7 +34,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         OptionScoreEntity::class,
         RiskReversalSampleEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -476,6 +476,16 @@ abstract class PaperPulseDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_positions_symbol` ON `positions` (`symbol`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_signals_symbol` ON `signals` (`symbol`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_signal_records_symbol` ON `signal_records` (`symbol`)")
+            }
+        }
+
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `signals` ADD COLUMN `initialStopLoss` TEXT")
+                db.execSQL("ALTER TABLE `signals` ADD COLUMN `triggeredAtMillis` INTEGER")
+                db.execSQL("ALTER TABLE `signals` ADD COLUMN `breakEvenAtMillis` INTEGER")
+                db.execSQL("ALTER TABLE `signals` ADD COLUMN `t1ReachedAtMillis` INTEGER")
+                db.execSQL("ALTER TABLE `signals` ADD COLUMN `bestPrice` TEXT")
             }
         }
 

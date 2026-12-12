@@ -88,7 +88,8 @@ object AppModule {
                 PaperPulseDatabase.MIGRATION_11_12,
                 PaperPulseDatabase.MIGRATION_12_13,
                 PaperPulseDatabase.MIGRATION_13_14,
-                PaperPulseDatabase.MIGRATION_14_15
+                PaperPulseDatabase.MIGRATION_14_15,
+                PaperPulseDatabase.MIGRATION_15_16
             )
             .build()
     }

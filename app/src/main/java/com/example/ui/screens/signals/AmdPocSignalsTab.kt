@@ -37,6 +37,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -50,6 +51,7 @@ import com.example.domain.orderflow.AmdFrvpDeltaEngine
 import com.example.domain.orderflow.AmdPocAnalysis
 import com.example.domain.orderflow.AmdSetupStage
 import com.example.domain.signal.SignalDirection
+import com.example.domain.signal.SignalStopManager
 import com.example.domain.signal.Timeframe
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.SegmentBadge
@@ -69,7 +71,8 @@ enum class AmdMarketFilter(val label: String) {
 
 data class AmdPocSignalScanItem(
     val analysis: AmdPocAnalysis,
-    val timeframe: Timeframe
+    val timeframe: Timeframe,
+    val armedAtMillis: Long = System.currentTimeMillis()
 )
 
 data class AmdPocSignalsTabState(
@@ -486,6 +489,33 @@ private fun AmdPocSignalCard(
                 )
             }
 
+            val stopState = remember(
+                a.symbol,
+                a.entryPrice,
+                a.stopLossPrice,
+                a.target1Price,
+                a.target2Price,
+                a.direction,
+                a.currentPrice
+            ) {
+                val entry = a.entryPrice
+                val sl = a.stopLossPrice
+                val t1 = a.target1Price ?: a.target2Price
+                val dir = a.direction
+                if (entry != null && sl != null && t1 != null && dir != null) {
+                    SignalStopManager.evaluateTick(
+                        entry = entry,
+                        currentStop = sl,
+                        initialStop = sl,
+                        target1 = t1,
+                        isLong = dir == SignalDirection.LONG,
+                        livePrice = a.currentPrice
+                    )
+                } else {
+                    null
+                }
+            }
+
             // Levels Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -493,7 +523,16 @@ private fun AmdPocSignalCard(
             ) {
                 LevelBadge("POC", fmtSigPrice(a.profile.pocPrice), colors.amber, Modifier.weight(1f))
                 LevelBadge("Sweep", fmtSigPrice(a.sweepExtremePrice), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
-                LevelBadge("Hard SL", fmtSigPrice(a.stopLossPrice), colors.bearish, Modifier.weight(1f))
+                LevelBadge(
+                    label = stopState?.stopLabel("Hard SL") ?: "Hard SL",
+                    value = fmtSigPrice(stopState?.effectiveStop ?: a.stopLossPrice),
+                    color = when {
+                        stopState?.isTrailing == true -> colors.bullish
+                        stopState?.isStopAtCost == true -> colors.amber
+                        else -> colors.bearish
+                    },
+                    modifier = Modifier.weight(1f)
+                )
                 LevelBadge("Target", fmtSigPrice(a.target2Price ?: a.target1Price), colors.bullish, Modifier.weight(1f))
             }
 
@@ -520,6 +559,38 @@ private fun AmdPocSignalCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+
+            // Armed / Triggered / SL-to-cost IST timing line
+            val timingLine = remember(
+                item.armedAtMillis,
+                stopState?.triggeredAtMillis,
+                stopState?.breakEvenAtMillis
+            ) {
+                SignalStopManager.formatTimingLine(
+                    armedAtMillis = item.armedAtMillis,
+                    triggeredAtMillis = stopState?.triggeredAtMillis,
+                    breakEvenAtMillis = stopState?.breakEvenAtMillis
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = timingLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             HorizontalDivider(color = colors.border)

@@ -19,9 +19,12 @@ import com.example.domain.audio.AudioCueSettings
 import com.example.domain.model.Instrument
 import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.PatternType
+import com.example.domain.options.OptionChainEligibility
 import com.example.domain.score.ChainSetupScope
 import com.example.domain.score.SetupBoard
+import com.example.domain.score.SetupStatus
 import com.example.domain.score.SetupTier
+import com.example.domain.score.SetupTracker
 import com.example.domain.analysis.AstroCalendarEvent
 import com.example.domain.analysis.AstroCycleSnapshot
 import com.example.domain.analysis.AstroEventCalendarEngine
@@ -62,8 +65,10 @@ import com.example.domain.signal.SignalRecord
 import com.example.domain.signal.SignalStrategy
 import com.example.domain.signal.Timeframe
 import com.example.domain.signal.TradeSignal
+import com.example.ui.components.resolveLiveInstrument
 import com.example.ui.navigation.InstrumentDetailRoute
 import com.example.ui.screens.chart.FallbackCandleSynthesizer
+import com.example.ui.screens.setups.SetupsViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -187,6 +192,7 @@ class SignalsViewModel @Inject constructor(
     private val _amdDeltaValidationEnabled = MutableStateFlow(true)
     @Volatile
     private var cachedInstruments: List<com.example.domain.model.Instrument> = emptyList()
+    private val promotedPatternBreakEvenIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     init {
         // Real-time Volatility & Strategy Backtester updater driven by live candles and active calibration
@@ -286,10 +292,47 @@ class SignalsViewModel @Inject constructor(
         setupTrackerRepository.openSetups,
         setupTrackerRepository.closedSetups,
         optionScoreService.scores,
-        _patternSubTab
-    ) { open, closed, scores, subTab ->
+        _patternSubTab,
+        signalRepository.instrumentsFlow
+    ) { open, closed, scores, subTab, liveInstruments ->
         // Strictly exclude purely option-chain setups (which live exclusively in Data Dash).
-        val patternOpen = SetupBoard.openOrdered(open.filter { !ChainSetupScope.isChainSetup(it) })
+        val rawPatternOpen = open.filter { !ChainSetupScope.isChainSetup(it) }
+        val quotesMap = liveInstruments.associateBy { it.symbol.uppercase(java.util.Locale.US) }
+
+        // Promote active pattern setups to cost-to-cost at 50% and trail post-T1 stops 0.5R behind best price.
+        for (rawSetup in rawPatternOpen) {
+            val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(rawSetup.symbol)
+                ?: rawSetup.symbol.uppercase(java.util.Locale.US)
+            val livePrice = resolveLiveInstrument(rawSetup.symbol, quotesMap, underlying)?.ltp?.toDouble()
+            if (livePrice == null || livePrice <= 0.0) continue
+
+            if (rawSetup.status == SetupStatus.ACTIVE &&
+                rawSetup.breakEvenAtMillis == null &&
+                !promotedPatternBreakEvenIds.contains(rawSetup.id) &&
+                SetupsViewModel.isLiveBreakEvenReached(rawSetup, livePrice)
+            ) {
+                if (promotedPatternBreakEvenIds.add(rawSetup.id)) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            setupTrackerRepository.promoteStopToCostIfEligible(rawSetup, livePrice)
+                        }.onFailure {
+                            promotedPatternBreakEvenIds.remove(rawSetup.id)
+                        }
+                    }
+                }
+            } else if (rawSetup.status == SetupStatus.AT_T1 || rawSetup.status == SetupStatus.AT_T2) {
+                val trailed = SetupTracker.trailedStopAfterT1(rawSetup, livePrice)
+                if (rawSetup.direction * (trailed - rawSetup.stop) > 1e-6) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            setupTrackerRepository.trailStopAfterT1IfEligible(rawSetup, livePrice)
+                        }
+                    }
+                }
+            }
+        }
+
+        val patternOpen = SetupBoard.openOrdered(rawPatternOpen)
         val patternClosed = SetupBoard.journalOrdered(closed.filter { !ChainSetupScope.isChainSetup(it) })
         val tierRows = SetupBoard.tierRows(patternOpen, patternClosed)
             .filter { it.tier != SetupTier.SNIPER && it.tier != SetupTier.HERO_ZERO }
@@ -694,6 +737,10 @@ class SignalsViewModel @Inject constructor(
                 )
                 .take(24)
 
+            val prevArmedByKey = _amdPocItems.value.associate { item ->
+                "${item.analysis.symbol}_${item.timeframe.name}_${item.analysis.direction?.name ?: "NONE"}" to item.armedAtMillis
+            }
+            val nowMs = System.currentTimeMillis()
             val scanned = withContext(Dispatchers.Default) {
                 eligible.mapNotNull { inst ->
                     if (forceHistoryFetch) {
@@ -719,7 +766,12 @@ class SignalsViewModel @Inject constructor(
                     if (analysis.stage == AmdSetupStage.NO_RANGE) {
                         null
                     } else {
-                        AmdPocSignalScanItem(analysis = analysis, timeframe = tf)
+                        val key = "${analysis.symbol}_${tf.name}_${analysis.direction?.name ?: "NONE"}"
+                        AmdPocSignalScanItem(
+                            analysis = analysis,
+                            timeframe = tf,
+                            armedAtMillis = prevArmedByKey[key] ?: nowMs
+                        )
                     }
                 }.sortedWith(
                     compareBy<AmdPocSignalScanItem> { stageSortOrder(it.analysis.stage) }

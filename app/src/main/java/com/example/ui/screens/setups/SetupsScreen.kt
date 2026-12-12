@@ -168,6 +168,7 @@ fun SetupsScreen(
                 isScanning = state.isScanning,
                 onSelectFilter = viewModel::selectFilter,
                 onScanNow = viewModel::scanNow,
+                onOpenInstrument = onOpenInstrument,
                 onOpenOptionChain = onOpenOptionChain,
                 onOpenChart = onOpenChart,
                 onCreateOrder = onCreateOrderFromSetup
@@ -195,7 +196,10 @@ fun SetupsScreen(
                 }
             )
 
-            SetupsTab.CHAINS -> ChainList(state.scores)
+            SetupsTab.CHAINS -> ChainList(
+                scores = state.scores,
+                onOpenOptionChain = onOpenOptionChain
+            )
 
             SetupsTab.JOURNAL -> SetupList(
                 setups = state.journal,
@@ -718,7 +722,10 @@ private fun TierList(
 }
 
 @Composable
-private fun ChainList(scores: List<com.example.data.score.OptionScoreService.StoredScore>) {
+private fun ChainList(
+    scores: List<com.example.data.score.OptionScoreService.StoredScore>,
+    onOpenOptionChain: (String) -> Unit
+) {
     if (scores.isEmpty()) {
         EmptyState("No chains scored yet. Index chains are read every scan cycle.")
         return
@@ -732,6 +739,7 @@ private fun ChainList(scores: List<com.example.data.score.OptionScoreService.Sto
     ) {
         items(scores, key = { it.underlying }) { score ->
             Card(
+                onClick = { onOpenOptionChain(score.underlying) },
                 modifier = Modifier.fillMaxWidth().testTag("chain_row_${score.underlying}"),
                 colors = CardDefaults.cardColors(containerColor = colors.cardElevated)
             ) {
@@ -867,6 +875,16 @@ private fun ChainList(scores: List<com.example.data.score.OptionScoreService.Sto
 private fun StructureLine(horizon: String, plan: FnoPlan, colors: TradingExtendedColors) {
     val detail = when {
         plan.structure == FnoStructure.NONE -> plan.structure.label
+        plan.structure == FnoStructure.LONG_OPTION && plan.optionStrike != null && plan.optionType != null -> {
+            val strikeText = if (plan.optionStrike == plan.optionStrike.toLong().toDouble()) {
+                plan.optionStrike.toLong().toString()
+            } else {
+                price(plan.optionStrike)
+            }
+            "Buy $strikeText ${plan.optionType}"
+        }
+        plan.structure == FnoStructure.LONG_OPTION && plan.optionType != null ->
+            "Buy ATM ${plan.optionType}"
         plan.shortStrike != null && plan.longStrike != null ->
             "${plan.structure.label} ${price(plan.shortStrike)}/${price(plan.longStrike)}"
         plan.direction > 0 -> "${plan.structure.label} · long"

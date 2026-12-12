@@ -57,6 +57,7 @@ import com.example.ui.components.formatSignalCurrencyPrice
 import com.example.ui.components.formatTierValidTill
 import com.example.ui.components.resolveLiveInstrument
 import com.example.ui.screens.setups.ChainConfluenceBanner
+import com.example.ui.screens.setups.SetupsViewModel
 import com.example.ui.screens.setups.formatIstTimestamp
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceMedium
@@ -220,28 +221,45 @@ private fun PatternTrackedSetupCard(
 ) {
     val colors = LocalTradingColors.current
     val segment = remember(setup.symbol) { ScanUniverse.defaultSegment(setup.symbol) }
+    val livePrice = liveInstrument?.ltp?.toDouble()
     val referencePrice = if (setup.status.isOpen) {
-        liveInstrument?.ltp?.toDouble() ?: setup.trigger
+        livePrice ?: setup.trigger
     } else {
-        setup.exitPrice ?: liveInstrument?.ltp?.toDouble() ?: setup.trigger
+        setup.exitPrice ?: livePrice ?: setup.trigger
     }
-    val progress = remember(setup.trigger, setup.stop, setup.target1, referencePrice, setup.isLong) {
+    val effectiveStop = remember(setup.id, setup.status, setup.stop, livePrice) {
+        if (setup.status.isOpen) SetupsViewModel.effectiveLiveStop(setup, livePrice) else setup.stop
+    }
+    val movedToCostLive = setup.status.isOpen && livePrice != null && (
+        SetupsViewModel.isLiveBreakEvenReached(setup, livePrice) ||
+            (setup.status == SetupStatus.ACTIVE && setup.direction * (effectiveStop - setup.trigger) >= -1e-6)
+        )
+    val isStopAtCost = setup.isStopAtCostOrBetter || movedToCostLive
+    val isTrailingLive = setup.status == SetupStatus.AT_T1 ||
+        setup.status == SetupStatus.AT_T2 ||
+        (setup.status == SetupStatus.ACTIVE && setup.direction * (effectiveStop - setup.trigger) > 1e-6)
+    val stopLabel = when {
+        isTrailingLive -> "Trail SL (-0.5R)"
+        isStopAtCost -> "SL (Cost)"
+        else -> "Stop"
+    }
+    val progress = remember(setup.trigger, effectiveStop, setup.target1, referencePrice, setup.isLong) {
         SignalProgressMath.compute(
             entry = setup.trigger,
-            stop = setup.stop,
+            stop = effectiveStop,
             target = setup.target1,
             liveLtp = referencePrice,
             isLong = setup.isLong
         )
     }
-    val validTill = remember(setup.id, setup.status, setup.stop) {
+    val validTill = remember(setup.id, setup.status, effectiveStop) {
         if (setup.status.isOpen) {
             formatTierValidTill(
                 tier = setup.tier,
                 armedAtMillis = setup.armedAtMillis,
                 triggeredAtMillis = setup.triggeredAtMillis,
                 segment = segment,
-                stopPrice = setup.stop,
+                stopPrice = effectiveStop,
                 isLong = setup.isLong
             )
         } else {
@@ -286,7 +304,7 @@ private fun PatternTrackedSetupCard(
                 convictionLabel = setup.tier.label,
                 maxReturnPct = progress.maxReturnPct,
                 validTillText = validTill,
-                extraBadgeText = patternStatusLabel(setup.status)
+                extraBadgeText = patternStatusLabel(setup.status, isStopAtCost)
             )
 
             ChainConfluenceBanner(
@@ -294,13 +312,19 @@ private fun PatternTrackedSetupCard(
                 colors = colors
             )
 
+            val origSlNote = if (isStopAtCost && abs(setup.initialStop - effectiveStop) > 1e-6) {
+                " · Orig SL ${formatSignalCurrencyPrice(setup.initialStop, segment)}"
+            } else {
+                ""
+            }
             StopEntryTargetProgressSection(
                 metrics = progress,
-                stopText = formatSignalCurrencyPrice(setup.stop, segment),
+                stopText = formatSignalCurrencyPrice(effectiveStop, segment),
                 entryText = formatSignalCurrencyPrice(setup.trigger, segment),
                 targetText = formatSignalCurrencyPrice(setup.target1, segment),
+                stopLabel = stopLabel,
                 secondaryTargetsNote = "T2 ${formatSignalCurrencyPrice(setup.target2, segment)} · " +
-                    "T3 ${formatSignalCurrencyPrice(setup.target3, segment)}"
+                    "T3 ${formatSignalCurrencyPrice(setup.target3, segment)}$origSlNote"
             )
 
             if (setup.status.isTriggered) {
@@ -641,17 +665,18 @@ private fun fmtR(value: Double): String = String.format(Locale.US, "%+.2fR", val
 private fun patternSetupTimingLine(setup: TrackedSetup): String = buildString {
     append("Armed ${formatIstTimestamp(setup.armedAtMillis)}")
     setup.triggeredAtMillis?.let { append(" · Triggered ${formatIstTimestamp(it)}") }
+    setup.breakEvenAtMillis?.let { append(" · SL to cost ${formatIstTimestamp(it)}") }
     setup.closedAtMillis?.let { append(" · Closed ${formatIstTimestamp(it)}") }
 }
 
-private fun patternStatusLabel(status: SetupStatus): String = when (status) {
+private fun patternStatusLabel(status: SetupStatus, isStopAtCost: Boolean = false): String = when (status) {
     SetupStatus.WAITING -> "Waiting"
-    SetupStatus.ACTIVE -> "In trade"
+    SetupStatus.ACTIVE -> if (isStopAtCost) "SL at Cost" else "In trade"
     SetupStatus.AT_T1 -> "T1 · Trail 0.5R"
     SetupStatus.AT_T2 -> "T2 · Trail 0.5R"
     SetupStatus.WIN -> "Win"
     SetupStatus.STOPPED_AT_T1 -> "Trail SL (post-T2)"
-    SetupStatus.STOPPED_AT_COST -> "Stopped at cost"
+    SetupStatus.STOPPED_AT_COST -> "Trail SL / Cost"
     SetupStatus.LOSS -> "Loss"
     SetupStatus.TIME -> "Time exit"
     SetupStatus.EXPIRED -> "Expired"

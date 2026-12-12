@@ -5,6 +5,7 @@ import com.example.domain.score.SetupProposals
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.round
 import kotlin.math.sqrt
 
 /** How a view on an F&O underlying is expressed. */
@@ -38,7 +39,11 @@ data class FnoPlan(
     val longStrike: Double? = null,
     /** Expected directional gain divided by expected decay over the hold. See [FnoStructurePlan]. */
     val decayCover: Double,
-    val rationale: String
+    val rationale: String,
+    /** ATM strike for [FnoStructure.LONG_OPTION] (e.g. 24500.0). */
+    val optionStrike: Double? = null,
+    /** Option type for [FnoStructure.LONG_OPTION]: `"CE"` for bullish or `"PE"` for bearish. */
+    val optionType: String? = null
 ) {
     val isActionable: Boolean get() = structure != FnoStructure.NONE
 }
@@ -144,12 +149,25 @@ object FnoStructurePlan {
 
         val direction = if (score.score > 0) 1 else -1
         return if (cover >= MIN_DECAY_COVER) {
+            val optType = if (direction > 0) "CE" else "PE"
+            val atmStrike = if (score.spot > 0.0 && score.strikeStep > 0.0) {
+                round(score.spot / score.strikeStep) * score.strikeStep
+            } else {
+                null
+            }
+            val contractDesc = if (atmStrike != null) {
+                "${trimZeros(atmStrike)} $optType (${optionWord(direction)})"
+            } else {
+                "${optionWord(direction)} ($optType)"
+            }
             FnoPlan(
                 structure = FnoStructure.LONG_OPTION,
                 direction = direction,
                 decayCover = cover,
-                rationale = "${sideWord(direction)} the ATM ${optionWord(direction)}: " +
-                    "the expected move covers decay ${fmt(cover)}x over the hold."
+                rationale = "Buy the ATM $contractDesc: " +
+                    "the expected move covers decay ${fmt(cover)}x over the hold.",
+                optionStrike = atmStrike,
+                optionType = optType
             )
         } else {
             FnoPlan(

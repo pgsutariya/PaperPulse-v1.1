@@ -144,17 +144,40 @@ fun resolveLiveInstrument(
         quotesBySymbol[underlyingKey]?.let { return it }
     }
 
-    val aliasCandidates = when (underlyingKey ?: stripped) {
-        "NIFTY", "NIFTY50" -> listOf("NIFTY 50", "NIFTY", "NIFTY26NOVFUT")
-        "BANKNIFTY", "NIFTYBANK" -> listOf("NIFTY BANK", "BANKNIFTY", "BANKNIFTY26NOVFUT")
-        "FINNIFTY" -> listOf("NIFTY FIN SERVICE", "FINNIFTY")
-        "SENSEX" -> listOf("SENSEX", "BSE:SENSEX", "SENSEX26NOVFUT")
+    val lookupKey = (underlyingKey ?: stripped).uppercase(Locale.US)
+    val aliasCandidates = when (lookupKey) {
+        "NIFTY", "NIFTY50", "NIFTY 50" -> listOf("NIFTY", "NIFTY 50", "NIFTY26NOVFUT")
+        "BANKNIFTY", "NIFTYBANK", "NIFTY BANK" -> listOf("BANKNIFTY", "NIFTY BANK", "BANKNIFTY26NOVFUT")
+        "FINNIFTY", "NIFTY FIN SERVICE" -> listOf("FINNIFTY", "NIFTY FIN SERVICE")
+        "MIDCPNIFTY", "NIFTY MID SELECT" -> listOf("MIDCPNIFTY", "NIFTY MID SELECT")
+        "NIFTYNXT50", "NIFTY NEXT 50" -> listOf("NIFTYNXT50", "NIFTY NEXT 50")
+        "SENSEX", "BSE:SENSEX" -> listOf("SENSEX", "BSE:SENSEX", "SENSEX26NOVFUT")
+        "BANKEX", "BSE:BANKEX" -> listOf("BANKEX", "BSE:BANKEX")
+        "SENSEX50", "BSE:SENSEX50" -> listOf("SENSEX50", "BSE:SENSEX50")
+        "GOLD", "GOLDM" -> listOf("GOLD", "GOLD26DECFUT", "GOLDM26DECFUT")
+        "SILVER", "SILVERM" -> listOf("SILVER", "SILVERM26DECFUT", "SILVER26DECFUT")
+        "CRUDEOIL", "CRUDEOILM" -> listOf("CRUDEOIL", "CRUDEOIL26NOVFUT", "CRUDEOILM26NOVFUT")
+        "NATURALGAS", "NATGASMINI", "NATGAS" -> listOf("NATURALGAS", "NATURALGAS26NOVFUT", "NATGASMINI26NOVFUT")
+        "COPPER" -> listOf("COPPER", "COPPER26NOVFUT")
+        "ZINC" -> listOf("ZINC", "ZINC26NOVFUT", "ZINC26NOVSTOCK")
         "BTC", "BTCUSD" -> listOf("BTCUSDT", "BTCUSDT-PERP")
         "ETH", "ETHUSD" -> listOf("ETHUSDT", "ETHUSDT-PERP")
-        else -> emptyList()
+        else -> listOf("NSE:$lookupKey", "BSE:$lookupKey")
     }
     aliasCandidates.forEach { candidate ->
         quotesBySymbol[candidate]?.let { return it }
+    }
+
+    // Dynamic fallback: match any active future contract (e.g. NATURALGAS26DECFUT, CRUDEOIL26DECFUT)
+    // or bare exchange-prefixed stock symbol sharing this underlying prefix.
+    if (lookupKey.length >= 3 && !lookupKey.endsWith("CE") && !lookupKey.endsWith("PE")) {
+        quotesBySymbol.entries
+            .firstOrNull { (k, inst) ->
+                k.startsWith(lookupKey) &&
+                    (k.endsWith("FUT") || inst.type == com.example.domain.model.InstrumentType.FUTURES)
+            }
+            ?.value
+            ?.let { return it }
     }
     return null
 }

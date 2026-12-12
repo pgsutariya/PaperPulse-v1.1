@@ -66,7 +66,13 @@ data class SignalUiItem(
     val rsiZone: RsiZone = RsiZone.UNAVAILABLE,
     val rsiBadgeLabel: String? = null,
     val rsiBypassed: Boolean = false,
-    val rsiBypassReason: String? = null
+    val rsiBypassReason: String? = null,
+    val initialStopLoss: BigDecimal = signal.stopLoss,
+    val armedAtMillis: Long = signal.generatedAt.toEpochMilli(),
+    val triggeredAtMillis: Long? = null,
+    val breakEvenAtMillis: Long? = null,
+    val t1ReachedAtMillis: Long? = null,
+    val bestPrice: BigDecimal? = null
 )
 
 @Singleton
@@ -217,7 +223,13 @@ class SignalRepository @Inject constructor(
                 rsiZone = rsiEval.zone,
                 rsiBadgeLabel = rsiEval.badgeLabel,
                 rsiBypassed = rsiEval.bypassed,
-                rsiBypassReason = rsiEval.bypassReason
+                rsiBypassReason = rsiEval.bypassReason,
+                initialStopLoss = entity.initialStopLoss ?: entity.stopLoss,
+                armedAtMillis = entity.generatedAtMillis,
+                triggeredAtMillis = entity.triggeredAtMillis,
+                breakEvenAtMillis = entity.breakEvenAtMillis,
+                t1ReachedAtMillis = entity.t1ReachedAtMillis,
+                bestPrice = entity.bestPrice
             )
         }.sortedWith(
             compareByDescending<SignalUiItem> { it.winProbabilityPercent }
@@ -297,7 +309,17 @@ class SignalRepository @Inject constructor(
             }
             val domain = entity.toDomain()
             if (domain.expiresAt != null && !domain.expiresAt.isAfter(now)) return@mapNotNull null
-            SignalUiItem(domain, entity.userStatus, domain.id in savedSet)
+            SignalUiItem(
+                signal = domain,
+                userStatus = entity.userStatus,
+                isSaved = domain.id in savedSet,
+                initialStopLoss = entity.initialStopLoss ?: entity.stopLoss,
+                armedAtMillis = entity.generatedAtMillis,
+                triggeredAtMillis = entity.triggeredAtMillis,
+                breakEvenAtMillis = entity.breakEvenAtMillis,
+                t1ReachedAtMillis = entity.t1ReachedAtMillis,
+                bestPrice = entity.bestPrice
+            )
         }
     }
 
@@ -402,24 +424,90 @@ class SignalRepository @Inject constructor(
                     continue
                 }
                 val isLong = entity.direction == SignalDirection.LONG
+                val entryD = entity.entryPrice.toDouble()
+                val stopD = entity.stopLoss.toDouble()
+                val initialStopD = (entity.initialStopLoss ?: entity.stopLoss).toDouble()
+                val t1D = entity.target1.toDouble()
+                val ltpD = ltp.toDouble()
+
+                // Advance trigger timestamp, 50% cost-to-cost SL, and post-T1 0.5R trailing SL.
+                val progress = com.example.domain.signal.SignalStopManager.evaluateTick(
+                    entry = entryD,
+                    currentStop = stopD,
+                    initialStop = initialStopD,
+                    target1 = t1D,
+                    isLong = isLong,
+                    livePrice = ltpD,
+                    nowMillis = nowMillis,
+                    prevTriggeredAtMillis = entity.triggeredAtMillis,
+                    prevBreakEvenAtMillis = entity.breakEvenAtMillis,
+                    prevT1ReachedAtMillis = entity.t1ReachedAtMillis,
+                    prevBestPrice = entity.bestPrice?.toDouble()
+                )
+                val scale = entity.entryPrice.scale().coerceAtLeast(2)
+                val nextStopBd = BigDecimal.valueOf(progress.effectiveStop).setScale(scale, java.math.RoundingMode.HALF_UP)
+                val nextBestBd = progress.bestPrice?.let {
+                    BigDecimal.valueOf(it).setScale(scale, java.math.RoundingMode.HALF_UP)
+                }
+                val updatedEntity = entity.copy(
+                    stopLoss = nextStopBd,
+                    initialStopLoss = entity.initialStopLoss ?: entity.stopLoss,
+                    triggeredAtMillis = progress.triggeredAtMillis,
+                    breakEvenAtMillis = progress.breakEvenAtMillis,
+                    t1ReachedAtMillis = progress.t1ReachedAtMillis,
+                    bestPrice = nextBestBd
+                )
+
+                val hitTarget2 = if (isLong) ltp >= entity.target2 else ltp <= entity.target2
+                val hitEffectiveStop = if (isLong) ltp <= nextStopBd else ltp >= nextStopBd
                 val outcome = when {
-                    isLong && ltp <= entity.stopLoss -> SignalOutcome.HIT_SL
-                    !isLong && ltp >= entity.stopLoss -> SignalOutcome.HIT_SL
-                    isLong && ltp >= entity.target2 -> SignalOutcome.HIT_T2
-                    !isLong && ltp <= entity.target2 -> SignalOutcome.HIT_T2
-                    isLong && ltp >= entity.target1 -> SignalOutcome.HIT_T1
-                    !isLong && ltp <= entity.target1 -> SignalOutcome.HIT_T1
+                    hitTarget2 -> SignalOutcome.HIT_T2
+                    hitEffectiveStop && progress.t1ReachedAtMillis != null -> SignalOutcome.HIT_T1
+                    hitEffectiveStop -> SignalOutcome.HIT_SL
                     else -> null
                 }
+
                 if (outcome != null) {
-                    archiveSignal(entity, outcome, ltp, nowMillis)
+                    archiveSignal(updatedEntity, outcome, ltp, nowMillis)
                     signalDao.deleteById(entity.id)
+                    val titlePrefix = if (hitEffectiveStop && progress.t1ReachedAtMillis != null) {
+                        "Signal Trail SL Hit (T1 Locked)"
+                    } else if (hitEffectiveStop && progress.isStopAtCost) {
+                        "Signal Closed at Cost"
+                    } else {
+                        "Signal ${outcome.label}"
+                    }
                     notificationManager.notifySignalEvent(
-                        title = "Signal ${outcome.label}: ${entity.symbol}",
+                        title = "$titlePrefix: ${entity.symbol}",
                         body = "${entity.direction.name} ${entity.strategy.shortLabel} (${entity.timeframe.label}) reached ${RiskMath.formatPrice(ltp, entity.segment)}",
                         cueEvent = AudioCueEvent.SIGNAL_OUTCOME,
                         isOutcome = true
                     )
+                } else {
+                    val stateChanged = updatedEntity.stopLoss.compareTo(entity.stopLoss) != 0 ||
+                        updatedEntity.triggeredAtMillis != entity.triggeredAtMillis ||
+                        updatedEntity.breakEvenAtMillis != entity.breakEvenAtMillis ||
+                        updatedEntity.t1ReachedAtMillis != entity.t1ReachedAtMillis ||
+                        (updatedEntity.bestPrice != null &&
+                            (entity.bestPrice == null || updatedEntity.bestPrice.compareTo(entity.bestPrice) != 0))
+                    if (stateChanged) {
+                        signalDao.upsert(updatedEntity)
+                        if (entity.t1ReachedAtMillis == null && updatedEntity.t1ReachedAtMillis != null) {
+                            notificationManager.notifySignalEvent(
+                                title = "Signal Target 1 Hit — Trail SL (-0.5R): ${entity.symbol}",
+                                body = "${entity.direction.name} ${entity.strategy.shortLabel} (${entity.timeframe.label}) • Trailing SL ${RiskMath.formatPrice(nextStopBd, entity.segment)}",
+                                cueEvent = AudioCueEvent.SIGNAL_OUTCOME,
+                                isOutcome = true
+                            )
+                        } else if (entity.breakEvenAtMillis == null && updatedEntity.breakEvenAtMillis != null) {
+                            notificationManager.notifySignalEvent(
+                                title = "SL Moved to Cost: ${entity.symbol}",
+                                body = "${entity.direction.name} ${entity.strategy.shortLabel} (${entity.timeframe.label}) reached 50% progress • SL @ ${RiskMath.formatPrice(nextStopBd, entity.segment)}",
+                                cueEvent = AudioCueEvent.SIGNAL_OUTCOME,
+                                isOutcome = true
+                            )
+                        }
+                    }
                 }
             }
         }

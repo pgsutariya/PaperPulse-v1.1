@@ -51,7 +51,9 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.math.BigDecimal
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -297,7 +299,16 @@ class MarketDataRepositoryImpl private constructor(
 
     override fun observeInstrument(symbol: String): Flow<Instrument?> {
         return _instrumentsState
-            .map { list -> list.firstOrNull { it.symbol == symbol } }
+            .map { list ->
+                list.firstOrNull { it.symbol == symbol }
+                    ?: list.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) }
+                    ?: run {
+                        val quotesMap = list.associateBy { it.symbol.uppercase(Locale.US) }
+                        val underlying = com.example.domain.options.OptionChainEligibility
+                            .resolveUnderlyingForSymbol(symbol) ?: symbol
+                        com.example.ui.components.resolveLiveInstrument(symbol, quotesMap, underlying)
+                    }
+            }
             .distinctUntilChanged()
     }
 
@@ -315,9 +326,10 @@ class MarketDataRepositoryImpl private constructor(
             val existingSymbols = instrumentDao.getAllOnce().map { it.symbol }.toSet()
             val missingExtras = (
                 SeedData.spotIndexInstruments() +
+                    SeedData.seedInstruments() +
                     SeedData.stockOptionInstruments() +
                     SeedData.extendedSegmentInstruments()
-                ).filter { it.symbol !in existingSymbols }
+                ).distinctBy { it.symbol }.filter { it.symbol !in existingSymbols }
             if (missingExtras.isNotEmpty()) {
                 instrumentDao.upsertAll(missingExtras)
             }
@@ -685,6 +697,130 @@ class MarketDataRepositoryImpl private constructor(
             exchangeTypeCode = 0
         )
         return addLiveInstrument(synthetic)
+    }
+
+    override suspend fun ensureInstrumentAvailable(
+        symbol: String,
+        preferredSegment: MarketSegment?,
+        fallbackPrice: Double?
+    ): Result<Instrument> {
+        val clean = symbol.trim().uppercase(Locale.US)
+        if (clean.length < 2) {
+            return Result.failure(IllegalArgumentException("Invalid symbol: $symbol"))
+        }
+
+        // 1. Check in-memory cache first (exact, case-insensitive, or index/MCX alias).
+        val cachedList = instrumentCache.values.map { it.toDomain() }
+        val existingCached = cachedList.firstOrNull { it.symbol.equals(clean, ignoreCase = true) }
+            ?: run {
+                val quotesMap = cachedList.associateBy { it.symbol.uppercase(Locale.US) }
+                val underlying = com.example.domain.options.OptionChainEligibility
+                    .resolveUnderlyingForSymbol(clean) ?: clean
+                com.example.ui.components.resolveLiveInstrument(clean, quotesMap, underlying)
+            }
+        if (existingCached != null) {
+            return Result.success(existingCached)
+        }
+
+        // 2. Check Room DB directly in case initial seeding hasn't published yet.
+        val fromDb = instrumentDao.getBySymbol(clean)
+        if (fromDb != null) {
+            instrumentCache[fromDb.symbol] = fromDb
+            publishInstrumentsSnapshot()
+            return Result.success(fromDb.toDomain())
+        }
+
+        // 3. Create & register the instrument immediately so UI never stalls on "Loading instrument...",
+        //    and asynchronously refresh live quote + Angel One subscription in the background.
+        val segment = preferredSegment ?: com.example.domain.scan.ScanUniverse.defaultSegment(clean)
+        val inferredType = when {
+            clean.endsWith("CE") || clean.endsWith("PE") -> InstrumentType.OPTIONS
+            clean.endsWith("FUT") -> InstrumentType.FUTURES
+            segment == MarketSegment.MCX -> InstrumentType.FUTURES
+            else -> InstrumentType.STOCK
+        }
+        val tickSize = when (segment) {
+            MarketSegment.FOREX -> BigDecimal("0.0001")
+            MarketSegment.MCX -> BigDecimal("0.10")
+            else -> BigDecimal("0.05")
+        }
+
+        val quickQuote = if (fallbackPrice == null || fallbackPrice <= 0.0) {
+            withTimeoutOrNull(1_500L) {
+                runCatching {
+                    val yahooSym = com.example.data.feed.live.PublicInstrumentSearchClient
+                        .resolveYahooSymbolForAppSymbol(clean, segment)
+                    com.example.data.feed.live.PublicInstrumentSearchClient.fetchPublicQuote(yahooSym)
+                }.getOrNull()
+            }
+        } else {
+            null
+        }
+
+        val initialLtp = quickQuote?.ltp?.takeIf { it > BigDecimal.ZERO }
+            ?: fallbackPrice?.takeIf { it.isFinite() && it > 0.0 }
+                ?.let { RiskMath.roundToTick(BigDecimal.valueOf(it), tickSize) }
+            ?: BigDecimal("100.00")
+        val initialPrevClose = quickQuote?.close?.takeIf { it > BigDecimal.ZERO } ?: initialLtp
+        val initialHigh = quickQuote?.high?.takeIf { it > BigDecimal.ZERO } ?: initialLtp
+        val initialLow = quickQuote?.low?.takeIf { it > BigDecimal.ZERO } ?: initialLtp
+
+        val entity = InstrumentEntity(
+            symbol = clean,
+            displayName = "$clean (${segment.label})",
+            segment = segment,
+            type = inferredType,
+            lotSize = 1,
+            tickSize = tickSize,
+            ltp = initialLtp,
+            previousClose = initialPrevClose,
+            dayHigh = initialHigh,
+            dayLow = initialLow,
+            volume = quickQuote?.tradeVolume ?: 0L,
+            expiryLabel = null,
+            strikePrice = null,
+            optionType = null,
+            supportsIntraday = true,
+            supportsCarryForward = true,
+            sparkline = listOf(initialPrevClose, initialLow, initialHigh, initialLtp),
+            lastTickDirection = initialLtp.compareTo(initialPrevClose)
+        )
+
+        instrumentDao.upsertAll(listOf(entity))
+        instrumentCache[entity.symbol] = entity
+        publishInstrumentsSnapshot()
+        populateUniverse(instrumentCache.values.map { it.toDomain() })
+
+        // Background live quote refresh & broker subscription for immediate ticking.
+        appScope.launch(Dispatchers.IO) {
+            guarded("subscribing newly ensured instrument $clean") {
+                if (segment == MarketSegment.NSE || segment == MarketSegment.BSE || segment == MarketSegment.MCX) {
+                    feedFactory.getAngelOneFeed()?.ensureSymbolsSubscribed(listOf(clean))
+                }
+                if (quickQuote == null) {
+                    val yahooSym = com.example.data.feed.live.PublicInstrumentSearchClient
+                        .resolveYahooSymbolForAppSymbol(clean, segment)
+                    val fetched = com.example.data.feed.live.PublicInstrumentSearchClient.fetchPublicQuote(yahooSym)
+                    if (fetched?.ltp != null && fetched.ltp > BigDecimal.ZERO) {
+                        handleIncomingTick(
+                            tick = PriceTick(
+                                symbol = clean,
+                                ltp = RiskMath.roundToTick(fetched.ltp, tickSize),
+                                timestampMillis = System.currentTimeMillis(),
+                                previousClose = fetched.close?.let { RiskMath.roundToTick(it, tickSize) },
+                                dayHigh = fetched.high?.let { RiskMath.roundToTick(it, tickSize) },
+                                dayLow = fetched.low?.let { RiskMath.roundToTick(it, tickSize) },
+                                volume = fetched.tradeVolume
+                            ),
+                            fromLiveFeed = false,
+                            fromFallbackSimulator = false
+                        )
+                    }
+                }
+            }
+        }
+
+        return Result.success(entity.toDomain())
     }
 
     override suspend fun fetchLiveOptionChain(

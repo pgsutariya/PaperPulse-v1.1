@@ -155,7 +155,8 @@ class CompositeSignalEngine(
         if (riskPct < 0.0008 || riskPct > maxAllowedRiskPct) return false
 
         val ltp = context.currentLtp.toDouble()
-        if (ltp > 0.0 && abs(entry - ltp) / ltp > 0.10) return false
+        val maxLtpDrift = if (context.instrumentType == InstrumentType.OPTIONS) 0.35 else 0.10
+        if (ltp > 0.0 && abs(entry - ltp) / ltp > maxLtpDrift) return false
 
         return true
     }

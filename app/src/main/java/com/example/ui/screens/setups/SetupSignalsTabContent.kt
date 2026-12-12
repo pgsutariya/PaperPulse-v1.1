@@ -55,6 +55,7 @@ import com.example.domain.score.ChainConfluenceSummary
 import com.example.domain.score.ConfluenceAlignment
 import com.example.domain.score.SetupStatus
 import com.example.domain.score.SetupTier
+import com.example.domain.signal.SignalStopManager
 import com.example.domain.signal.Timeframe
 import com.example.ui.components.SignalLivePriceHeader
 import com.example.ui.components.SignalProgressMath
@@ -76,6 +77,7 @@ internal fun SetupSignalsTabContent(
     isScanning: Boolean,
     onSelectFilter: (DataDashSignalFilter) -> Unit,
     onScanNow: () -> Unit,
+    onOpenInstrument: (symbol: String) -> Unit,
     onOpenOptionChain: (underlying: String) -> Unit,
     onOpenChart: (symbol: String, timeframe: String) -> Unit,
     onCreateOrder: (InstrumentDetailRoute) -> Unit
@@ -133,6 +135,7 @@ internal fun SetupSignalsTabContent(
             items(displayedSignals, key = { it.id }) { item ->
                 DataDashSignalCard(
                     item = item,
+                    onOpenInstrument = onOpenInstrument,
                     onOpenOptionChain = onOpenOptionChain,
                     onOpenChart = onOpenChart,
                     onCreateOrder = onCreateOrder
@@ -218,6 +221,7 @@ private fun SignalsEmptyState(
 @Composable
 private fun DataDashSignalCard(
     item: DataDashSignalItem,
+    onOpenInstrument: (symbol: String) -> Unit,
     onOpenOptionChain: (underlying: String) -> Unit,
     onOpenChart: (symbol: String, timeframe: String) -> Unit,
     onCreateOrder: (InstrumentDetailRoute) -> Unit
@@ -284,6 +288,7 @@ private fun DataDashSignalCard(
         }
 
     Card(
+        onClick = { onOpenInstrument(item.symbol) },
         modifier = Modifier
             .fillMaxWidth()
             .testTag("setup_signal_card_${item.id}"),
@@ -467,6 +472,40 @@ private fun DataDashSignalCard(
                 }
             }
 
+            // 5b. Armed / Triggered / SL-to-cost IST timing line (matching Data Dash Open tab)
+            val timingLine = remember(
+                item.armedAtMillis,
+                item.triggeredAtMillis,
+                item.breakEvenAtMillis
+            ) {
+                SignalStopManager.formatTimingLine(
+                    armedAtMillis = item.armedAtMillis,
+                    triggeredAtMillis = item.triggeredAtMillis,
+                    breakEvenAtMillis = item.breakEvenAtMillis
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("setup_signal_timing_${item.id}"),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = timingLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
 
             // 6. Actions: Option Chain, Chart, Trade
@@ -638,6 +677,16 @@ private fun FnoPlanRow(
     }
     val headline = when {
         plan.structure == FnoStructure.NONE -> plan.structure.label
+        plan.structure == FnoStructure.LONG_OPTION && plan.optionStrike != null && plan.optionType != null -> {
+            val strikeText = if (plan.optionStrike == plan.optionStrike.toLong().toDouble()) {
+                plan.optionStrike.toLong().toString()
+            } else {
+                formatPrice(plan.optionStrike)
+            }
+            "Buy $strikeText ${plan.optionType}"
+        }
+        plan.structure == FnoStructure.LONG_OPTION && plan.optionType != null ->
+            "Buy ATM ${plan.optionType}"
         plan.shortStrike != null && plan.longStrike != null ->
             "${plan.structure.label} ${formatPrice(plan.shortStrike)}/${formatPrice(plan.longStrike)}"
         plan.direction > 0 -> "${plan.structure.label} · Long"

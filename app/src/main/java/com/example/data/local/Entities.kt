@@ -522,7 +522,12 @@ data class SignalEntity(
     val generatedAtMillis: Long,
     val expiresAtMillis: Long?,
     val userStatus: String = "ACTIVE", // ACTIVE, ACCEPTED, DISMISSED
-    val instrumentType: InstrumentType = InstrumentType.STOCK
+    val instrumentType: InstrumentType = InstrumentType.STOCK,
+    val initialStopLoss: BigDecimal? = null,
+    val triggeredAtMillis: Long? = null,
+    val breakEvenAtMillis: Long? = null,
+    val t1ReachedAtMillis: Long? = null,
+    val bestPrice: BigDecimal? = null
 )
 
 fun SignalEntity.toDomain(): com.example.domain.signal.TradeSignal = com.example.domain.signal.TradeSignal(
@@ -561,7 +566,8 @@ fun com.example.domain.signal.TradeSignal.toEntity(userStatus: String = "ACTIVE"
     generatedAtMillis = generatedAt.toEpochMilli(),
     expiresAtMillis = expiresAt?.toEpochMilli(),
     userStatus = userStatus,
-    instrumentType = instrumentType
+    instrumentType = instrumentType,
+    initialStopLoss = stopLoss
 )
 
 @Entity(tableName = "saved_signals")

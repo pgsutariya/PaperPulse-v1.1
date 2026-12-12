@@ -55,6 +55,7 @@ import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.PatternType
 import com.example.domain.pattern.TradeSide
 import com.example.domain.score.ChainConfluenceEvaluator
+import com.example.domain.signal.SignalStopManager
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.SignalLivePriceHeader
 import com.example.ui.components.SignalProgressMath
@@ -65,8 +66,6 @@ import com.example.ui.components.formatValidTillInstant
 import com.example.ui.components.resolveLiveInstrument
 import com.example.ui.screens.setups.ChainConfluenceBanner
 import com.example.ui.theme.LocalTradingColors
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -379,23 +378,38 @@ private fun PatternSetupCard(
     val sideColor = if (isLong) tradingColors.bullish else tradingColors.bearish
     val liveLtp = liveInstrument?.ltp?.toDouble()
     val referencePrice = liveLtp ?: setup.entryPrice
+    val stopState = remember(setup.id, setup.entryPrice, setup.stopLoss, setup.target1, isLong, liveLtp) {
+        SignalStopManager.evaluateTick(
+            entry = setup.entryPrice,
+            currentStop = setup.stopLoss,
+            initialStop = setup.stopLoss,
+            target1 = setup.target1,
+            isLong = isLong,
+            livePrice = liveLtp
+        )
+    }
 
-    val progress = remember(setup.entryPrice, setup.stopLoss, setup.target1, referencePrice, isLong) {
+    val progress = remember(setup.entryPrice, stopState.effectiveStop, setup.target1, referencePrice, isLong) {
         SignalProgressMath.compute(
             entry = setup.entryPrice,
-            stop = setup.stopLoss,
+            stop = stopState.effectiveStop,
             target = setup.target1,
             liveLtp = referencePrice,
             isLong = isLong
         )
     }
 
-    val istFmt = remember {
-        SimpleDateFormat("dd MMM, hh:mm a", Locale.US).apply {
-            timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
-        }
+    val timingLine = remember(
+        setup.signalTimestampMillis,
+        stopState.triggeredAtMillis,
+        stopState.breakEvenAtMillis
+    ) {
+        SignalStopManager.formatTimingLine(
+            armedAtMillis = setup.signalTimestampMillis,
+            triggeredAtMillis = stopState.triggeredAtMillis,
+            breakEvenAtMillis = stopState.breakEvenAtMillis
+        )
     }
-    val timeText = "${istFmt.format(Date(setup.signalTimestampMillis))} IST"
     val ageMins = ((System.currentTimeMillis() - setup.signalTimestampMillis) / 60_000L).coerceAtLeast(0L)
     val ageLabel = when {
         ageMins < 1L -> "Just now"
@@ -404,11 +418,11 @@ private fun PatternSetupCard(
         else -> "${ageMins / 1440L}d ago"
     }
 
-    val validTillText = remember(setup.id, setup.segment, setup.stopLoss, isLong) {
+    val validTillText = remember(setup.id, setup.segment, stopState.effectiveStop, isLong) {
         formatValidTillInstant(
             expiresAtMillis = null,
             segment = setup.segment,
-            stopPrice = setup.stopLoss,
+            stopPrice = stopState.effectiveStop,
             isLong = isLong
         )
     }
@@ -420,6 +434,10 @@ private fun PatternSetupCard(
     }
     val headline = setup.reasons.firstOrNull()?.takeIf { it.isNotBlank() }
         ?: "${setup.patternType.shortLabel} ${setup.side.name.lowercase(Locale.US)} setup"
+    val extraBadge = buildString {
+        append(stopState.statusBadge())
+        if (setup.isSecondEntry) append(" · 2nd Entry")
+    }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -450,7 +468,7 @@ private fun PatternSetupCard(
                 convictionLabel = "${setup.confidenceScore}% Conf",
                 maxReturnPct = progress.maxReturnPct,
                 validTillText = validTillText,
-                extraBadgeText = if (setup.isSecondEntry) "2nd Entry" else null
+                extraBadgeText = extraBadge
             )
 
             val confluence = remember(setup.id, isLong, chainScore) {
@@ -470,27 +488,31 @@ private fun PatternSetupCard(
                 setup.zone?.let { z ->
                     append(" · ${z.label}: ${formatSignalCurrencyPrice(z.low, setup.segment)}–${formatSignalCurrencyPrice(z.high, setup.segment)}")
                 } ?: append(" · Risk ${String.format(Locale.US, "%.2f", setup.riskPercent)}%")
+                if (stopState.hasStopMoved) {
+                    append(" · Orig SL ${formatSignalCurrencyPrice(setup.stopLoss, setup.segment)}")
+                }
             }
             StopEntryTargetProgressSection(
                 metrics = progress,
-                stopText = formatSignalCurrencyPrice(setup.stopLoss, setup.segment),
+                stopText = formatSignalCurrencyPrice(stopState.effectiveStop, setup.segment),
                 entryText = formatSignalCurrencyPrice(setup.entryPrice, setup.segment),
                 targetText = formatSignalCurrencyPrice(setup.target1, setup.segment),
-                stopLabel = "Micro SL",
+                stopLabel = stopState.stopLabel("Micro SL"),
                 entryLabel = "Entry",
                 targetLabel = "Target 1",
                 secondaryTargetsNote = zoneOrRiskNote
             )
 
-            // 4. Setup timestamp & age
+            // 4. Armed / Triggered / SL-to-cost IST timing line & age (same as Data Dash)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("pattern_setup_time_${setup.id}"),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -501,9 +523,11 @@ private fun PatternSetupCard(
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        text = "Setup Time: $timeText",
+                        text = timingLine,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Text(

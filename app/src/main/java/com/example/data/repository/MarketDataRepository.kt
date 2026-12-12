@@ -64,6 +64,18 @@ interface MarketDataRepository {
     ): Result<Instrument> =
         Result.failure(UnsupportedOperationException("Custom instrument creation unavailable"))
 
+    /**
+     * Ensures [symbol] exists in the live instrument universe (matching exact symbols, common
+     * index/MCX aliases, or creating & subscribing a new instrument entry with optional
+     * [fallbackPrice] when offline). Never blocks indefinitely on network latency.
+     */
+    suspend fun ensureInstrumentAvailable(
+        symbol: String,
+        preferredSegment: MarketSegment? = null,
+        fallbackPrice: Double? = null
+    ): Result<Instrument> =
+        addCustomInstrument(symbol, preferredSegment ?: MarketSegment.NSE)
+
     suspend fun fetchLiveOptionChain(
         underlying: String,
         expiry: String? = null,

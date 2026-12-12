@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -82,6 +83,7 @@ import com.example.domain.signal.SignalConfidence
 import com.example.domain.signal.SignalDirection
 import com.example.domain.signal.SignalOutcome
 import com.example.domain.signal.SignalRecord
+import com.example.domain.signal.SignalStopManager
 import com.example.domain.signal.SignalStrategy
 import com.example.domain.signal.TradeSignal
 import com.example.ui.components.AiSecondOpinionCard
@@ -703,6 +705,10 @@ fun SignalsScreen(
         ) {
             SignalDetailSheetContent(
                 item = item,
+                liveInstrument = com.example.ui.components.resolveLiveInstrument(
+                    symbol = item.signal.symbol,
+                    quotesBySymbol = state.quotesBySymbol
+                ),
                 aiState = state.selectedAiState,
                 aiConnectionStatus = state.aiConnectionStatus,
                 onAnalyzeAi = { viewModel.analyzeSignalWithAi(item.signal) },
@@ -915,18 +921,44 @@ private fun SignalCard(
     val target1Val = sig.target1.toDouble()
     val liveLtp = liveInstrument?.ltp?.toDouble()
     val referencePrice = liveLtp ?: entryVal
+    val stopState = remember(
+        sig.id,
+        entryVal,
+        stopVal,
+        item.initialStopLoss,
+        target1Val,
+        isLong,
+        liveLtp,
+        item.triggeredAtMillis,
+        item.breakEvenAtMillis,
+        item.t1ReachedAtMillis,
+        item.bestPrice
+    ) {
+        SignalStopManager.evaluateTick(
+            entry = entryVal,
+            currentStop = stopVal,
+            initialStop = item.initialStopLoss.toDouble(),
+            target1 = target1Val,
+            isLong = isLong,
+            livePrice = liveLtp,
+            prevTriggeredAtMillis = item.triggeredAtMillis,
+            prevBreakEvenAtMillis = item.breakEvenAtMillis,
+            prevT1ReachedAtMillis = item.t1ReachedAtMillis,
+            prevBestPrice = item.bestPrice?.toDouble()
+        )
+    }
 
-    val progress = remember(entryVal, stopVal, target1Val, referencePrice, isLong) {
+    val progress = remember(entryVal, stopState.effectiveStop, target1Val, referencePrice, isLong) {
         com.example.ui.components.SignalProgressMath.compute(
             entry = entryVal,
-            stop = stopVal,
+            stop = stopState.effectiveStop,
             target = target1Val,
             liveLtp = referencePrice,
             isLong = isLong
         )
     }
 
-    val genMs = sig.generatedAt.toEpochMilli()
+    val genMs = item.armedAtMillis
     val ageMins = ((System.currentTimeMillis() - genMs) / 60_000L).coerceAtLeast(0L)
     val ageText = when {
         ageMins < 1L -> "Just now"
@@ -934,12 +966,22 @@ private fun SignalCard(
         ageMins < 1440L -> "${ageMins / 60L}h ${ageMins % 60L}m ago"
         else -> "${ageMins / 1440L}d ago"
     }
-    val istTime = MarketClock.formatIstShortTime(genMs)
-    val validTillText = remember(sig.id, sig.expiresAt, sig.segment, stopVal, isLong) {
+    val timingLine = remember(
+        item.armedAtMillis,
+        stopState.triggeredAtMillis,
+        stopState.breakEvenAtMillis
+    ) {
+        SignalStopManager.formatTimingLine(
+            armedAtMillis = item.armedAtMillis,
+            triggeredAtMillis = stopState.triggeredAtMillis,
+            breakEvenAtMillis = stopState.breakEvenAtMillis
+        )
+    }
+    val validTillText = remember(sig.id, sig.expiresAt, sig.segment, stopState.effectiveStop, isLong) {
         com.example.ui.components.formatValidTillInstant(
             expiresAtMillis = sig.expiresAt?.toEpochMilli(),
             segment = sig.segment,
-            stopPrice = stopVal,
+            stopPrice = stopState.effectiveStop,
             isLong = isLong
         )
     }
@@ -960,7 +1002,12 @@ private fun SignalCard(
         sig.strategy == SignalStrategy.BTST_STBT -> if (isLong) "BTST" else "STBT"
         else -> "${sig.confidence.label} Conf"
     }
-    val extraBadge = item.rsiBadgeLabel?.let { "$baseExtraBadge · $it" } ?: baseExtraBadge
+    val extraBadge = buildString {
+        append(stopState.statusBadge())
+        append(" · ")
+        append(baseExtraBadge)
+        item.rsiBadgeLabel?.let { append(" · $it") }
+    }
 
     Surface(
         modifier = Modifier
@@ -1016,16 +1063,49 @@ private fun SignalCard(
             )
 
             // 3. Center-Zero Stop — Entry — Target Live Progress Track
+            val secondaryNote = buildString {
+                append("T2 ${RiskMath.formatPrice(sig.target2, sig.segment)}")
+                append(" · R:R 1:${String.format(Locale.US, "%.1f", sig.riskRewardRatio)}")
+                if (stopState.hasStopMoved) {
+                    append(" · Orig SL ${RiskMath.formatPrice(item.initialStopLoss, sig.segment)}")
+                }
+            }
             com.example.ui.components.StopEntryTargetProgressSection(
                 metrics = progress,
-                stopText = RiskMath.formatPrice(sig.stopLoss, sig.segment),
+                stopText = RiskMath.formatPrice(
+                    BigDecimal.valueOf(stopState.effectiveStop),
+                    sig.segment
+                ),
                 entryText = RiskMath.formatPrice(sig.entryPrice, sig.segment),
                 targetText = RiskMath.formatPrice(sig.target1, sig.segment),
-                secondaryTargetsNote = "T2 ${RiskMath.formatPrice(sig.target2, sig.segment)} · " +
-                    "R:R 1:${String.format(Locale.US, "%.1f", sig.riskRewardRatio)}"
+                stopLabel = stopState.stopLabel(),
+                secondaryTargetsNote = secondaryNote
             )
 
-            // 4. Footer: IST Time + Age + Create Order button
+            // 4. Armed / Triggered / SL-to-cost IST timing line (same format as Data Dash)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("signal_timing_${sig.symbol}"),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = timingLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // 5. Footer: Status + Age + Create Order button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1033,7 +1113,7 @@ private fun SignalCard(
             ) {
                 val statusTag = if (item.userStatus == "ACCEPTED") "Accepted · " else ""
                 Text(
-                    text = "${statusTag}$istTime IST · $ageText",
+                    text = "${statusTag}$ageText",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1076,6 +1156,7 @@ private fun PriceMetricCell(label: String, value: String, valueColor: Color) {
 @Composable
 private fun SignalDetailSheetContent(
     item: SignalUiItem,
+    liveInstrument: com.example.domain.model.Instrument? = null,
     aiState: AiUiState<AiSignalSecondOpinion>,
     aiConnectionStatus: AiConnectionStatus,
     onAnalyzeAi: () -> Unit,
@@ -1091,6 +1172,32 @@ private fun SignalDetailSheetContent(
     val tradingColors = LocalTradingColors.current
     val isLong = sig.direction == SignalDirection.LONG
     val dirColor = if (isLong) tradingColors.bullish else tradingColors.bearish
+    val stopState = remember(
+        sig.id,
+        sig.entryPrice,
+        sig.stopLoss,
+        item.initialStopLoss,
+        sig.target1,
+        isLong,
+        liveInstrument?.ltp,
+        item.triggeredAtMillis,
+        item.breakEvenAtMillis,
+        item.t1ReachedAtMillis,
+        item.bestPrice
+    ) {
+        SignalStopManager.evaluateTick(
+            entry = sig.entryPrice.toDouble(),
+            currentStop = sig.stopLoss.toDouble(),
+            initialStop = item.initialStopLoss.toDouble(),
+            target1 = sig.target1.toDouble(),
+            isLong = isLong,
+            livePrice = liveInstrument?.ltp?.toDouble(),
+            prevTriggeredAtMillis = item.triggeredAtMillis,
+            prevBreakEvenAtMillis = item.breakEvenAtMillis,
+            prevT1ReachedAtMillis = item.t1ReachedAtMillis,
+            prevBestPrice = item.bestPrice?.toDouble()
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -1137,10 +1244,30 @@ private fun SignalDetailSheetContent(
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DetailRow("Advisory Entry", RiskMath.formatPrice(sig.entryPrice, sig.segment), MaterialTheme.colorScheme.onSurface)
-                DetailRow("Stop Loss", RiskMath.formatPrice(sig.stopLoss, sig.segment), tradingColors.bearish)
+                DetailRow(
+                    label = stopState.stopLabel("Stop Loss"),
+                    value = RiskMath.formatPrice(BigDecimal.valueOf(stopState.effectiveStop), sig.segment),
+                    valueColor = when {
+                        stopState.isTrailing -> tradingColors.bullish
+                        stopState.isStopAtCost -> tradingColors.amber
+                        else -> tradingColors.bearish
+                    }
+                )
+                if (stopState.hasStopMoved) {
+                    DetailRow("Original SL", RiskMath.formatPrice(item.initialStopLoss, sig.segment), MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 DetailRow("Target 1", RiskMath.formatPrice(sig.target1, sig.segment), tradingColors.bullish)
                 DetailRow("Target 2", RiskMath.formatPrice(sig.target2, sig.segment), tradingColors.bullish)
                 DetailRow("Max Risk:Reward", String.format(Locale.US, "1 : %.2f", sig.riskRewardRatio), MaterialTheme.colorScheme.primary)
+                DetailRow("Armed", SignalStopManager.formatIstTimestamp(item.armedAtMillis), MaterialTheme.colorScheme.onSurfaceVariant)
+                DetailRow(
+                    label = "Triggered",
+                    value = stopState.triggeredAtMillis?.let { SignalStopManager.formatIstTimestamp(it) } ?: "Waiting for entry",
+                    valueColor = if (stopState.isTriggered) tradingColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                stopState.breakEvenAtMillis?.let { beMs ->
+                    DetailRow("SL to Cost (50%)", SignalStopManager.formatIstTimestamp(beMs), tradingColors.amber)
+                }
                 val sheetWinProb = item.winProbabilityPercent
                 val sheetProbColor = when {
                     sheetWinProb >= 65 -> tradingColors.bullish

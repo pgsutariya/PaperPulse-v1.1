@@ -450,7 +450,10 @@ class AngelOnePriceFeed : PriceFeed {
             Triple("SENSEX26NOVFUT", "SENSEX", "BFO"),
             Triple("GOLD26DECFUT", "GOLD", "MCX"),
             Triple("SILVERM26DECFUT", "SILVERM", "MCX"),
-            Triple("CRUDEOIL26NOVFUT", "CRUDEOIL", "MCX")
+            Triple("CRUDEOIL26NOVFUT", "CRUDEOIL", "MCX"),
+            Triple("NATURALGAS26NOVFUT", "NATURALGAS", "MCX"),
+            Triple("COPPER26NOVFUT", "COPPER", "MCX"),
+            Triple("ZINC26NOVSTOCK", "ZINC", "MCX")
         )
         val newlyMapped = mutableListOf<SmartApiTokenMapping>()
         for ((watchlistSym, underlying, exch) in seededAliases) {

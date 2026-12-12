@@ -368,6 +368,18 @@ class InstrumentDetailViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            val existing = marketDataRepository.observeInstrument(symbol).first()
+            if (existing == null) {
+                val segment = com.example.domain.scan.ScanUniverse.defaultSegment(symbol)
+                val fallbackPrice = route.prefillEntry?.toDoubleOrNull()?.takeIf { it > 0.0 }
+                marketDataRepository.ensureInstrumentAvailable(
+                    symbol = symbol,
+                    preferredSegment = segment,
+                    fallbackPrice = fallbackPrice
+                )
+            }
+        }
+        viewModelScope.launch {
             val initialPreset = prefsRepository.chartIndicatorPresetFlow.first()
             _savedDefaultPreset.value = initialPreset
             _activeIndicators.value = initialPreset.enabled
@@ -998,8 +1010,9 @@ class InstrumentDetailViewModel @Inject constructor(
     fun updateGtdDateMillis(millis: Long) = _draft.update { it.copy(gtdDateMillis = millis) }
 
     fun nudgePrice(percentDelta: BigDecimal) {
+        val targetSymbol = uiState.value.instrument?.symbol ?: symbol
         viewModelScope.launch {
-            marketDataRepository.nudgePrice(symbol, percentDelta)
+            marketDataRepository.nudgePrice(targetSymbol, percentDelta)
         }
     }
 

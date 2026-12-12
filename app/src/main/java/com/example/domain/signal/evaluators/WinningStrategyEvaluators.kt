@@ -169,7 +169,7 @@ class StockOptionsMomentumEvaluator : StrategyEvaluator {
     override fun evaluate(context: SignalContext): TradeSignal? {
         if (context.instrumentType != InstrumentType.OPTIONS) return null
 
-        val candidateFrames = listOf(Timeframe.M5, Timeframe.M15, Timeframe.M3)
+        val candidateFrames = listOf(Timeframe.M5, Timeframe.M15, Timeframe.M3, Timeframe.H1)
         for (tf in candidateFrames) {
             val candles = context.candlesByTimeframe[tf] ?: continue
             if (candles.size < 25) continue
@@ -190,42 +190,53 @@ class StockOptionsMomentumEvaluator : StrategyEvaluator {
             val vw = sessionVwap.lastOrNull()?.vwap ?: curr.close
             val atrVal = (atr[lastIdx] ?: (curr.high - curr.low)).coerceAtLeast(curr.close * 0.02)
 
-            val avgVol = candles.subList((lastIdx - 15).coerceAtLeast(0), lastIdx)
-                .map { it.volume.coerceAtLeast(1.0) }.average().coerceAtLeast(1.0)
-            val rvol = curr.volume / avgVol
+            val recentVols = candles.subList((lastIdx - 15).coerceAtLeast(0), lastIdx).map { it.volume }
+            val avgVol = recentVols.filter { it > 0.0 }.takeIf { it.isNotEmpty() }?.average() ?: 0.0
+            val hasMeaningfulVolume = curr.volume > 0.0 && avgVol > 1.0
+            val rvol = if (hasMeaningfulVolume) curr.volume / avgVol else 1.20
 
             val prevHigh5 = candles.subList(lastIdx - 5, lastIdx).maxOf { it.high }
-            val isCall = context.symbol.uppercase().endsWith("CE") || context.symbol.uppercase().endsWith("C")
+            val prevLow5 = candles.subList(lastIdx - 5, lastIdx).minOf { it.low }
+            val upperSym = context.symbol.uppercase(Locale.US)
+            val isCall = upperSym.endsWith("CE") || upperSym.endsWith("C")
             val optLabel = if (isCall) "Call (CE)" else "Put (PE)"
 
-            // Options buyers thrive on directional premium expansion (LONG option premium)
+            // Options buyers thrive on directional premium expansion (LONG CE on upside, LONG PE on downside).
+            val bullVolumeOk = !hasMeaningfulVolume || rvol >= 1.05
             val bullPremiumExpansion = curr.close > curr.open &&
-                curr.close > e9 && e9 >= e21 * 0.995 &&
-                curr.close >= vw * 0.995 &&
-                (curr.close >= prevHigh5 * 0.995 || curr.close > prev.high) &&
-                r in 50.0..86.0 &&
-                rvol >= 1.15
+                curr.close >= e9 && e9 >= e21 * 0.99 &&
+                curr.close >= vw * 0.99 &&
+                (curr.close >= prevHigh5 * 0.99 || curr.close > prev.high || curr.close > prev.close * 1.01) &&
+                r in 46.0..95.0 &&
+                bullVolumeOk
 
             // Or sharp premium breakdown / writer dominance (SHORT option premium)
+            val bearVolumeOk = !hasMeaningfulVolume || rvol >= 1.10
             val bearPremiumDecay = curr.close < curr.open &&
-                curr.close < e9 && e9 < e21 &&
-                curr.close < vw * 0.992 &&
-                r in 15.0..48.0 &&
-                rvol >= 1.25
+                curr.close <= e9 && e9 <= e21 * 1.01 &&
+                curr.close <= vw * 1.01 &&
+                (curr.close <= prevLow5 * 1.01 || curr.close < prev.low || curr.close < prev.close * 0.99) &&
+                r in 5.0..54.0 &&
+                bearVolumeOk
 
             if (!bullPremiumExpansion && !bearPremiumDecay) continue
 
             val isLong = bullPremiumExpansion
             val entry = curr.close
-            // Option-calibrated risk (10%..24% of option premium) to respect gamma & theta dynamics
+            // Option-calibrated risk (8%..24% of option premium) to respect gamma & theta dynamics
             val risk = (atrVal * 1.35).coerceIn(entry * 0.08, entry * 0.24)
             val sl = if (isLong) (entry - risk).coerceAtLeast(entry * 0.65) else entry + risk
             val t1 = if (isLong) entry + risk * 1.8 else (entry - risk * 1.6).coerceAtLeast(entry * 0.40)
             val t2 = if (isLong) entry + risk * 3.0 else (entry - risk * 2.5).coerceAtLeast(entry * 0.20)
 
+            val volumeNote = if (hasMeaningfulVolume) {
+                "RVOL ${String.format(Locale.US, "%.2f", rvol)}x"
+            } else {
+                "Price-action premium expansion"
+            }
             val reasons = listOf(
                 "$optLabel Option Momentum: Premium ${if (isLong) "breakout above" else "rejection below"} VWAP (${SignalBuilders.fmt(vw)}) & EMA 9",
-                "Theta-Defense Filter Passed: RVOL ${String.format(Locale.US, "%.2f", rvol)}x + ATR expansion (${SignalBuilders.fmt(atrVal)})",
+                "Theta-Defense Filter Passed: $volumeNote + ATR expansion (${SignalBuilders.fmt(atrVal)})",
                 "Option RSI(14) = ${SignalBuilders.fmt(r)} confirming ${if (isLong) "gamma buyer flow" else "premium decay / writing pressure"}",
                 "Options Risk-Calibrated SL (${String.format(Locale.US, "%.1f", (risk / entry) * 100.0)}% premium) • T1 1.8R / T2 3.0R"
             )
@@ -240,7 +251,7 @@ class StockOptionsMomentumEvaluator : StrategyEvaluator {
                 stopLoss = sl,
                 target1 = t1,
                 target2 = t2,
-                confidence = if (rvol >= 1.35) SignalConfidence.HIGH else SignalConfidence.MEDIUM,
+                confidence = if (hasMeaningfulVolume && rvol >= 1.35) SignalConfidence.HIGH else SignalConfidence.MEDIUM,
                 reasons = reasons,
                 expiryBars = 8
             )

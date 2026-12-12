@@ -110,23 +110,33 @@ class PublicMarketQuotePoller @Inject constructor(
                         .firstOrNull { it.price > 0.0 }
                         ?: continue
 
+                    val factor = mapping.convertFactor(cachedUsdInr)
                     if (inst.type == InstrumentType.OPTIONS && inst.strikePrice != null && inst.optionType != null) {
-                        val spot = raw.price
-                        val strike = inst.strikePrice.toDouble()
-                        val isCall = inst.optionType == OptionType.CE
-                        val bsPrice = OptionGreeksCalculator.blackScholesPrice(
+                        val spot = raw.price * factor
+                        val bsPrice = computePublicOptionPremium(
                             spot = spot,
-                            strike = strike,
-                            t = 7.0 / 365.0,
-                            r = 0.065,
-                            sigma = if (inst.symbol.contains("BANKNIFTY")) 0.17 else 0.145,
-                            isCall = isCall
-                        ).coerceAtLeast(inst.tickSize.toDouble())
+                            strike = inst.strikePrice.toDouble(),
+                            isCall = inst.optionType == OptionType.CE,
+                            symbol = inst.symbol,
+                            segment = inst.segment,
+                            tickSize = inst.tickSize.toDouble()
+                        )
                         val ltp = RiskMath.roundToTick(BigDecimal.valueOf(bsPrice), inst.tickSize)
+                        val prevClose = raw.previousClose?.takeIf { it > 0.0 }?.let { prevSpotRaw ->
+                            val prevBs = computePublicOptionPremium(
+                                spot = prevSpotRaw * factor,
+                                strike = inst.strikePrice.toDouble(),
+                                isCall = inst.optionType == OptionType.CE,
+                                symbol = inst.symbol,
+                                segment = inst.segment,
+                                tickSize = inst.tickSize.toDouble()
+                            )
+                            RiskMath.roundToTick(BigDecimal.valueOf(prevBs), inst.tickSize)
+                        } ?: inst.previousClose
                         results[inst.symbol] = PublicMarketQuote(
                             symbol = inst.symbol,
                             ltp = ltp,
-                            previousClose = inst.previousClose,
+                            previousClose = prevClose,
                             dayHigh = inst.dayHigh.max(ltp),
                             dayLow = inst.dayLow.min(ltp),
                             volume = raw.volume,
@@ -135,7 +145,6 @@ class PublicMarketQuotePoller @Inject constructor(
                         continue
                     }
 
-                    val factor = mapping.convertFactor(cachedUsdInr)
                     val ltp = RiskMath.roundToTick(
                         BigDecimal.valueOf(raw.price * factor).max(inst.tickSize),
                         inst.tickSize
@@ -290,6 +299,11 @@ class PublicMarketQuotePoller @Inject constructor(
                     fallbackSymbols = listOf("^CNXFIN")
                 )
                 sym.startsWith("MIDCPNIFTY") -> YahooMapping("NIFTY_MID_SELECT.NS", "NSE Live Public")
+                sym.startsWith("NIFTYNXT50") || sym == "NIFTY NEXT 50" -> YahooMapping(
+                    yahooSymbol = "^NSMIDCP",
+                    sourceLabel = "NSE Live Public",
+                    fallbackSymbols = listOf("NIFTYJR.NS", "^NSEI")
+                )
                 sym.startsWith("NIFTY") -> YahooMapping("^NSEI", "NSE Live Public")
                 inst.type == InstrumentType.STOCK -> {
                     val base = sym.removePrefix("NSE:").removeSuffix("-EQ")
@@ -302,7 +316,7 @@ class PublicMarketQuotePoller @Inject constructor(
             }
             MarketSegment.BSE -> when {
                 sym.contains("SENSEX") -> YahooMapping("^BSESN", "BSE Live Public")
-                sym.contains("BANKEX") -> YahooMapping("BSE-BANK.BO", "BSE Live Public")
+                sym.contains("BANKEX") -> YahooMapping("BSE-BANK.BO", "BSE Live Public", fallbackSymbols = listOf("^NSEBANK"))
                 inst.type == InstrumentType.STOCK -> {
                     val base = sym.removePrefix("BSE:").removeSuffix("-EQ")
                     YahooMapping("$base.BO", "BSE Live Public")
@@ -328,6 +342,9 @@ class PublicMarketQuotePoller @Inject constructor(
                 // Comex Copper ($/lb) -> MCX Copper (₹/kg): 2.20462 lb/kg
                 sym.startsWith("COPPER") ->
                     YahooMapping("HG=F", "MCX Live Public") { fx -> fx * 2.20462 }
+                // Zinc proxy (LME/CME Zinc or industrial base-metal proxy scaled to ₹/kg)
+                sym.startsWith("ZINC") ->
+                    YahooMapping("HG=F", "MCX Live Public") { fx -> fx * 0.72 }
                 else -> null
             }
             MarketSegment.CRYPTO -> null
@@ -348,7 +365,49 @@ class PublicMarketQuotePoller @Inject constructor(
         return if (clean.endsWith("USDT")) clean else "${clean}USDT"
     }
 
-    private companion object {
-        const val CACHE_TTL_MS = 4_000L
+    companion object {
+        private const val CACHE_TTL_MS = 4_000L
+
+        /**
+         * Computes a live-spot-anchored Black-Scholes option premium for public fallback quotes.
+         * Uses segment-appropriate implied volatility and keeps seeded strikes responsive when
+         * the live spot has drifted far from a static seed strike so stock/MCX options never
+         * flat-line at the minimum tick floor.
+         */
+        internal fun computePublicOptionPremium(
+            spot: Double,
+            strike: Double,
+            isCall: Boolean,
+            symbol: String,
+            segment: MarketSegment,
+            tickSize: Double
+        ): Double {
+            if (spot <= 0.0 || strike <= 0.0) return tickSize.coerceAtLeast(0.05)
+            val upper = symbol.uppercase()
+            val sigma = when {
+                segment == MarketSegment.MCX -> 0.36
+                upper.startsWith("BANKNIFTY") -> 0.18
+                upper.startsWith("NIFTY") || upper.startsWith("SENSEX") ||
+                    upper.startsWith("FINNIFTY") || upper.startsWith("MIDCPNIFTY") -> 0.15
+                else -> 0.28 // Stock options carry higher single-name IV than index options
+            }
+            // If a static seed strike drifted >12% away from live spot, keep the effective strike
+            // bounded within 8% so the synthetic public quote retains realistic delta/gamma response.
+            val moneynessDrift = kotlin.math.abs(spot - strike) / spot
+            val effectiveStrike = if (moneynessDrift > 0.12) {
+                val clampedOffset = if (strike > spot) 1.04 else 0.96
+                spot * clampedOffset
+            } else {
+                strike
+            }
+            return OptionGreeksCalculator.blackScholesPrice(
+                spot = spot,
+                strike = effectiveStrike,
+                t = 14.0 / 365.0,
+                r = 0.065,
+                sigma = sigma,
+                isCall = isCall
+            ).coerceAtLeast(tickSize.coerceAtLeast(0.05))
+        }
     }
 }

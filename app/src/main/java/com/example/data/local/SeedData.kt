@@ -107,6 +107,34 @@ object SeedData {
             optionType = OptionType.CE
         ),
         instrument(
+            symbol = "NIFTY26NOV24400PE",
+            displayName = "NIFTY 24400 Put Nov",
+            segment = MarketSegment.NSE,
+            type = InstrumentType.OPTIONS,
+            lotSize = 65,
+            tickSize = "0.05",
+            ltp = "148.60",
+            prevClose = "169.40",
+            volume = 16_250_000L,
+            expiryLabel = "26 Nov 2026",
+            strikePrice = "24400.00",
+            optionType = OptionType.PE
+        ),
+        instrument(
+            symbol = "BANKNIFTY26NOV52200CE",
+            displayName = "BANKNIFTY 52200 Call Nov",
+            segment = MarketSegment.NSE,
+            type = InstrumentType.OPTIONS,
+            lotSize = 30,
+            tickSize = "0.05",
+            ltp = "324.80",
+            prevClose = "286.50",
+            volume = 14_120_000L,
+            expiryLabel = "26 Nov 2026",
+            strikePrice = "52200.00",
+            optionType = OptionType.CE
+        ),
+        instrument(
             symbol = "BANKNIFTY26NOV52000PE",
             displayName = "BANKNIFTY 52000 Put Nov",
             segment = MarketSegment.NSE,
@@ -170,6 +198,20 @@ object SeedData {
             expiryLabel = "27 Nov 2026",
             strikePrice = "80000.00",
             optionType = OptionType.CE
+        ),
+        instrument(
+            symbol = "SENSEX26NOV80000PE",
+            displayName = "SENSEX 80000 Put Nov",
+            segment = MarketSegment.BSE,
+            type = InstrumentType.OPTIONS,
+            lotSize = 25,
+            tickSize = "0.05",
+            ltp = "386.40",
+            prevClose = "431.20",
+            volume = 3_980_400L,
+            expiryLabel = "27 Nov 2026",
+            strikePrice = "80000.00",
+            optionType = OptionType.PE
         ),
 
         // CRYPTO Spot, Perpetual Futures & Options
@@ -297,14 +339,80 @@ object SeedData {
             optionType = OptionType.CE
         ),
         instrument(
+            symbol = "CRUDEOIL26NOV5800PE",
+            displayName = "Crude Oil 5800 Put Nov",
+            segment = MarketSegment.MCX,
+            type = InstrumentType.OPTIONS,
+            lotSize = 100,
+            tickSize = "0.10",
+            ltp = "98.50",
+            prevClose = "112.20",
+            volume = 28_400L,
+            expiryLabel = "19 Nov 2026",
+            strikePrice = "5800.00",
+            optionType = OptionType.PE
+        ),
+        instrument(
+            symbol = "NATURALGAS26NOVFUT",
+            displayName = "MCX Natural Gas Nov Fut",
+            segment = MarketSegment.MCX,
+            type = InstrumentType.FUTURES,
+            lotSize = 1250,
+            tickSize = "0.10",
+            ltp = "248.60",
+            prevClose = "242.10",
+            volume = 94_500L,
+            expiryLabel = "25 Nov 2026"
+        ),
+        instrument(
+            symbol = "NATURALGAS26NOV250CE",
+            displayName = "Natural Gas 250 Call Nov",
+            segment = MarketSegment.MCX,
+            type = InstrumentType.OPTIONS,
+            lotSize = 1250,
+            tickSize = "0.10",
+            ltp = "14.80",
+            prevClose = "12.20",
+            volume = 42_100L,
+            expiryLabel = "25 Nov 2026",
+            strikePrice = "250.00",
+            optionType = OptionType.CE
+        ),
+        instrument(
+            symbol = "NATURALGAS26NOV240PE",
+            displayName = "Natural Gas 240 Put Nov",
+            segment = MarketSegment.MCX,
+            type = InstrumentType.OPTIONS,
+            lotSize = 1250,
+            tickSize = "0.10",
+            ltp = "11.40",
+            prevClose = "13.90",
+            volume = 36_800L,
+            expiryLabel = "25 Nov 2026",
+            strikePrice = "240.00",
+            optionType = OptionType.PE
+        ),
+        instrument(
+            symbol = "COPPER26NOVFUT",
+            displayName = "MCX Copper Nov Futures",
+            segment = MarketSegment.MCX,
+            type = InstrumentType.FUTURES,
+            lotSize = 2500,
+            tickSize = "0.05",
+            ltp = "822.40",
+            prevClose = "815.60",
+            volume = 21_400L,
+            expiryLabel = "28 Nov 2026"
+        ),
+        instrument(
             symbol = "ZINC26NOVSTOCK",
-            displayName = "MCX Copper Mini Spot Proxy",
+            displayName = "MCX Zinc Spot Proxy",
             segment = MarketSegment.MCX,
             type = InstrumentType.STOCK,
             lotSize = 1,
             tickSize = "0.05",
-            ltp = "818.25",
-            prevClose = "814.00",
+            ltp = "278.40",
+            prevClose = "276.10",
             volume = 14_500L,
             supportsCarryForward = false // Demonstrates intraday-only rule where product conversion is disabled
         )
@@ -410,6 +518,20 @@ object SeedData {
             optionType = OptionType.CE
         ),
         instrument(
+            symbol = "TATAMOTORS26NOV800PE",
+            displayName = "TATAMOTORS 800 Put Nov",
+            segment = MarketSegment.NSE,
+            type = InstrumentType.OPTIONS,
+            lotSize = 550,
+            tickSize = "0.05",
+            ltp = "19.20",
+            prevClose = "22.85",
+            volume = 6_410_000L,
+            expiryLabel = "26 Nov 2026",
+            strikePrice = "800.00",
+            optionType = OptionType.PE
+        ),
+        instrument(
             symbol = "SBIN26NOV840CE",
             displayName = "SBIN 840 Call Nov",
             segment = MarketSegment.NSE,
@@ -422,6 +544,20 @@ object SeedData {
             expiryLabel = "26 Nov 2026",
             strikePrice = "840.00",
             optionType = OptionType.CE
+        ),
+        instrument(
+            symbol = "SBIN26NOV820PE",
+            displayName = "SBIN 820 Put Nov",
+            segment = MarketSegment.NSE,
+            type = InstrumentType.OPTIONS,
+            lotSize = 750,
+            tickSize = "0.05",
+            ltp = "15.65",
+            prevClose = "18.90",
+            volume = 7_850_000L,
+            expiryLabel = "26 Nov 2026",
+            strikePrice = "820.00",
+            optionType = OptionType.PE
         ),
         instrument(
             symbol = "ICICIBANK26NOV1320CE",
@@ -438,6 +574,20 @@ object SeedData {
             optionType = OptionType.CE
         ),
         instrument(
+            symbol = "ICICIBANK26NOV1300PE",
+            displayName = "ICICIBANK 1300 Put Nov",
+            segment = MarketSegment.NSE,
+            type = InstrumentType.OPTIONS,
+            lotSize = 700,
+            tickSize = "0.05",
+            ltp = "21.30",
+            prevClose = "25.40",
+            volume = 5_340_000L,
+            expiryLabel = "26 Nov 2026",
+            strikePrice = "1300.00",
+            optionType = OptionType.PE
+        ),
+        instrument(
             symbol = "INFY26NOV1900CE",
             displayName = "INFY 1900 Call Nov",
             segment = MarketSegment.NSE,
@@ -450,6 +600,20 @@ object SeedData {
             expiryLabel = "26 Nov 2026",
             strikePrice = "1900.00",
             optionType = OptionType.CE
+        ),
+        instrument(
+            symbol = "INFY26NOV1860PE",
+            displayName = "INFY 1860 Put Nov",
+            segment = MarketSegment.NSE,
+            type = InstrumentType.OPTIONS,
+            lotSize = 400,
+            tickSize = "0.05",
+            ltp = "28.90",
+            prevClose = "33.50",
+            volume = 4_120_000L,
+            expiryLabel = "26 Nov 2026",
+            strikePrice = "1860.00",
+            optionType = OptionType.PE
         )
     )
 

@@ -366,9 +366,17 @@ class ScheduledScanRunner @Inject constructor(
             candleAggregator.getCandles(underlying, includeInProgress = true)
         }.getOrNull()
         val latest = candles?.let { latestCandle(it) }
-        val spot = latest?.close?.takeIf { it > 0.0 } ?: score.spot
+        val liveQuoteInst = runCatching {
+            val allInst = marketDataRepository.instruments.first()
+            val quotesMap = allInst.associateBy { it.symbol.uppercase(Locale.US) }
+            com.example.ui.components.resolveLiveInstrument(underlying, quotesMap, underlying)
+        }.getOrNull()
+        val liveLtp = liveQuoteInst?.ltp?.toDouble()?.takeIf { it > 0.0 }
+        val spot = liveLtp ?: latest?.close?.takeIf { it > 0.0 } ?: score.spot
         if (spot <= 0.0) return 0
         val day = candles?.get(Timeframe.D1)?.lastOrNull()
+        val dayHigh = maxOf(day?.high ?: spot, liveQuoteInst?.dayHigh?.toDouble() ?: spot)
+        val dayLow = minOf(day?.low ?: spot, liveQuoteInst?.dayLow?.toDouble()?.takeIf { it > 0.0 } ?: spot)
 
         val blackout = if (EventRiskWindow.hasFeedCoverage(segment, economicCalendar.coveredRegions)) {
             EventRiskWindow.blackoutEvent(calendar, segment, nowMillis)
@@ -382,8 +390,8 @@ class ScheduledScanRunner @Inject constructor(
                 segment = segment,
                 nowMillis = nowMillis,
                 spot = spot,
-                dayHigh = day?.high,
-                dayLow = day?.low,
+                dayHigh = dayHigh,
+                dayLow = dayLow,
                 dayOpen = day?.open,
                 proposals = if (blackout == null) {
                     ChainTierProposals.proposeAll(score = score, segment = segment, nowMillis = nowMillis)
