@@ -62,4 +62,43 @@ class AngelOnePriceFeedAuditTest {
         assertFalse(fpBase.contains("4321"))
         assertFalse(fpBase.contains("JBSWY3DPEHPK3PXP"))
     }
+
+    @Test
+    fun `ipv4 preferred dns orders ipv4 addresses before ipv6 while keeping fallback`() {
+        val v6First = java.net.InetAddress.getByAddress(
+            "apiconnect.angelone.in",
+            byteArrayOf(0x26, 0x06, 0x47, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
+        )
+        val v4 = java.net.InetAddress.getByAddress(
+            "apiconnect.angelone.in",
+            byteArrayOf(104, 18, 22, 5)
+        )
+        val v6Second = java.net.InetAddress.getByAddress(
+            "apiconnect.angelone.in",
+            byteArrayOf(0x26, 0x06, 0x47, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2)
+        )
+
+        val ordered = Ipv4PreferredDns.orderAddresses(listOf(v6First, v4, v6Second))
+        assertEquals(3, ordered.size)
+        assertTrue(ordered[0] is java.net.Inet4Address)
+        assertEquals(v4, ordered[0])
+        assertEquals(v6First, ordered[1])
+        assertEquals(v6Second, ordered[2])
+    }
+
+    @Test
+    fun `option score systemic failure detector flags auth rate limit and network timeouts`() {
+        assertTrue(com.example.data.score.OptionScoreService.isSystemicBrokerFailure("Angel One login failed: Invalid TOTP"))
+        assertTrue(com.example.data.score.OptionScoreService.isSystemicBrokerFailure("HTTP 403 Access Denied / rate limit"))
+        assertTrue(com.example.data.score.OptionScoreService.isSystemicBrokerFailure("Timed out downloading Angel One Scrip Master"))
+        assertFalse(com.example.data.score.OptionScoreService.isSystemicBrokerFailure("Thin option chain for IDEA (2 strikes)"))
+        assertFalse(com.example.data.score.OptionScoreService.isSystemicBrokerFailure(null))
+    }
+
+    @Test
+    fun `manual Data Dash scan budget covers core indices without blocking on full rotating tail`() {
+        val budget = com.example.data.scan.ScheduledScanRunner.MANUAL_SCAN_CALL_BUDGET
+        val chains = com.example.domain.options.ChainRefreshPlan.chainsAffordable(budget)
+        assertEquals(8, chains)
+    }
 }

@@ -13,6 +13,7 @@ import com.example.domain.calendar.EventRiskWindow
 import com.example.domain.engine.MarketClock
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
+import com.example.domain.options.ChainRefreshPlan
 import com.example.domain.options.OptionChainEligibility
 import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.PatternType
@@ -29,12 +30,14 @@ import com.example.domain.score.SetupTracker
 import com.example.domain.score.TierPolicies
 import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -66,6 +69,7 @@ class ScheduledScanRunner @Inject constructor(
     private val cycle = AtomicLong(0L)
     private val lastFullScanAtMillis = AtomicLong(0L)
     private val notified = LinkedHashSet<String>()
+    private val scanMutex = Mutex()
     private val trackerMutex = Mutex()
     private val liveBridgeStarted = AtomicBoolean(false)
 
@@ -79,7 +83,9 @@ class ScheduledScanRunner @Inject constructor(
         val setupsTracked: Int = 0,
         /** Option chains refreshed and scored on this run. */
         val chainsScored: Int = 0,
-        val skipped: Boolean = false
+        val skipped: Boolean = false,
+        /** Actionable broker/network error surfaced when option-chain scoring yields 0 results. */
+        val errorMessage: String? = null
     )
 
     /**
@@ -352,17 +358,118 @@ class ScheduledScanRunner @Inject constructor(
         return totalTracked
     }
 
-    /** On-demand scan triggered from the Setups screen; respects the same market-hours guard. */
+    /** On-demand scan triggered from Data Dash; uses a priority chain budget and hard timeouts. */
     suspend fun runManualScan(nowMillis: Long = System.currentTimeMillis()): ScanOutcome =
-        runOnce(nowMillis)
+        runOnce(nowMillis = nowMillis, isManual = true)
 
     /**
      * Runs a scan if any scheduled market is open.
      *
      * Returns a skipped outcome outside market hours rather than scanning anyway: evaluating stale
      * candles produces setups against prices nobody can trade.
+     *
+     * Uses [scanMutex] so background schedulers (`MarketScanService`, `startLiveBridge`,
+     * `MarketScanWorker`) never overlap and contend on Angel One's per-second rate gates.
      */
-    suspend fun runOnce(nowMillis: Long = System.currentTimeMillis()): ScanOutcome {
+    suspend fun runOnce(
+        nowMillis: Long = System.currentTimeMillis(),
+        isManual: Boolean = false
+    ): ScanOutcome {
+        if (!isManual) {
+            if (!scanMutex.tryLock()) {
+                return ScanOutcome(
+                    cycle = cycle.get(),
+                    symbolsScanned = 0,
+                    setupsFound = 0,
+                    alertsFired = 0,
+                    skipped = true
+                )
+            }
+            return try {
+                executeScan(nowMillis = nowMillis, isManual = false)
+            } finally {
+                scanMutex.unlock()
+            }
+        }
+
+        val acquired = withTimeoutOrNull(MANUAL_LOCK_WAIT_MILLIS) {
+            scanMutex.lock()
+            true
+        } == true
+
+        if (acquired) {
+            return try {
+                executeScan(nowMillis = nowMillis, isManual = true)
+            } finally {
+                scanMutex.unlock()
+            }
+        }
+
+        // A background scan is already running on a slow network; do not block the UI waiting on it.
+        // Run a fast priority chain refresh + live tracker sync immediately.
+        val openSegments = ScanSchedule.openSegments(nowMillis).toSet()
+        if (openSegments.isEmpty()) {
+            return ScanOutcome(cycle.get(), symbolsScanned = 0, setupsFound = 0, alertsFired = 0, skipped = true)
+        }
+        val n = cycle.incrementAndGet()
+        val instruments = runCatching { marketDataRepository.instruments.first() }.getOrDefault(emptyList())
+        val watchlist = instruments.map { it.symbol }
+        val (chainScores, chainError) = refreshOptionChainsBounded(
+            cycle = n,
+            watchlist = watchlist,
+            openSegments = openSegments,
+            nowMillis = nowMillis,
+            isManual = true
+        )
+        val tracked = runCatching { syncLiveTrackerNow(nowMillis) }.getOrDefault(0)
+        return ScanOutcome(
+            cycle = n,
+            symbolsScanned = 0,
+            setupsFound = 0,
+            alertsFired = 0,
+            setupsTracked = tracked,
+            chainsScored = chainScores.size,
+            errorMessage = if (chainScores.isEmpty()) chainError else null
+        )
+    }
+
+    private suspend fun refreshOptionChainsBounded(
+        cycle: Long,
+        watchlist: List<String>,
+        openSegments: Set<MarketSegment>,
+        nowMillis: Long,
+        isManual: Boolean
+    ): Pair<Map<String, CompositeScore>, String?> {
+        if (!shouldRefreshIndianOptionChains(openSegments)) {
+            return emptyMap<String, CompositeScore>() to
+                "Indian option markets (NSE/BSE/MCX) are closed right now — showing latest stored scores."
+        }
+        val callBudget = if (isManual) MANUAL_SCAN_CALL_BUDGET else ChainRefreshPlan.DEFAULT_CALL_BUDGET
+        val timeoutMs = if (isManual) MANUAL_CHAIN_SCAN_TIMEOUT_MILLIS else BACKGROUND_CHAIN_SCAN_TIMEOUT_MILLIS
+        return try {
+            val cycleResult = withTimeoutOrNull(timeoutMs) {
+                optionScoreService.refreshCycle(
+                    cycle = cycle,
+                    watchlistSymbols = watchlist,
+                    callBudget = callBudget,
+                    nowMillis = nowMillis
+                )
+            }
+            if (cycleResult == null) {
+                emptyMap<String, CompositeScore>() to
+                    "Angel One option-chain scan timed out on slow mobile network"
+            } else {
+                cycleResult.scored to cycleResult.lastFailureReason
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            emptyMap<String, CompositeScore>() to
+                (t.message?.takeIf { it.isNotBlank() } ?: "Angel One option-chain scan failed")
+        }
+    }
+
+    private suspend fun executeScan(nowMillis: Long, isManual: Boolean): ScanOutcome {
         val n = cycle.incrementAndGet()
         val openSegments = ScanSchedule.openSegments(nowMillis).toSet()
         if (openSegments.isEmpty()) {
@@ -394,18 +501,13 @@ class ScheduledScanRunner @Inject constructor(
         // OptionScoreService.refreshCycle filters each underlying by its own exchange session
         // (via ChainRefreshPlan's isTradeable gate), so closed NSE/BSE chains are skipped during
         // MCX evening hours while live MCX commodity chains continue refreshing and scoring.
-        val indiaOptionMarketsOpen = shouldRefreshIndianOptionChains(openSegments)
-        val chainScores = if (indiaOptionMarketsOpen) {
-            runCatching {
-                optionScoreService.refreshCycle(
-                    cycle = n,
-                    watchlistSymbols = watchlist,
-                    nowMillis = nowMillis
-                ).scored
-            }.getOrDefault(emptyMap())
-        } else {
-            emptyMap()
-        }
+        val (chainScores, chainError) = refreshOptionChainsBounded(
+            cycle = n,
+            watchlist = watchlist,
+            openSegments = openSegments,
+            nowMillis = nowMillis,
+            isManual = isManual
+        )
 
         // Fall back to previously stored chain scores when a rotating symbol was not refreshed
         // during this cycle, so setups keep their latest option-chain context -- but only while
@@ -416,7 +518,11 @@ class ScheduledScanRunner @Inject constructor(
         // already runs on a market-hours clock. The repository enforces its own six-hour minimum
         // interval, so the five-minute cadence does not become five-minute polling of a feed that
         // rate-limits.
-        runCatching { economicCalendar.refresh(nowMillis = nowMillis) }
+        runCatching {
+            withTimeoutOrNull(CALENDAR_REFRESH_TIMEOUT_MILLIS) {
+                economicCalendar.refresh(nowMillis = nowMillis)
+            }
+        }
         val calendar = runCatching { economicCalendar.events.first() }.getOrDefault(emptyList())
 
         // Snapshot persisted pattern signals once per cycle so signals previously emitted by the
@@ -634,7 +740,9 @@ class ScheduledScanRunner @Inject constructor(
             }
         }
 
-        val alerts = runCatching { alertScannerService.scanAllNow() }.getOrDefault(0)
+        val alerts = runCatching {
+            withTimeoutOrNull(ALERT_SCAN_TIMEOUT_MILLIS) { alertScannerService.scanAllNow() }
+        }.getOrNull() ?: 0
 
         for (signal in found) {
             if (!markNotified(signal)) continue
@@ -647,7 +755,8 @@ class ScheduledScanRunner @Inject constructor(
             setupsFound = found.size,
             alertsFired = alerts,
             setupsTracked = tracked,
-            chainsScored = chainScores.size
+            chainsScored = chainScores.size,
+            errorMessage = if (chainScores.isEmpty()) chainError else null
         )
     }
 
@@ -960,6 +1069,12 @@ class ScheduledScanRunner @Inject constructor(
         private const val LIVE_TRACKER_POLL_MILLIS = 15_000L
         private const val MIN_ACTIVE_WINDOW_MILLIS = 30L * 60_000L
         private const val SWING_ACTIVE_WINDOW_MILLIS = 36L * 60L * 60_000L
+        internal const val MANUAL_SCAN_CALL_BUDGET = 24
+        private const val MANUAL_LOCK_WAIT_MILLIS = 4_000L
+        private const val MANUAL_CHAIN_SCAN_TIMEOUT_MILLIS = 48_000L
+        private const val BACKGROUND_CHAIN_SCAN_TIMEOUT_MILLIS = 120_000L
+        private const val CALENDAR_REFRESH_TIMEOUT_MILLIS = 8_000L
+        private const val ALERT_SCAN_TIMEOUT_MILLIS = 8_000L
 
         /**
          * Merges signals emitted on this pass with still-fresh stored signals from the same

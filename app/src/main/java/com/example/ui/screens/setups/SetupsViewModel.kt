@@ -33,7 +33,9 @@ import com.example.ui.components.formatSignalCurrencyPrice
 import com.example.ui.components.formatTierValidTill
 import com.example.ui.components.resolveLiveInstrument
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +43,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.util.Locale
 import javax.inject.Inject
 
@@ -376,30 +379,60 @@ class SetupsViewModel @Inject constructor(
             scanStatusLabel = "Refreshing option chains, 5 tiers & F&O plans…"
         )
         viewModelScope.launch {
-            val summary = try {
-                val outcome = withContext(Dispatchers.Default) {
-                    scheduledScanRunner.runManualScan()
+            var summary = "Chain scan paused — check market feed connection and retry."
+            try {
+                val outcome = withTimeout(MANUAL_SCAN_UI_TIMEOUT_MS) {
+                    withContext(Dispatchers.Default) {
+                        scheduledScanRunner.runManualScan()
+                    }
                 }
-                if (outcome.skipped) {
-                    "No regular markets open right now — chain scan resumes at session open."
-                } else {
-                    buildString {
+                summary = when {
+                    outcome.skipped ->
+                        "No regular markets open right now — chain scan resumes at session open."
+                    outcome.chainsScored == 0 && !outcome.errorMessage.isNullOrBlank() ->
+                        formatScanError(outcome.errorMessage)
+                    outcome.chainsScored == 0 ->
+                        "Scored 0 chains — check Angel One connection or close Preview if using the same account."
+                    else -> buildString {
                         append("Scored ${outcome.chainsScored} option chains")
                         if (outcome.setupsTracked > 0) append(" · ${outcome.setupsTracked} tier updates")
                     }
                 }
-            } catch (_: Exception) {
-                "Chain scan paused — check market feed connection and retry."
+            } catch (_: TimeoutCancellationException) {
+                summary = "Scan timed out on slow mobile network — tap Scan Now to retry."
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val msg = t.message?.takeIf { it.isNotBlank() }
+                summary = if (msg != null) {
+                    formatScanError(msg)
+                } else {
+                    "Chain scan paused — check market feed connection and retry."
+                }
+            } finally {
+                controlState.value = controlState.value.copy(
+                    isScanning = false,
+                    scanStatusLabel = summary,
+                    lastScanAtMillis = System.currentTimeMillis()
+                )
             }
-            controlState.value = controlState.value.copy(
-                isScanning = false,
-                scanStatusLabel = summary,
-                lastScanAtMillis = System.currentTimeMillis()
-            )
         }
     }
 
     companion object {
+        private const val MANUAL_SCAN_UI_TIMEOUT_MS = 65_000L
+
+        internal fun formatScanError(raw: String): String {
+            val cleaned = raw.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+            val lower = cleaned.lowercase(Locale.US)
+            return when {
+                "403" in lower || "429" in lower || "rate limit" in lower || "access denied" in lower ->
+                    "Angel One rate limit — if Preview is open with the same account, close Preview and retry."
+                cleaned.length > 140 ->
+                    cleaned.take(137) + "…"
+                else -> cleaned
+            }
+        }
         internal fun buildDataDashSignals(
             openChainSetups: List<TrackedSetup>,
             scores: List<OptionScoreService.StoredScore>,

@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
@@ -68,11 +69,19 @@ class AngelScripMasterStore @Inject constructor(
     @Volatile
     private var lastLoadedAtMillis: Long = 0L
 
+    @Volatile
+    private var lastFailedAtMillis: Long = 0L
+
+    @Volatile
+    private var lastFailureMessage: String? = null
+
     private val downloadClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
+            .dns(Ipv4PreferredDns)
             .socketFactory(SocketFactory.getDefault())
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(55, TimeUnit.SECONDS)
             .pingInterval(0, TimeUnit.MILLISECONDS)
             .build()
     }
@@ -143,11 +152,25 @@ class AngelScripMasterStore @Inject constructor(
         if (!forceRefresh && entries.isNotEmpty() && (now - lastLoadedAtMillis) < MEMORY_TTL_MS) {
             return@withContext Result.success(entries.size)
         }
+        if (!forceRefresh && entries.isEmpty() && lastFailedAtMillis > 0L &&
+            (now - lastFailedAtMillis) < FAILURE_COOLDOWN_MS
+        ) {
+            return@withContext Result.failure(
+                IllegalStateException(lastFailureMessage ?: "Angel One Scrip Master temporarily unavailable — retrying shortly")
+            )
+        }
 
         loadMutex.withLock {
             val currentNow = System.currentTimeMillis()
             if (!forceRefresh && entries.isNotEmpty() && (currentNow - lastLoadedAtMillis) < MEMORY_TTL_MS) {
                 return@withLock Result.success(entries.size)
+            }
+            if (!forceRefresh && entries.isEmpty() && lastFailedAtMillis > 0L &&
+                (currentNow - lastFailedAtMillis) < FAILURE_COOLDOWN_MS
+            ) {
+                return@withLock Result.failure(
+                    IllegalStateException(lastFailureMessage ?: "Angel One Scrip Master temporarily unavailable — retrying shortly")
+                )
             }
 
             val cacheFile = File(context.cacheDir, CACHE_FILE_NAME)
@@ -156,6 +179,8 @@ class AngelScripMasterStore @Inject constructor(
                 if (!diskParsed.isNullOrEmpty()) {
                     installIndex(diskParsed)
                     lastLoadedAtMillis = currentNow
+                    lastFailedAtMillis = 0L
+                    lastFailureMessage = null
                     Log.d(TAG, "Loaded ${diskParsed.size} Angel One scrips from local cache")
                     return@withLock Result.success(diskParsed.size)
                 }
@@ -168,6 +193,8 @@ class AngelScripMasterStore @Inject constructor(
                 if (!list.isNullOrEmpty()) {
                     installIndex(list)
                     lastLoadedAtMillis = System.currentTimeMillis()
+                    lastFailedAtMillis = 0L
+                    lastFailureMessage = null
                     runCatching { writeDiskCache(cacheFile, list) }
                     Log.d(TAG, "Downloaded & indexed ${list.size} Angel One scrips from $url")
                     return@withLock Result.success(list.size)
@@ -181,11 +208,16 @@ class AngelScripMasterStore @Inject constructor(
                 if (!stale.isNullOrEmpty()) {
                     installIndex(stale)
                     lastLoadedAtMillis = System.currentTimeMillis()
+                    lastFailedAtMillis = 0L
+                    lastFailureMessage = null
                     return@withLock Result.success(stale.size)
                 }
             }
 
-            Result.failure(lastErr ?: IllegalStateException("Could not download Angel One Scrip Master"))
+            val reason = lastErr?.message?.takeIf { it.isNotBlank() } ?: "Could not download Angel One Scrip Master"
+            lastFailedAtMillis = System.currentTimeMillis()
+            lastFailureMessage = reason
+            Result.failure(lastErr ?: IllegalStateException(reason))
         }
     }
 
@@ -506,7 +538,7 @@ class AngelScripMasterStore @Inject constructor(
             val parsed = ArrayList<ScripEntry>(16_000)
             val dynamicSpots = HashMap<String, SpotTokenInfo>(KNOWN_INDEX_SPOTS)
 
-            JsonReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
+            JsonReader(InputStreamReader(BufferedInputStream(body.byteStream(), 64 * 1024), Charsets.UTF_8)).use { reader ->
                 reader.beginArray()
                 while (reader.hasNext()) {
                     var token = ""
@@ -697,6 +729,7 @@ class AngelScripMasterStore @Inject constructor(
         private const val CACHE_FILE_NAME = "angel_scrip_master_v2.tsv"
         private const val MEMORY_TTL_MS = 6L * 3600L * 1000L
         private const val DISK_TTL_MS = 12L * 3600L * 1000L
+        private const val FAILURE_COOLDOWN_MS = 30_000L
         private val OPTION_SYMBOL_REGEX_WITH_YEAR = Regex("^([A-Z&-]+?)\\d{2}[A-Z]{3}\\d{2}(\\d+(?:\\.\\d+)?)(CE|PE)$")
         private val OPTION_SYMBOL_REGEX_SHORT = Regex("^([A-Z&-]+?)\\d{2}[A-Z]{3}(\\d+(?:\\.\\d+)?)(CE|PE)$")
 

@@ -15,8 +15,11 @@ import com.example.domain.scan.ScanUniverse
 import com.example.domain.score.CompositeScore
 import com.example.domain.score.CompositeScoreEngine
 import com.example.domain.score.SkewBaseline
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -154,6 +157,26 @@ class OptionScoreService @Inject constructor(
         callBudget: Int = ChainRefreshPlan.DEFAULT_CALL_BUDGET,
         nowMillis: Long = System.currentTimeMillis()
     ): CycleResult {
+        // Pre-flight Scrip Master once per cycle with a hard timeout so a slow/failing 45 MB
+        // mobile download cannot stall every underlying sequentially.
+        if (!scripMasterStore.isLoaded()) {
+            val preload = withTimeoutOrNull(SCRIP_MASTER_PRELOAD_TIMEOUT_MS) {
+                scripMasterStore.ensureLoaded()
+            }
+            if (preload == null || (preload.isFailure && !scripMasterStore.isLoaded())) {
+                val reason = preload?.exceptionOrNull()?.message
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Timed out downloading Angel One Scrip Master on mobile network"
+                return CycleResult(
+                    requested = emptyList(),
+                    scored = emptyMap(),
+                    failed = emptyList(),
+                    tailCoverageCycles = 0,
+                    lastFailureReason = reason
+                )
+            }
+        }
+
         val candidates = candidates(watchlistSymbols)
         val selected = ChainRefreshPlan.plan(
             alwaysOn = candidates.alwaysOn,
@@ -170,9 +193,37 @@ class OptionScoreService @Inject constructor(
 
         val scored = mutableMapOf<String, CompositeScore>()
         val failed = mutableListOf<String>()
+        var firstFailureReason: String? = null
+        var consecutiveSystemicFailures = 0
+
         for (underlying in selected) {
-            val result = runCatching { refresh(underlying, nowMillis) }.getOrNull()
-            if (result == null) failed += underlying else scored[underlying] = result
+            val outcome = try {
+                refreshWithDiagnostic(underlying, nowMillis)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+
+            val value = outcome.getOrNull()
+            if (value != null) {
+                scored[underlying] = value
+                consecutiveSystemicFailures = 0
+            } else {
+                failed += underlying
+                val errMsg = outcome.exceptionOrNull()?.message?.trim().orEmpty()
+                if (firstFailureReason == null && errMsg.isNotBlank()) {
+                    firstFailureReason = errMsg
+                }
+                if (isSystemicBrokerFailure(errMsg)) {
+                    consecutiveSystemicFailures++
+                    if (scored.isEmpty() && consecutiveSystemicFailures >= MAX_CONSECUTIVE_SYSTEMIC_FAILURES) {
+                        break
+                    }
+                } else {
+                    consecutiveSystemicFailures = 0
+                }
+            }
         }
 
         return CycleResult(
@@ -183,7 +234,8 @@ class OptionScoreService @Inject constructor(
                 alwaysOnCount = candidates.alwaysOn.size,
                 rotatingCount = candidates.rotating.size,
                 callBudget = callBudget
-            )
+            ),
+            lastFailureReason = if (scored.isEmpty()) firstFailureReason else null
         )
     }
 
@@ -192,7 +244,9 @@ class OptionScoreService @Inject constructor(
         val scored: Map<String, CompositeScore>,
         val failed: List<String>,
         /** Cycles before the rotating tail is covered once, so staleness can be reported honestly. */
-        val tailCoverageCycles: Int
+        val tailCoverageCycles: Int,
+        /** First actionable broker/network error when a cycle fails to score any chains. */
+        val lastFailureReason: String? = null
     )
 
     /**
@@ -201,18 +255,34 @@ class OptionScoreService @Inject constructor(
      * Returns null when the chain cannot be read or carries too little to score — a thin chain
      * should leave the previous score standing rather than overwrite it with noise.
      */
-    suspend fun refresh(underlying: String, nowMillis: Long = System.currentTimeMillis()): CompositeScore? {
-        val snapshot = marketDataRepository.fetchLiveOptionChain(
-            underlying = underlying,
-            expiry = null,
-            strikeWindow = ChainRefreshPlan.SCORING_STRIKE_WINDOW
-        ).getOrNull() ?: return null
+    suspend fun refresh(underlying: String, nowMillis: Long = System.currentTimeMillis()): CompositeScore? =
+        refreshWithDiagnostic(underlying, nowMillis).getOrNull()
 
-        if (snapshot.rows.size < MIN_ROWS_TO_SCORE) return null
+    private suspend fun refreshWithDiagnostic(
+        underlying: String,
+        nowMillis: Long
+    ): Result<CompositeScore> {
+        val fetched = withTimeoutOrNull(PER_CHAIN_TIMEOUT_MS) {
+            marketDataRepository.fetchLiveOptionChain(
+                underlying = underlying,
+                expiry = null,
+                strikeWindow = ChainRefreshPlan.SCORING_STRIKE_WINDOW
+            )
+        } ?: return Result.failure(
+            IllegalStateException("Timed out fetching $underlying option chain")
+        )
 
-        val score = evaluate(snapshot, nowMillis) ?: return null
+        val snapshot = fetched.getOrElse { return Result.failure(it) }
+        if (snapshot.rows.size < MIN_ROWS_TO_SCORE) {
+            return Result.failure(
+                IllegalStateException("Thin option chain for $underlying (${snapshot.rows.size} strikes)")
+            )
+        }
+
+        val score = evaluate(snapshot, nowMillis)
+            ?: return Result.failure(IllegalStateException("Unable to score $underlying option chain"))
         persist(snapshot, score, nowMillis)
-        return score
+        return Result.success(score)
     }
 
     /** The scoring itself, split out so it can be exercised against a snapshot with no broker. */
@@ -349,5 +419,39 @@ class OptionScoreService @Inject constructor(
         const val DEFAULT_DTE = 7
 
         const val SAMPLE_RETENTION_DAYS = 7L
+
+        private const val SCRIP_MASTER_PRELOAD_TIMEOUT_MS = 45_000L
+        private const val PER_CHAIN_TIMEOUT_MS = 22_000L
+        private const val MAX_CONSECUTIVE_SYSTEMIC_FAILURES = 2
+
+        /**
+         * Identifies broker-wide or network-wide errors where continuing to query remaining
+         * underlyings sequentially would only burn time and rate limits.
+         */
+        internal fun isSystemicBrokerFailure(message: String?): Boolean {
+            if (message.isNullOrBlank()) return false
+            val lower = message.lowercase(Locale.US)
+            return listOf(
+                "credential",
+                "login",
+                "totp",
+                "mpin",
+                "unauthorized",
+                "invalid token",
+                "403",
+                "429",
+                "rate limit",
+                "access denied",
+                "timed out",
+                "timeout",
+                "scrip master",
+                "unable to resolve",
+                "failed to connect",
+                "network",
+                "socket",
+                "temporarily unavailable",
+                "cooldown"
+            ).any { it in lower }
+        }
     }
 }

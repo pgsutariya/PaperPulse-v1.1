@@ -154,10 +154,12 @@ class AngelOnePriceFeed : PriceFeed {
 
     private val restClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
+            .dns(Ipv4PreferredDns)
             .socketFactory(SocketFactory.getDefault())
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
             .pingInterval(0, TimeUnit.MILLISECONDS)
             .build()
     }
@@ -169,6 +171,7 @@ class AngelOnePriceFeed : PriceFeed {
      */
     private val smartStreamWsClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
+            .dns(Ipv4PreferredDns)
             .pingInterval(0, TimeUnit.MILLISECONDS)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -206,7 +209,16 @@ class AngelOnePriceFeed : PriceFeed {
     private var cachedSession: CachedSession? = null
 
     @Volatile
+    private var lastLoginFailure: LoginFailureState? = null
+
+    @Volatile
     private var serverClockOffsetMs: Long = 0L
+
+    private data class LoginFailureState(
+        val fingerprint: String,
+        val failedAtMillis: Long,
+        val message: String
+    )
 
     private var streamJob: Job? = null
     private var quotePollJob: Job? = null
@@ -1358,7 +1370,7 @@ class AngelOnePriceFeed : PriceFeed {
             )
         }
         val session = try {
-            obtainOrRefreshSession(creds)
+            obtainOrRefreshSession(creds, bypassFailureCooldown = true)
         } catch (t: Throwable) {
             return@withContext DiagnosticResult(
                 connected = false,
@@ -1421,7 +1433,10 @@ class AngelOnePriceFeed : PriceFeed {
         return outcome
     }
 
-    private suspend fun obtainOrRefreshSession(creds: BrokerFeedSettings): AngelSessionTokens {
+    private suspend fun obtainOrRefreshSession(
+        creds: BrokerFeedSettings,
+        bypassFailureCooldown: Boolean = false
+    ): AngelSessionTokens {
         return sessionMutex.withLock {
             val fingerprint = buildSessionFingerprint(creds)
             val existing = cachedSession
@@ -1432,10 +1447,25 @@ class AngelOnePriceFeed : PriceFeed {
             ) {
                 return@withLock existing.tokens
             }
-
-            val tokens = withContext(Dispatchers.IO) {
-                loginSmartApiSessionWithClockSync(creds)
+            val recentFailure = lastLoginFailure
+            if (!bypassFailureCooldown &&
+                recentFailure != null &&
+                recentFailure.fingerprint == fingerprint &&
+                (now - recentFailure.failedAtMillis) < LOGIN_FAILURE_COOLDOWN_MS
+            ) {
+                throw IllegalStateException(recentFailure.message)
             }
+
+            val tokens = try {
+                withContext(Dispatchers.IO) {
+                    loginSmartApiSessionWithClockSync(creds)
+                }
+            } catch (t: Throwable) {
+                val msg = t.message?.takeIf { it.isNotBlank() } ?: "SmartAPI login failed"
+                lastLoginFailure = LoginFailureState(fingerprint, System.currentTimeMillis(), msg)
+                throw t
+            }
+            lastLoginFailure = null
             cachedSession = CachedSession(fingerprint, tokens, System.currentTimeMillis())
             tokens
         }
@@ -1790,6 +1820,7 @@ class AngelOnePriceFeed : PriceFeed {
         /** Per-minute candle slots the startup backfill leaves free for charts the user opens. */
         internal const val BACKGROUND_CANDLE_RESERVE = 10
         private const val SESSION_CACHE_TTL_MS = 4 * 60 * 60 * 1000L // 4 hours
+        private const val LOGIN_FAILURE_COOLDOWN_MS = 15_000L // Avoid 15x sequential login retries in a scan cycle
         internal const val CORRELATION_ID = "ppulse0001" // Strictly 10-char alphanumeric per SmartStream V2 spec
 
         internal val LOGIN_ENDPOINTS = listOf(

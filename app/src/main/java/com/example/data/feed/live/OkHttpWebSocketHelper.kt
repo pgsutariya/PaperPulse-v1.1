@@ -10,12 +10,14 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
@@ -47,8 +49,25 @@ class KeepAliveSocketFactory(
         configure(delegate.createSocket(address, port, localAddress, localPort))
 }
 
+/**
+ * Prefers IPv4 addresses ahead of IPv6 while retaining IPv6 as fallback.
+ * Prevents 15-45s TCP connect stalls on dual-stack mobile carriers (e.g. Jio/Airtel IPv6)
+ * when connecting to broker REST/WebSocket/CDN endpoints that respond faster on IPv4.
+ */
+object Ipv4PreferredDns : Dns {
+    internal fun orderAddresses(addresses: List<InetAddress>): List<InetAddress> {
+        if (addresses.size <= 1) return addresses
+        val (ipv4, other) = addresses.partition { it is Inet4Address }
+        return if (ipv4.isNotEmpty()) ipv4 + other else addresses
+    }
+
+    override fun lookup(hostname: String): List<InetAddress> =
+        orderAddresses(Dns.SYSTEM.lookup(hostname))
+}
+
 fun createLiveWebSocketOkHttpClient(): OkHttpClient {
     return OkHttpClient.Builder()
+        .dns(Ipv4PreferredDns)
         .socketFactory(KeepAliveSocketFactory())
         .pingInterval(25, TimeUnit.SECONDS)
         .connectTimeout(15, TimeUnit.SECONDS)
