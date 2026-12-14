@@ -26,6 +26,9 @@ import com.example.domain.chart.ChartIndicatorPreset
 import com.example.domain.chart.EngineeredLiquidityAnalyzer
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.FibonacciLevels
+import com.example.domain.chart.LiquidityDeltaProfilerConfig
+import com.example.domain.chart.LiquidityDeltaProfilerEngine
+import com.example.domain.chart.LiquidityDeltaProfilerResult
 import com.example.domain.chart.PivotLevelsCalculator
 import com.example.domain.chart.TrendikaterrTtcEngine
 import com.example.domain.chart.TrendikaterrTtcResult
@@ -140,7 +143,8 @@ data class ChartOverlays(
     val camarillaLevels: Boolean = false,
     val fibonacciLevels: Boolean = false,
     val engineeredLiquidity: Boolean = false,
-    val trendikaterrTtc: Boolean = false
+    val trendikaterrTtc: Boolean = false,
+    val liquidityDeltaProfiler: Boolean = false
 ) {
     companion object {
         fun fromPreset(preset: ChartIndicatorPreset): ChartOverlays = ChartOverlays(
@@ -163,7 +167,8 @@ data class ChartOverlays(
             camarillaLevels = preset.isEnabled(ChartIndicator.CAMARILLA_LEVELS),
             fibonacciLevels = preset.isEnabled(ChartIndicator.FIBONACCI_LEVELS),
             engineeredLiquidity = preset.isEnabled(ChartIndicator.ENGINEERED_LIQUIDITY),
-            trendikaterrTtc = preset.isEnabled(ChartIndicator.TRENDIKATERR_TTC)
+            trendikaterrTtc = preset.isEnabled(ChartIndicator.TRENDIKATERR_TTC),
+            liquidityDeltaProfiler = preset.isEnabled(ChartIndicator.LIQUIDITY_DELTA_PROFILER)
         )
     }
 }
@@ -194,7 +199,8 @@ enum class OverlayKey(val label: String) {
     CAMARILLA("Camarilla"),
     FIBONACCI("Fibonacci"),
     ENGINEERED_LIQUIDITY("Eng. Liquidity"),
-    TRENDIKATERR_TTC("Trendikaterr 11 EMA")
+    TRENDIKATERR_TTC("Trendikaterr 11 EMA"),
+    LIQUIDITY_DELTA_PROFILER("Uni Liq-Delta + HTF v6")
 }
 
 enum class LowerPane(val label: String) {
@@ -268,7 +274,9 @@ data class ChartUiState(
     val camarillaLevels: CamarillaLevels? = null,
     val fibonacciLevels: FibonacciLevels? = null,
     val engineeredLiquidity: EngineeredLiquidityOverlay? = null,
-    val trendikaterrTtc: TrendikaterrTtcResult? = null
+    val trendikaterrTtc: TrendikaterrTtcResult? = null,
+    val liquidityProfilerConfig: LiquidityDeltaProfilerConfig = LiquidityDeltaProfilerConfig(),
+    val liquidityDeltaProfiler: LiquidityDeltaProfilerResult? = null
 )
 
 private data class OrderflowComputed(
@@ -291,7 +299,8 @@ private data class ComputedFrame(
     val camarillaLevels: CamarillaLevels? = null,
     val fibonacciLevels: FibonacciLevels? = null,
     val engineeredLiquidity: EngineeredLiquidityOverlay? = null,
-    val trendikaterrTtc: TrendikaterrTtcResult? = null
+    val trendikaterrTtc: TrendikaterrTtcResult? = null,
+    val liquidityDeltaProfiler: LiquidityDeltaProfilerResult? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -548,7 +557,9 @@ class ChartViewModel @Inject constructor(
             camarillaLevels = computed.camarillaLevels,
             fibonacciLevels = computed.fibonacciLevels,
             engineeredLiquidity = computed.engineeredLiquidity,
-            trendikaterrTtc = computed.trendikaterrTtc
+            trendikaterrTtc = computed.trendikaterrTtc,
+            liquidityProfilerConfig = status.interactive.liquidityProfilerConfig,
+            liquidityDeltaProfiler = computed.liquidityDeltaProfiler
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChartUiState(symbol = route.symbol))
 
@@ -1313,7 +1324,8 @@ class ChartViewModel @Inject constructor(
                 camarillaLevels = ChartIndicator.CAMARILLA_LEVELS in indicators,
                 fibonacciLevels = ChartIndicator.FIBONACCI_LEVELS in indicators,
                 engineeredLiquidity = ChartIndicator.ENGINEERED_LIQUIDITY in indicators,
-                trendikaterrTtc = ChartIndicator.TRENDIKATERR_TTC in indicators
+                trendikaterrTtc = ChartIndicator.TRENDIKATERR_TTC in indicators,
+                liquidityDeltaProfiler = ChartIndicator.LIQUIDITY_DELTA_PROFILER in indicators
             )
         }
         val turnedOn = toggled != null && toggled in indicators
@@ -1416,8 +1428,23 @@ class ChartViewModel @Inject constructor(
                     syncIndicatorFlag(ChartIndicator.TRENDIKATERR_TTC, next)
                     o.copy(trendikaterrTtc = next)
                 }
+                OverlayKey.LIQUIDITY_DELTA_PROFILER -> {
+                    val next = !o.liquidityDeltaProfiler
+                    syncIndicatorFlag(ChartIndicator.LIQUIDITY_DELTA_PROFILER, next)
+                    o.copy(liquidityDeltaProfiler = next)
+                }
             }
         }
+    }
+
+    fun updateLiquidityProfilerConfig(config: LiquidityDeltaProfilerConfig) {
+        _interactive.update { it.copy(liquidityProfilerConfig = config) }
+        recomputeSoon()
+    }
+
+    fun resetLiquidityProfilerConfig() {
+        _interactive.update { it.copy(liquidityProfilerConfig = LiquidityDeltaProfilerConfig()) }
+        recomputeSoon()
     }
 
     private fun syncIndicatorFlag(indicator: ChartIndicator, enabled: Boolean) {
@@ -1934,6 +1961,25 @@ class ChartViewModel @Inject constructor(
                     accountEquityInr = accountEq
                 )
             }.getOrNull()
+            val liquidityProfiler = runCatching {
+                val profCfg = amdState.liquidityProfilerConfig
+                val profHtfTf = LiquidityDeltaProfilerEngine.resolveHtfTimeframe(tf, profCfg.htfOption)
+                val profHtfCandles = if (profCfg.showHtf && profHtfTf != tf) {
+                    signalRepository.getRecentCandles(curSym, profHtfTf).takeIf { it.size >= 15 }
+                } else {
+                    null
+                }
+                LiquidityDeltaProfilerEngine.evaluate(
+                    symbol = curSym,
+                    candles = candles,
+                    timeframe = tf,
+                    segment = segment,
+                    instrumentType = instrumentSnapshot?.type,
+                    instrumentLotSize = instrumentSnapshot?.lotSize,
+                    htfCandles = profHtfCandles,
+                    config = profCfg
+                )
+            }.getOrNull()
 
             ComputedFrame(
                 analysis = analysis,
@@ -1946,7 +1992,8 @@ class ChartViewModel @Inject constructor(
                 camarillaLevels = camarilla,
                 fibonacciLevels = fibonacci,
                 engineeredLiquidity = engLiquidity,
-                trendikaterrTtc = trendikaterr
+                trendikaterrTtc = trendikaterr,
+                liquidityDeltaProfiler = liquidityProfiler
             )
         }
         _computed.value = computed
@@ -1975,7 +2022,8 @@ class ChartViewModel @Inject constructor(
         val selectedPatternId: String? = null,
         val amdAnchorMode: AmdRangeAnchorMode = AmdRangeAnchorMode.AUTO_ACCUMULATION,
         val amdRowCount: Int = 28,
-        val amdDeltaVetoEnabled: Boolean = true
+        val amdDeltaVetoEnabled: Boolean = true,
+        val liquidityProfilerConfig: LiquidityDeltaProfilerConfig = LiquidityDeltaProfilerConfig()
     )
 
     private data class StatusBits(

@@ -21,9 +21,21 @@ object PatternSetupRouteMapper {
     fun buildPrefilledOrderRoute(
         setup: PatternSignal,
         useTarget2: Boolean = false
+    ): InstrumentDetailRoute = buildPrefilledOrderRoute(
+        setup = setup,
+        targetIndex = if (useTarget2) 2 else 1
+    )
+
+    fun buildPrefilledOrderRoute(
+        setup: PatternSignal,
+        targetIndex: Int
     ): InstrumentDetailRoute {
         val side = if (setup.side == TradeSide.LONG) OrderSide.BUY else OrderSide.SELL
-        val chosenTarget = if (useTarget2) setup.target2 else setup.target1
+        val chosenTarget = when (targetIndex) {
+            3 -> setup.target3
+            2 -> setup.target2
+            else -> setup.target1
+        }
         val product = if (setup.timeframe.durationMillis >= Timeframe.H1.durationMillis) {
             ProductType.CARRY_FORWARD
         } else {

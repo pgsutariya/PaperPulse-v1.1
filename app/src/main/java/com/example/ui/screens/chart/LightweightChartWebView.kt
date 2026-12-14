@@ -59,6 +59,7 @@ import com.example.domain.chart.CompiledDrawingSet
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.ExoticChartType
 import com.example.domain.chart.FibonacciLevels
+import com.example.domain.chart.LiquidityDeltaProfilerResult
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.model.MarketSegment
 import com.example.domain.scripting.LipiPlotSeries
@@ -117,6 +118,7 @@ fun LightweightChartWebView(
     fibonacciLevels: FibonacciLevels? = null,
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     trendikaterrTtc: TrendikaterrTtcResult? = null,
+    liquidityProfiler: LiquidityDeltaProfilerResult? = null,
     tradeLines: List<GoChartTradeLine> = emptyList(),
     drawings: CompiledDrawingSet = CompiledDrawingSet(),
     lipiOverlays: List<LipiPlotSeries> = emptyList(),
@@ -173,6 +175,7 @@ fun LightweightChartWebView(
                 fibonacciLevels = fibonacciLevels,
                 engineeredLiquidity = engineeredLiquidity,
                 trendikaterrTtc = trendikaterrTtc,
+                liquidityProfiler = liquidityProfiler,
                 tradeLines = tradeLines,
                 drawings = drawings,
                 lipiOverlays = lipiOverlays,
@@ -202,7 +205,7 @@ fun LightweightChartWebView(
         }
     }
     val overlays = remember(
-        candles, isDark, camarillaLevels, fibonacciLevels, engineeredLiquidity, trendikaterrTtc, tradeLines,
+        candles, isDark, camarillaLevels, fibonacciLevels, engineeredLiquidity, trendikaterrTtc, liquidityProfiler, tradeLines,
         drawings, lipiOverlays
     ) {
         LightweightChartOverlays.build(
@@ -212,6 +215,7 @@ fun LightweightChartWebView(
             fibonacci = fibonacciLevels,
             liquidity = engineeredLiquidity,
             trendikaterr = trendikaterrTtc,
+            liquidityProfiler = liquidityProfiler,
             tradeLines = tradeLines,
             drawings = drawings,
             lipiPlots = lipiOverlays
@@ -514,6 +518,7 @@ private fun NativeChartFallback(
     fibonacciLevels: FibonacciLevels?,
     engineeredLiquidity: EngineeredLiquidityOverlay?,
     trendikaterrTtc: TrendikaterrTtcResult?,
+    liquidityProfiler: LiquidityDeltaProfilerResult?,
     tradeLines: List<GoChartTradeLine>,
     drawings: CompiledDrawingSet,
     lipiOverlays: List<LipiPlotSeries>,
@@ -541,6 +546,7 @@ private fun NativeChartFallback(
         fibonacciLevels = fibonacciLevels,
         engineeredLiquidity = engineeredLiquidity,
         trendikaterrTtc = trendikaterrTtc,
+        liquidityProfiler = liquidityProfiler,
         fitContentSignal = fitContentSignal,
         onCrosshairCandle = { bar, isHovering ->
             bridge.onCrosshairMove(

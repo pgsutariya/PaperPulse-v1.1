@@ -35,7 +35,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -56,7 +56,10 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Mac
@@ -192,7 +195,7 @@ class AngelOnePriceFeed : PriceFeed {
     private val universe = ConcurrentHashMap<String, Instrument>()
     private val prioritySymbols = ConcurrentHashMap.newKeySet<String>()
     private val registeredTokensBySymbol = ConcurrentHashMap<String, SmartApiTokenMapping>()
-    private val registeredTokensByKey = ConcurrentHashMap<String, SmartApiTokenMapping>()
+    private val registeredSymbolsByKey = ConcurrentHashMap<String, MutableSet<String>>()
     private val sessionMutex = Mutex()
     private val authAttemptCounter = AtomicInteger(0)
 
@@ -232,10 +235,18 @@ class AngelOnePriceFeed : PriceFeed {
         val createdAtMillis: Long
     )
 
-    private fun putTokenMapping(mapping: SmartApiTokenMapping) {
-        registeredTokensBySymbol[mapping.symbol] = mapping
-        registeredTokensByKey["${mapping.exchangeType}:${mapping.token}"] = mapping
+    internal fun putTokenMapping(mapping: SmartApiTokenMapping) {
+        val prev = registeredTokensBySymbol.put(mapping.symbol, mapping)
+        if (prev != null && (prev.exchangeType != mapping.exchangeType || prev.token != mapping.token)) {
+            registeredSymbolsByKey["${prev.exchangeType}:${prev.token}"]?.remove(mapping.symbol)
+        }
+        registeredSymbolsByKey
+            .computeIfAbsent("${mapping.exchangeType}:${mapping.token}") { CopyOnWriteArraySet() }
+            .add(mapping.symbol)
     }
+
+    internal fun mappedSymbolsForKey(key: String): Set<String> =
+        registeredSymbolsByKey[key]?.toSet().orEmpty()
 
     fun registerAndSubscribeToken(mapping: SmartApiTokenMapping) {
         putTokenMapping(mapping)
@@ -250,24 +261,52 @@ class AngelOnePriceFeed : PriceFeed {
     }
 
     /**
-     * Marks open-position Indian-market symbols as high priority and ensures every one of them has
-     * an active Angel One token mapping and SmartStream subscription so live ticks (and SL/Target
-     * triggers) never stall on an unmapped or evicted contract token.
+     * Replaces the set of high-priority open-position Indian-market symbols and ensures every one
+     * has an active Angel One token mapping and SmartStream subscription so live ticks (and SL /
+     * Target triggers) never stall behind non-position watchlist chunks.
      */
-    fun ensureSymbolsSubscribed(symbols: Collection<String>) {
+    fun updatePriorityPositionSymbols(symbols: Collection<String>) {
         prioritySymbols.clear()
         prioritySymbols.addAll(symbols)
         if (symbols.isEmpty()) return
+        ensureSymbolsSubscribed(symbols, includeClosedSnapshot = false)
+    }
 
-        val missing = symbols.filter { !registeredTokensBySymbol.containsKey(it) }
+    /**
+     * Ensures [symbols] have Angel One token mappings and SmartStream subscriptions without
+     * modifying open-position priority symbols.
+     */
+    fun ensureSymbolsSubscribed(
+        symbols: Collection<String>,
+        includeClosedSnapshot: Boolean = true
+    ) {
+        if (symbols.isEmpty()) return
+
+        val missing = symbols.filter { findRegisteredMapping(it) == null }
         if (missing.isEmpty()) return
 
         appScope.launch(Dispatchers.IO) {
             val resolved = resolveUnmappedTokens(targetSymbols = missing.toSet())
             if (resolved.isNotEmpty() && _liveStatus.value == LiveConnectionStatus.CONNECTED) {
-                refreshRegisteredQuotesSnapshot(includeClosedExchanges = false)
+                refreshRegisteredQuotesSnapshot(includeClosedExchanges = includeClosedSnapshot)
             }
         }
+    }
+
+    /**
+     * Adopts a freshly captured OAuth JWT + feed token from the in-app broker login dialog so
+     * SmartStream and REST calls can reuse the session immediately when credentials match.
+     */
+    fun adoptOAuthSession(creds: BrokerFeedSettings, jwtToken: String, feedToken: String?) {
+        val cleanJwt = normalizeJwtToken(jwtToken)
+        val cleanFeed = feedToken?.trim().orEmpty()
+        if (cleanJwt.isBlank() || cleanFeed.isBlank()) return
+        val fp = buildSessionFingerprint(creds)
+        cachedSession = CachedSession(
+            fingerprint = fp,
+            tokens = AngelSessionTokens(jwtToken = cleanJwt, feedToken = cleanFeed),
+            createdAtMillis = System.currentTimeMillis()
+        )
     }
 
     /**
@@ -355,12 +394,13 @@ class AngelOnePriceFeed : PriceFeed {
                     }
                 }
             )
-                .mapNotNull { event ->
+                .transform { event ->
                     when (event) {
                         is WebSocketEvent.Open -> {
                             authAttemptCounter.set(0)
                             activeWebSocket = event.webSocket
-                            val allMappings = registeredTokensBySymbol.values.toList()
+                            val allMappings = registeredTokensBySymbol.values
+                                .distinctBy { "${it.exchangeType}:${it.token}" }
                             if (allMappings.isNotEmpty()) {
                                 allMappings.chunked(45).forEach { batch ->
                                     event.webSocket.send(buildSubscriptionPayload(batch, mode = 1))
@@ -371,43 +411,40 @@ class AngelOnePriceFeed : PriceFeed {
                                 refreshRegisteredQuotesSnapshot(includeClosedExchanges = true)
                             }
                             startPeriodicQuotePoller()
-                            null
                         }
                         is WebSocketEvent.Closed -> {
                             activeWebSocket = null
                             quotePollJob?.cancel()
-                            null
                         }
                         is WebSocketEvent.TextMessage -> {
                             if (!event.text.equals("pong", ignoreCase = true)) {
                                 Log.d(TAG, "SmartStream text frame: ${event.text.take(200)}")
                             }
-                            null
                         }
                         is WebSocketEvent.BinaryMessage -> {
                             val rawBytes = event.bytes.toByteArray()
                             val rawTick = parseSmartApiBinaryPacket(rawBytes)
                             if (rawTick != null) {
                                 _tokenTicks.tryEmit(rawTick)
-                                val mapping = registeredTokensByKey[rawTick.key]
-                                    ?: TOKEN_TO_SYMBOL[rawTick.token]
-                                val inst = mapping?.let { universe[it.symbol] }
-                                if (inst != null) {
+                                val targetSymbols = registeredSymbolsByKey[rawTick.key]
+                                    ?.takeIf { it.isNotEmpty() }
+                                    ?: TOKEN_TO_SYMBOL[rawTick.token]?.let { setOf(it.symbol) }
+                                    ?: emptySet()
+                                for (sym in targetSymbols) {
+                                    val inst = universe[sym] ?: continue
                                     val rounded = RiskMath.roundToTick(rawTick.ltp, inst.tickSize)
-                                    PriceTick(
-                                        symbol = inst.symbol,
-                                        ltp = rounded,
-                                        timestampMillis = rawTick.timestampMillis,
-                                        volume = rawTick.volume
+                                    emit(
+                                        PriceTick(
+                                            symbol = inst.symbol,
+                                            ltp = rounded,
+                                            timestampMillis = rawTick.timestampMillis,
+                                            volume = rawTick.volume
+                                        )
                                     )
-                                } else {
-                                    null
                                 }
-                            } else {
-                                null
                             }
                         }
-                        else -> null
+                        else -> Unit
                     }
                 }
                 .buffer(256, BufferOverflow.DROP_OLDEST)
@@ -426,7 +463,9 @@ class AngelOnePriceFeed : PriceFeed {
         quotePollJob?.cancel()
         quotePollJob = appScope.launch(Dispatchers.IO) {
             while (isActive && activeWebSocket != null) {
-                delay(3_000L)
+                // SmartStream WS already delivers sub-second LTP ticks; keep REST FULL-quote
+                // reconciliation at 10s so Option Chain & Data Dash have ample 1 req/s headroom.
+                delay(10_000L)
                 if (activeWebSocket != null && _liveStatus.value == LiveConnectionStatus.CONNECTED) {
                     runCatching { refreshRegisteredQuotesSnapshot(includeClosedExchanges = false) }
                 }
@@ -480,40 +519,148 @@ class AngelOnePriceFeed : PriceFeed {
         val store = scripMasterStore ?: return emptyList()
         if (store.ensureLoaded().isFailure) return emptyList()
 
-        val candidates = if (targetSymbols != null) {
-            targetSymbols.mapNotNull { sym -> universe[sym] }
+        val newlyMapped = mutableListOf<SmartApiTokenMapping>()
+        if (targetSymbols != null) {
+            for (sym in targetSymbols) {
+                if (findRegisteredMapping(sym) != null) continue
+                val inst = universe[sym] ?: universe[sym.uppercase(Locale.US)]
+                val mapping = if (inst != null) {
+                    if (!isIndianSegment(inst.segment)) continue
+                    store.findTokenForAppSymbol(
+                        symbol = inst.symbol,
+                        segment = inst.segment,
+                        instrumentType = inst.type
+                    )?.let { found ->
+                        SmartApiTokenMapping(
+                            symbol = inst.symbol,
+                            exchangeType = found.exchangeTypeCode,
+                            token = found.symbolToken
+                        )
+                    }
+                } else {
+                    resolveTokenViaScripMaster(sym, store)
+                } ?: continue
+                putTokenMapping(mapping)
+                newlyMapped.add(mapping)
+            }
         } else {
             // Resolve open-position priority symbols first, then remaining unmapped Indian universe rows
             val ordered = LinkedHashSet<Instrument>()
             prioritySymbols.forEach { sym -> universe[sym]?.let { ordered.add(it) } }
             universe.values.forEach { inst -> if (isIndianSegment(inst.segment)) ordered.add(inst) }
-            ordered.toList()
+
+            for (inst in ordered) {
+                if (!isIndianSegment(inst.segment)) continue
+                if (findRegisteredMapping(inst.symbol) != null) continue
+                val found = store.findTokenForAppSymbol(
+                    symbol = inst.symbol,
+                    segment = inst.segment,
+                    instrumentType = inst.type
+                ) ?: continue
+                val mapping = SmartApiTokenMapping(
+                    symbol = inst.symbol,
+                    exchangeType = found.exchangeTypeCode,
+                    token = found.symbolToken
+                )
+                putTokenMapping(mapping)
+                newlyMapped.add(mapping)
+            }
         }
 
-        val newlyMapped = mutableListOf<SmartApiTokenMapping>()
-        for (inst in candidates) {
-            if (!isIndianSegment(inst.segment)) continue
-            if (registeredTokensBySymbol.containsKey(inst.symbol)) continue
-            val found = store.findTokenForAppSymbol(
-                symbol = inst.symbol,
-                segment = inst.segment,
-                instrumentType = inst.type
-            ) ?: continue
-            val mapping = SmartApiTokenMapping(
-                symbol = inst.symbol,
-                exchangeType = found.exchangeTypeCode,
-                token = found.symbolToken
-            )
-            putTokenMapping(mapping)
-            newlyMapped.add(mapping)
-        }
         val ws = activeWebSocket
         if (targetSymbols != null && ws != null && newlyMapped.isNotEmpty()) {
-            newlyMapped.chunked(45).forEach { batch ->
+            newlyMapped.distinctBy { "${it.exchangeType}:${it.token}" }.chunked(45).forEach { batch ->
                 ws.send(buildSubscriptionPayload(batch, mode = 1))
             }
         }
         return newlyMapped
+    }
+
+    private fun findRegisteredMapping(symbol: String): SmartApiTokenMapping? {
+        val trimmed = symbol.trim()
+        return registeredTokensBySymbol[trimmed]
+            ?: registeredTokensBySymbol[trimmed.uppercase(Locale.US)]
+    }
+
+    private fun resolveTokenViaScripMaster(
+        rawSymbol: String,
+        store: AngelScripMasterStore
+    ): SmartApiTokenMapping? {
+        val clean = rawSymbol.trim().uppercase(Locale.US)
+        if (clean.isBlank()) return null
+
+        val canonical = AngelScripMasterStore.canonicalUnderlying(clean)
+        val inferredSegment = when {
+            clean.startsWith("BSE:") || clean.contains("SENSEX") || clean.contains("BANKEX") -> MarketSegment.BSE
+            clean.startsWith("MCX:") ||
+                canonical in setOf(
+                    "GOLD", "GOLDM", "GOLDGUINEA", "GOLDPETAL",
+                    "SILVER", "SILVERM", "SILVERMIC",
+                    "CRUDEOIL", "CRUDEOILM", "NATURALGAS", "NATGASMINI",
+                    "COPPER", "ZINC", "ZINCMINI", "ALUMINIUM", "ALUMINI", "LEAD", "NICKEL"
+                ) -> MarketSegment.MCX
+            else -> MarketSegment.NSE
+        }
+        val inferredType = when {
+            clean.endsWith("CE") || clean.endsWith("PE") -> InstrumentType.OPTIONS
+            clean.endsWith("FUT") || inferredSegment == MarketSegment.MCX -> InstrumentType.FUTURES
+            else -> InstrumentType.STOCK
+        }
+
+        val byApp = store.findTokenForAppSymbol(clean, inferredSegment, inferredType)
+        if (byApp != null) {
+            return SmartApiTokenMapping(
+                symbol = rawSymbol.trim(),
+                exchangeType = byApp.exchangeTypeCode,
+                token = byApp.symbolToken
+            )
+        }
+        val bySpot = store.getSpotLookup(clean)
+        if (bySpot != null) {
+            return SmartApiTokenMapping(
+                symbol = rawSymbol.trim(),
+                exchangeType = bySpot.exchangeTypeCode,
+                token = bySpot.token
+            )
+        }
+        return null
+    }
+
+    private suspend fun resolveTokenOnDemand(symbol: String): SmartApiTokenMapping? {
+        findRegisteredMapping(symbol)?.let { return it }
+
+        val clean = symbol.trim().uppercase(Locale.US)
+        val canonical = AngelScripMasterStore.canonicalUnderlying(clean)
+        AngelScripMasterStore.KNOWN_INDEX_SPOTS[canonical]?.let { spot ->
+            val mapping = SmartApiTokenMapping(
+                symbol = symbol.trim(),
+                exchangeType = spot.exchangeTypeCode,
+                token = spot.token
+            )
+            putTokenMapping(mapping)
+            return mapping
+        }
+
+        val store = scripMasterStore ?: return null
+        if (store.ensureLoaded().isFailure && !store.isLoaded()) return null
+
+        val inst = universe[symbol] ?: universe[clean]
+        val resolved = if (inst != null && isIndianSegment(inst.segment)) {
+            store.findTokenForAppSymbol(inst.symbol, inst.segment, inst.type)?.let { found ->
+                SmartApiTokenMapping(
+                    symbol = inst.symbol,
+                    exchangeType = found.exchangeTypeCode,
+                    token = found.symbolToken
+                )
+            }
+        } else {
+            null
+        } ?: resolveTokenViaScripMaster(symbol, store)
+
+        if (resolved != null) {
+            putTokenMapping(resolved)
+        }
+        return resolved
     }
 
     private fun isIndianSegment(segment: MarketSegment): Boolean =
@@ -1015,20 +1162,27 @@ class AngelOnePriceFeed : PriceFeed {
         exchangeTokens: Map<String, List<String>>
     ): Map<String, AngelQuoteSnapshot> {
         val merged = mutableMapOf<String, AngelQuoteSnapshot>()
-        var requestCount = 0
-        // Query per exchange in batches of 45, paced cleanly so Angel One's 1 req/s quote rate
-        // limit does not throttle MCX/NFO open positions behind earlier exchange batches.
+        var activeSession = session
+        // Query per exchange in batches of 50 (Angel One official max), paced by quoteGate
+        // (1 req/s) so Watchlist poller, Option Chain, and Data Dash never collide on 403s.
         exchangeTokens.forEach { (exch, tokens) ->
-            tokens.distinct().chunked(45).forEach { chunk ->
-                if (requestCount > 0) delay(350L)
-                requestCount++
-                merged.putAll(fetchBatchQuotes(creds, session, mapOf(exch to chunk)))
+            tokens.distinct().chunked(50).forEach { chunk ->
+                val batch = fetchBatchQuotes(creds, activeSession, mapOf(exch to chunk))
+                if (batch.isEmpty() && cachedSession == null) {
+                    val refreshed = runCatching { obtainOrRefreshSession(creds) }.getOrNull()
+                    if (refreshed != null) {
+                        activeSession = refreshed
+                        merged.putAll(fetchBatchQuotes(creds, activeSession, mapOf(exch to chunk)))
+                    }
+                } else {
+                    merged.putAll(batch)
+                }
             }
         }
         return merged
     }
 
-    private fun fetchBatchQuotes(
+    private suspend fun fetchBatchQuotes(
         creds: BrokerFeedSettings,
         session: AngelSessionTokens,
         exchangeTokens: Map<String, List<String>>
@@ -1052,8 +1206,20 @@ class AngelOnePriceFeed : PriceFeed {
                 creds = creds,
                 session = session
             )
+            quoteGate.acquire()
+            var abortFallback = false
             val parsed = runCatching {
                 restClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) {
+                        cachedSession = null
+                        abortFallback = true
+                        return@use null
+                    }
+                    if (resp.code == 403 || resp.code == 429) {
+                        // Rate-limited or WAF-blocked: do not hammer OHLC/LTP immediately
+                        abortFallback = true
+                        return@use null
+                    }
                     if (!resp.isSuccessful) return@use null
                     val body = resp.body?.string().orEmpty()
                     val json = JSONObject(body)
@@ -1061,6 +1227,7 @@ class AngelOnePriceFeed : PriceFeed {
                         val code = json.optString("errorcode")
                         if (code.equals("AG8001", ignoreCase = true) || code.equals("AG8002", ignoreCase = true)) {
                             cachedSession = null
+                            abortFallback = true
                         }
                         return@use null
                     }
@@ -1103,11 +1270,12 @@ class AngelOnePriceFeed : PriceFeed {
                 }
             }.getOrNull()
             if (!parsed.isNullOrEmpty()) return parsed
+            if (abortFallback) break
         }
         return emptyMap()
     }
 
-    private fun fetchOptionGreeks(
+    private suspend fun fetchOptionGreeks(
         creds: BrokerFeedSettings,
         session: AngelSessionTokens,
         underlying: String,
@@ -1117,21 +1285,34 @@ class AngelOnePriceFeed : PriceFeed {
             put("name", underlying.uppercase())
             put("expirydate", expiry.uppercase())
         }
-        for (url in OPTION_GREEK_ENDPOINTS) {
+        for ((idx, url) in OPTION_GREEK_ENDPOINTS.withIndex()) {
             val req = buildAuthenticatedRestRequest(
                 url = url,
                 payload = payload,
                 creds = creds,
                 session = session
             )
+            greekGate.acquire()
+            var allowHostFallback = false
             val parsed = runCatching {
                 restClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) {
+                        cachedSession = null
+                        return@use null
+                    }
+                    if (resp.code >= 500 || resp.code == 403) {
+                        allowHostFallback = true
+                        return@use null
+                    }
                     if (!resp.isSuccessful) return@use null
                     val body = resp.body?.string().orEmpty()
                     parseOptionGreekResponse(body)
                 }
+            }.onFailure {
+                allowHostFallback = true
             }.getOrNull()
             if (!parsed.isNullOrEmpty()) return parsed
+            if (idx == 0 && !allowHostFallback) break
         }
         return emptyMap()
     }
@@ -1242,7 +1423,7 @@ class AngelOnePriceFeed : PriceFeed {
 
     private suspend fun obtainOrRefreshSession(creds: BrokerFeedSettings): AngelSessionTokens {
         return sessionMutex.withLock {
-            val fingerprint = "${creds.angelOneApiKey.trim()}|${creds.angelOneClientCode.trim().uppercase()}|${creds.angelOnePin.trim()}"
+            val fingerprint = buildSessionFingerprint(creds)
             val existing = cachedSession
             val now = System.currentTimeMillis()
             if (existing != null &&
@@ -1476,7 +1657,7 @@ class AngelOnePriceFeed : PriceFeed {
         if (!creds.hasAngelOneCredentials()) {
             return@withContext Result.failure(IllegalStateException("Angel One credentials not configured"))
         }
-        val mapping = registeredTokensBySymbol[symbol]
+        val mapping = resolveTokenOnDemand(symbol)
             ?: return@withContext Result.failure(IllegalStateException("No Angel One token mapped for $symbol"))
         val exchange = exchangeCodeToName(mapping.exchangeType)
         if (exchange.isBlank()) {
@@ -1516,7 +1697,8 @@ class AngelOnePriceFeed : PriceFeed {
         interval: String,
         fromMillis: Long,
         toMillis: Long,
-        background: Boolean
+        background: Boolean,
+        retriedAuth: Boolean = false
     ): Result<List<com.example.domain.signal.Candle>> = withContext(Dispatchers.IO) {
         val creds = credentialsStore.getCurrent()
         val session = runCatching { obtainOrRefreshSession(creds) }.getOrElse {
@@ -1538,15 +1720,24 @@ class AngelOnePriceFeed : PriceFeed {
             session = session
         )
         candleGate.acquire(reserve = if (background) BACKGROUND_CANDLE_RESERVE else 0)
-        runCatching {
+        var shouldRetryAuth = false
+        val result = runCatching {
             restClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
+                if (resp.code == 401 && !retriedAuth) {
+                    cachedSession = null
+                    shouldRetryAuth = true
+                    error("getCandleData HTTP 401 — retrying with refreshed session")
+                }
                 if (!resp.isSuccessful) error("getCandleData HTTP ${resp.code}")
                 val json = JSONObject(body)
                 if (!json.optBoolean("status", false)) {
                     val code = json.optString("errorcode")
                     if (code.equals("AG8001", ignoreCase = true) || code.equals("AG8002", ignoreCase = true)) {
                         cachedSession = null
+                        if (!retriedAuth) {
+                            shouldRetryAuth = true
+                        }
                     }
                     error("getCandleData failed: ${json.optString("message")} $code")
                 }
@@ -1569,6 +1760,18 @@ class AngelOnePriceFeed : PriceFeed {
                 out.toList()
             }
         }
+        if (shouldRetryAuth && !retriedAuth) {
+            return@withContext fetchCandlesForToken(
+                exchange = exchange,
+                token = token,
+                interval = interval,
+                fromMillis = fromMillis,
+                toMillis = toMillis,
+                background = background,
+                retriedAuth = true
+            )
+        }
+        result
     }
 
     companion object {
@@ -1580,6 +1783,10 @@ class AngelOnePriceFeed : PriceFeed {
         internal val candleGate = SmartApiRateGate(perSecond = 2, perMinute = 40)
         /** searchScrip: 1 a second. */
         internal val searchGate = SmartApiRateGate(perSecond = 1)
+        /** market/v1/quote: 1 request a second to avoid 403/429 bursts across pollers and Option Chain. */
+        internal val quoteGate = SmartApiRateGate(perSecond = 1)
+        /** marketData/v1/optionGreek: 1 request a second. */
+        internal val greekGate = SmartApiRateGate(perSecond = 1)
         /** Per-minute candle slots the startup backfill leaves free for charts the user opens. */
         internal const val BACKGROUND_CANDLE_RESERVE = 10
         private const val SESSION_CACHE_TTL_MS = 4 * 60 * 60 * 1000L // 4 hours
@@ -1595,9 +1802,31 @@ class AngelOnePriceFeed : PriceFeed {
             "https://apiconnect.angelbroking.com/rest/secure/angelbroking/marketData/v1/optionGreek"
         )
 
-        // Verified static Angel One tokens for seeded NSE/BSE cash equities.
+        /**
+         * Hashes the credential set so any edit to API key, client code, MPIN, or TOTP secret
+         * invalidates the cached session without storing raw secrets in memory keys.
+         */
+        internal fun buildSessionFingerprint(creds: BrokerFeedSettings): String {
+            val material = listOf(
+                creds.angelOneApiKey.trim(),
+                creds.angelOneClientCode.trim().uppercase(Locale.US),
+                creds.angelOnePin.trim(),
+                creds.angelOneTotpSecret.trim().uppercase(Locale.US)
+            ).joinToString("|")
+            val digest = MessageDigest.getInstance("SHA-256").digest(material.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(Locale.US, it) }
+        }
+
+        // Verified static Angel One tokens for seeded NSE/BSE spot indices and cash equities.
         // Active current-month NFO/BFO/MCX futures & options tokens are resolved dynamically via AngelScripMasterStore.
         val TOKEN_MAP = listOf(
+            SmartApiTokenMapping("NIFTY", 1, "99926000"),
+            SmartApiTokenMapping("BANKNIFTY", 1, "99926009"),
+            SmartApiTokenMapping("FINNIFTY", 1, "99926037"),
+            SmartApiTokenMapping("MIDCPNIFTY", 1, "99926074"),
+            SmartApiTokenMapping("NIFTYNXT50", 1, "99926013"),
+            SmartApiTokenMapping("SENSEX", 3, "99919000"),
+            SmartApiTokenMapping("BANKEX", 3, "99919012"),
             SmartApiTokenMapping("RELIANCE", 1, "2885"),
             SmartApiTokenMapping("TCS", 1, "11536"),
             SmartApiTokenMapping("HDFCBANK", 1, "1333"),

@@ -111,8 +111,11 @@ fun BrokerOAuthWebViewDialog(
                     actions = {
                         IconButton(
                             onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, loginUrl.toUri()))
+                                val parsed = runCatching { loginUrl.toUri() }.getOrNull()
+                                if (parsed != null && parsed.scheme.equals("https", ignoreCase = true)) {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, parsed))
+                                    }
                                 }
                             },
                             modifier = Modifier.testTag("broker_oauth_external")
@@ -183,17 +186,21 @@ fun BrokerOAuthWebViewDialog(
                                     view: WebView?,
                                     request: WebResourceRequest?
                                 ): Boolean {
-                                    val url = request?.url?.toString().orEmpty()
+                                    val uri = request?.url ?: return true
+                                    val url = uri.toString()
                                     currentUrl = url
                                     if (tryExtractAndComplete(url)) {
                                         return true
                                     }
-                                    if (url.startsWith("paperpulse://", ignoreCase = true)) {
+                                    val scheme = uri.scheme.orEmpty().lowercase(java.util.Locale.US)
+                                    if (scheme == "paperpulse") {
                                         // Custom scheme redirect reached even without recognized query param -> return to app cleanly
                                         onDismiss()
                                         return true
                                     }
-                                    return false
+                                    // Allow only HTTPS navigations inside the broker login WebView.
+                                    // Block javascript:, file:, content:, intent:, or cleartext http:// schemes.
+                                    return scheme != "https"
                                 }
 
                                 override fun onPageStarted(

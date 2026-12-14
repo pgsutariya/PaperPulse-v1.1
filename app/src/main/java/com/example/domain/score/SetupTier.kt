@@ -99,7 +99,16 @@ data class TierPolicy(
     val expireAtExpiryCutoff: Boolean = true
 ) {
     /** Latest arming time for a segment whose session closes at [close]. */
-    fun armCutoff(close: LocalTime): LocalTime = close.minusMinutes(armCutoffBeforeCloseMinutes)
+    fun armCutoff(close: LocalTime): LocalTime {
+        if (armCutoffBeforeCloseMinutes < 0L) {
+            val plusMinutes = -armCutoffBeforeCloseMinutes
+            val maxSecondsBeforeMidnight = LocalTime.MAX.toSecondOfDay() - close.toSecondOfDay()
+            if (plusMinutes * 60L >= maxSecondsBeforeMidnight) {
+                return LocalTime.MAX
+            }
+        }
+        return close.minusMinutes(armCutoffBeforeCloseMinutes)
+    }
 
     /** The time from which a setup counts as armed late, or null when the tier has no such rule. */
     fun lateAfter(close: LocalTime): LocalTime? =

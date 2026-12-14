@@ -101,6 +101,11 @@ enum class ChartIndicator(
         displayName = "Trendikaterr + TTC (11 EMA)",
         subtitle = "3-color 11 EMA (Blue/Green/Red), TTC targets, 11 EMA trail SL & HUD",
         category = ChartIndicatorCategory.MOVING_AVERAGES
+    ),
+    LIQUIDITY_DELTA_PROFILER(
+        displayName = "Uni Liq-Delta + HTF v6",
+        subtitle = "Universal India/MCX/Crypto/Forex LTF+HTF BSL/SSL zones, A+ sweeps, BE trail & sizing HUD",
+        category = ChartIndicatorCategory.OVERLAYS
     )
 }
 

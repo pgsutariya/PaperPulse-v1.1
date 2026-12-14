@@ -31,6 +31,7 @@ import com.example.domain.analysis.EmaCrossSetup
 import com.example.domain.chart.CamarillaLevels
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.FibonacciLevels
+import com.example.domain.chart.LiquidityDeltaProfilerResult
 import com.example.domain.chart.TrendikaterrTtcResult
 
 @Composable
@@ -56,7 +57,8 @@ fun TradingViewChartPanel(
     sdZoneBoxes: List<ChartZoneBoxSpec> = emptyList(),
     fibonacciLevels: FibonacciLevels? = null,
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
-    trendikaterrTtc: TrendikaterrTtcResult? = null
+    trendikaterrTtc: TrendikaterrTtcResult? = null,
+    liquidityProfiler: LiquidityDeltaProfilerResult? = null
 ) {
     var fitNonce by remember { mutableIntStateOf(0) }
     // One bridge for the panel's lifetime, not one per symbol: a new symbol is new data pushed into
@@ -174,6 +176,7 @@ fun TradingViewChartPanel(
                 fibonacciLevels = if (overlays.fibonacciLevels) fibonacciLevels else null,
                 engineeredLiquidity = if (overlays.engineeredLiquidity) engineeredLiquidity else null,
                 trendikaterrTtc = if (overlays.trendikaterrTtc) trendikaterrTtc else null,
+                liquidityProfiler = if (overlays.liquidityDeltaProfiler) liquidityProfiler else null,
                 chartStyle = seriesStyle,
                 heikinAshi = chartStyle == TvChartStyle.HEIKIN_ASHI,
                 logScale = logScale,

@@ -132,7 +132,10 @@ enum class PatternType(
     DRAGONFLY_DOJI("Dragonfly Doji", "DRAGONFLY"),
 
     /** Inverted-T doji with a long upper shadow at the high of an advance. */
-    GRAVESTONE_DOJI("Gravestone Doji", "GRAVESTONE", suggestsSellBias = true);
+    GRAVESTONE_DOJI("Gravestone Doji", "GRAVESTONE", suggestsSellBias = true),
+
+    /** Pradip-Universal Auto-Adaptive Liquidity Delta + HTF Overlay [India/MCX/Crypto/Forex] v6. */
+    LIQUIDITY_DELTA_HTF("Universal Liquidity Delta + HTF", "LIQ DELTA");
 }
 
 /**

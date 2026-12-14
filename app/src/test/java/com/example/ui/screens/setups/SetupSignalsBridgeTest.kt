@@ -494,6 +494,65 @@ class SetupSignalsBridgeTest {
         assertEquals(24_800.0, hzCard.target3!!, 1e-9)
     }
 
+    @Test
+    fun effectiveLiveStop_strictlyMonotonicNeverLoosensWhenLtpFluctuates() {
+        SetupsViewModel.clearMonotonicStopCache()
+        val now = ZonedDateTime.of(2026, 12, 10, 11, 30, 0, 0, ist).toInstant().toEpochMilli()
+
+        val longActive = TrackedSetup(
+            id = "mono-long-1",
+            symbol = ChainSetupScope.trackerKey("NIFTY"),
+            tier = SetupTier.INTRADAY,
+            direction = 1,
+            label = "BUY intraday",
+            trigger = 24_500.0,
+            stop = 24_400.0,
+            initialStop = 24_400.0, // 1R = 100, 0.5R = 50
+            target1 = 24_600.0,
+            target2 = 24_700.0,
+            target3 = 24_800.0,
+            status = SetupStatus.ACTIVE,
+            armedAtMillis = now - 600_000L,
+            triggeredAtMillis = now - 300_000L
+        )
+
+        // Spikes past T1 to 24680 -> trail SL jumps to 24630.
+        assertEquals(24_630.0, SetupsViewModel.effectiveLiveStop(longActive, 24_680.0), 1e-9)
+        // LTP drops back to 24610 and even 24540 (below T1) -> trail SL MUST stay locked at 24630.
+        assertEquals(24_630.0, SetupsViewModel.effectiveLiveStop(longActive, 24_610.0), 1e-9)
+        assertEquals(24_630.0, SetupsViewModel.effectiveLiveStop(longActive, 24_540.0), 1e-9)
+        // New high 24720 -> trail SL advances to 24670, and holds on pullback.
+        assertEquals(24_670.0, SetupsViewModel.effectiveLiveStop(longActive, 24_720.0), 1e-9)
+        assertEquals(24_670.0, SetupsViewModel.effectiveLiveStop(longActive, 24_685.0), 1e-9)
+
+        val shortActive = TrackedSetup(
+            id = "mono-short-1",
+            symbol = ChainSetupScope.trackerKey("BANKNIFTY"),
+            tier = SetupTier.SCALP,
+            direction = -1,
+            label = "SELL scalp",
+            trigger = 52_000.0,
+            stop = 52_200.0,
+            initialStop = 52_200.0, // 1R = 200, 0.5R = 100
+            target1 = 51_800.0,
+            target2 = 51_600.0,
+            target3 = 51_400.0,
+            status = SetupStatus.ACTIVE,
+            armedAtMillis = now - 600_000L,
+            triggeredAtMillis = now - 300_000L
+        )
+
+        // Drops past T1 to 51650 -> trail SL tightens to 51750.
+        assertEquals(51_750.0, SetupsViewModel.effectiveLiveStop(shortActive, 51_650.0), 1e-9)
+        // Bounces back to 51900 -> trail SL MUST stay locked at 51750.
+        assertEquals(51_750.0, SetupsViewModel.effectiveLiveStop(shortActive, 51_900.0), 1e-9)
+        // Drops further to 51550 -> trail SL tightens to 51650 and holds on bounce.
+        assertEquals(51_650.0, SetupsViewModel.effectiveLiveStop(shortActive, 51_550.0), 1e-9)
+        assertEquals(51_650.0, SetupsViewModel.effectiveLiveStop(shortActive, 51_700.0), 1e-9)
+
+        SetupsViewModel.clearMonotonicStopCache()
+    }
+
     private fun storedScore(
         underlying: String,
         score: Int,

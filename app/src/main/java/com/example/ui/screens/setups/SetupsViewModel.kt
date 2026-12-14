@@ -212,6 +212,12 @@ class SetupsViewModel @Inject constructor(
     private val promotedBreakEvenIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val ensuredUnderlyings = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
+    init {
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { scheduledScanRunner.syncLiveTrackerNow() }
+        }
+    }
+
     val uiState: StateFlow<SetupsUiState> = combine(
         setupTracker.openSetups,
         setupTracker.closedSetups,
@@ -242,7 +248,18 @@ class SetupsViewModel @Inject constructor(
             val livePrice = resolveLiveInstrument(displaySymbol, quotesMap, underlying)?.ltp?.toDouble()
             if (livePrice == null || livePrice <= 0.0) continue
 
-            if (rawSetup.status == SetupStatus.ACTIVE &&
+            val pastT1WhileActive = rawSetup.status == SetupStatus.ACTIVE &&
+                rawSetup.direction * (livePrice - rawSetup.target1) >= 0.0
+            if (rawSetup.status == SetupStatus.AT_T1 || rawSetup.status == SetupStatus.AT_T2 || pastT1WhileActive) {
+                val trailed = SetupTracker.trailedStopAfterT1(rawSetup, livePrice)
+                if (rawSetup.direction * (trailed - rawSetup.stop) > 1e-6) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            setupTracker.trailStopAfterT1IfEligible(rawSetup, livePrice)
+                        }
+                    }
+                }
+            } else if (rawSetup.status == SetupStatus.ACTIVE &&
                 rawSetup.breakEvenAtMillis == null &&
                 !promotedBreakEvenIds.contains(rawSetup.id) &&
                 isLiveBreakEvenReached(rawSetup, livePrice)
@@ -253,15 +270,6 @@ class SetupsViewModel @Inject constructor(
                             setupTracker.promoteStopToCostIfEligible(rawSetup, livePrice)
                         }.onFailure {
                             promotedBreakEvenIds.remove(rawSetup.id)
-                        }
-                    }
-                }
-            } else if (rawSetup.status == SetupStatus.AT_T1 || rawSetup.status == SetupStatus.AT_T2) {
-                val trailed = SetupTracker.trailedStopAfterT1(rawSetup, livePrice)
-                if (rawSetup.direction * (trailed - rawSetup.stop) > 1e-6) {
-                    viewModelScope.launch(Dispatchers.IO) {
-                        runCatching {
-                            setupTracker.trailStopAfterT1IfEligible(rawSetup, livePrice)
                         }
                     }
                 }
@@ -725,26 +733,54 @@ class SetupsViewModel @Inject constructor(
             return policy.shouldMoveStopToCost(mfeR = bestR, target1Progress = bestT1Progress)
         }
 
+        private val monotonicStopBySetupId = java.util.concurrent.ConcurrentHashMap<String, Double>()
+
+        internal fun clearMonotonicStopCache() {
+            monotonicStopBySetupId.clear()
+        }
+
         /**
-         * Returns the effective live stop-loss for [setup] at [livePrice]:
+         * Returns the effective live stop-loss for [setup] at [livePrice], strictly locked as a
+         * one-way ratchet so the displayed trailing SL NEVER loosens when LTP fluctuates:
+         * - For LONG: stop only moves UP, never drops back down on an LTP dip.
+         * - For SHORT: stop only moves DOWN, never rises back up on an LTP bounce.
          * - After T1 (`AT_T1` / `AT_T2`, or `ACTIVE` once live price crosses T1): trails 0.5R behind
          *   the best price across all tiers as it moves.
          * - Before T1 (`ACTIVE`): moves to cost (entry) at 50% progress for TRADE, SWING, and HERO_ZERO.
          */
         internal fun effectiveLiveStop(setup: TrackedSetup, livePrice: Double?): Double {
-            if (livePrice == null || livePrice <= 0.0) return setup.stop
-            return when (setup.status) {
-                SetupStatus.AT_T1, SetupStatus.AT_T2 -> SetupTracker.trailedStopAfterT1(setup, livePrice)
-                SetupStatus.ACTIVE -> {
-                    val pastT1 = setup.direction * (livePrice - setup.target1) >= 0.0
-                    when {
-                        pastT1 -> SetupTracker.trailedStopAfterT1(setup, livePrice)
-                        isLiveBreakEvenReached(setup, livePrice) -> setup.trigger
-                        else -> setup.stop
-                    }
-                }
-                else -> setup.stop
+            if (!setup.status.isOpen) {
+                monotonicStopBySetupId.remove(setup.id)
+                return setup.stop
             }
+            val computed = if (livePrice == null || livePrice <= 0.0) {
+                setup.stop
+            } else {
+                when (setup.status) {
+                    SetupStatus.AT_T1, SetupStatus.AT_T2 -> SetupTracker.trailedStopAfterT1(setup, livePrice)
+                    SetupStatus.ACTIVE -> {
+                        val pastT1 = setup.direction * (livePrice - setup.target1) >= 0.0
+                        when {
+                            pastT1 -> SetupTracker.trailedStopAfterT1(setup, livePrice)
+                            isLiveBreakEvenReached(setup, livePrice) ->
+                                if (setup.direction > 0) maxOf(setup.stop, setup.trigger) else minOf(setup.stop, setup.trigger)
+                            else -> setup.stop
+                        }
+                    }
+                    else -> setup.stop
+                }
+            }
+            val candidate = if (setup.direction > 0) maxOf(setup.stop, computed) else minOf(setup.stop, computed)
+            val locked = monotonicStopBySetupId.compute(setup.id) { _, prev ->
+                if (prev == null) {
+                    candidate
+                } else if (setup.direction > 0) {
+                    maxOf(prev, candidate)
+                } else {
+                    minOf(prev, candidate)
+                }
+            } ?: candidate
+            return locked
         }
 
         /**

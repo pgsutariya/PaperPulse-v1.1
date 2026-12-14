@@ -180,18 +180,19 @@ internal fun LazyListScope.patternTrackedSetupItems(
     quotesBySymbol: Map<String, Instrument>,
     chainScoresByUnderlying: Map<String, OptionScoreService.StoredScore> = emptyMap(),
     isJournal: Boolean,
-    onOpenChart: (symbol: String, timeframe: String) -> Unit
+    onOpenChart: (symbol: String, timeframe: String) -> Unit,
+    keyPrefix: String = "pattern",
+    emptyOpenTitle: String = "No Open Pattern Setups",
+    emptyOpenSubtitle: String = "Armed and triggered pattern setups from KL, CZC, and Order Block scans appear here automatically.",
+    emptyJournalTitle: String = "No Closed Setups Yet",
+    emptyJournalSubtitle: String = "Completed Scalp, Intraday, Trade, and Swing setups will archive here with realized R and IST timestamps."
 ) {
     if (setups.isEmpty()) {
-        item(key = if (isJournal) "pattern_journal_empty" else "pattern_open_empty") {
+        item(key = "${keyPrefix}_${if (isJournal) "journal" else "open"}_empty") {
             EmptyStatePanel(
                 icon = if (isJournal) Icons.Rounded.History else Icons.Rounded.AutoGraph,
-                title = if (isJournal) "No Closed Setups Yet" else "No Open Pattern Setups",
-                subtitle = if (isJournal) {
-                    "Completed Scalp, Intraday, Trade, and Swing setups will archive here with realized R and IST timestamps."
-                } else {
-                    "Armed and triggered pattern setups from KL, CZC, and Order Block scans appear here automatically."
-                },
+                title = if (isJournal) emptyJournalTitle else emptyOpenTitle,
+                subtitle = if (isJournal) emptyJournalSubtitle else emptyOpenSubtitle,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 16.dp)
@@ -200,7 +201,7 @@ internal fun LazyListScope.patternTrackedSetupItems(
         return
     }
 
-    items(setups, key = { "${if (isJournal) "journal" else "open"}_${it.id}" }) { setup ->
+    items(setups, key = { "${keyPrefix}_${if (isJournal) "journal" else "open"}_${it.id}" }) { setup ->
         val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(setup.symbol)
             ?: setup.symbol.uppercase(Locale.US)
         PatternTrackedSetupCard(
@@ -364,13 +365,17 @@ private fun PatternTrackedSetupCard(
     }
 }
 
-internal fun LazyListScope.patternTiersItems(rows: List<SetupBoard.TierRow>) {
+internal fun LazyListScope.patternTiersItems(
+    rows: List<SetupBoard.TierRow>,
+    keyPrefix: String = "pattern",
+    emptySubtitle: String = "Scalp, Intraday, Trade, and Swing tier statistics appear as pattern setups trigger."
+) {
     if (rows.isEmpty()) {
-        item(key = "pattern_tiers_empty") {
+        item(key = "${keyPrefix}_tiers_empty") {
             EmptyStatePanel(
                 icon = Icons.Rounded.Layers,
                 title = "No Tier Data Yet",
-                subtitle = "Scalp, Intraday, Trade, and Swing tier statistics appear as pattern setups trigger.",
+                subtitle = emptySubtitle,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 16.dp)
@@ -378,13 +383,13 @@ internal fun LazyListScope.patternTiersItems(rows: List<SetupBoard.TierRow>) {
         }
         return
     }
-    items(rows, key = { "pattern_tier_${it.tier.name}" }) { row ->
+    items(rows, key = { "${keyPrefix}_tier_${it.tier.name}" }) { row ->
         val colors = LocalTradingColors.current
         val netColor = if (row.tally.netR >= 0.0) colors.bullish else colors.bearish
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("pattern_tier_row_${row.tier.name.lowercase(Locale.US)}"),
+                .testTag("${keyPrefix}_tier_row_${row.tier.name.lowercase(Locale.US)}"),
             shape = RoundedCornerShape(14.dp),
             border = BorderStroke(1.dp, colors.border),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -439,14 +444,17 @@ internal fun LazyListScope.patternTiersItems(rows: List<SetupBoard.TierRow>) {
 internal fun LazyListScope.patternPerformanceItems(
     summary: SetupBoard.Summary,
     performance: PatternSetupsPerformanceSummary,
-    tierRows: List<SetupBoard.TierRow>
+    tierRows: List<SetupBoard.TierRow>,
+    keyPrefix: String = "pattern",
+    title: String = "Pattern Setups Performance",
+    emptySubtitle: String = "Win rate, net R, profit factor, and expectancy populate as Scalp, Intraday, Trade, and Swing setups resolve."
 ) {
     if (performance.triggeredCount == 0 && summary.openCount == 0) {
-        item(key = "pattern_perf_empty") {
+        item(key = "${keyPrefix}_perf_empty") {
             EmptyStatePanel(
                 icon = Icons.Rounded.Insights,
                 title = "No Performance Data Yet",
-                subtitle = "Win rate, net R, profit factor, and expectancy populate as Scalp, Intraday, Trade, and Swing setups resolve.",
+                subtitle = emptySubtitle,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 16.dp)
@@ -455,7 +463,7 @@ internal fun LazyListScope.patternPerformanceItems(
         return
     }
 
-    item(key = "pattern_perf_summary") {
+    item(key = "${keyPrefix}_perf_summary") {
         val colors = LocalTradingColors.current
         Card(
             shape = RoundedCornerShape(16.dp),
@@ -463,14 +471,14 @@ internal fun LazyListScope.patternPerformanceItems(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("pattern_setups_performance_view")
+                .testTag("${keyPrefix}_setups_performance_view")
         ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "Pattern Setups Performance",
+                        text = title,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
@@ -542,7 +550,7 @@ internal fun LazyListScope.patternPerformanceItems(
         }
 
         if (tierRows.isNotEmpty()) {
-            item(key = "pattern_perf_tiers_header") {
+            item(key = "${keyPrefix}_perf_tiers_header") {
                 Text(
                     text = "By Horizon Tier",
                     style = MaterialTheme.typography.labelLarge,
@@ -550,7 +558,7 @@ internal fun LazyListScope.patternPerformanceItems(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            items(tierRows, key = { "perf_tier_${it.tier.name}" }) { row ->
+            items(tierRows, key = { "${keyPrefix}_perf_tier_${it.tier.name}" }) { row ->
                 val colors = LocalTradingColors.current
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -593,7 +601,7 @@ internal fun LazyListScope.patternPerformanceItems(
         }
 
         if (performance.byPatternLabel.isNotEmpty()) {
-            item(key = "pattern_perf_labels_header") {
+            item(key = "${keyPrefix}_perf_labels_header") {
                 Text(
                     text = "By Setup Pattern",
                     style = MaterialTheme.typography.labelLarge,
@@ -601,7 +609,7 @@ internal fun LazyListScope.patternPerformanceItems(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            items(performance.byPatternLabel, key = { "perf_label_${it.label}" }) { item ->
+            items(performance.byPatternLabel, key = { "${keyPrefix}_perf_label_${it.label}" }) { item ->
                 val colors = LocalTradingColors.current
                 Surface(
                     shape = RoundedCornerShape(12.dp),

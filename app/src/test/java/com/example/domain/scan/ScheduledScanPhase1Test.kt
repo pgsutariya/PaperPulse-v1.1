@@ -327,4 +327,80 @@ class ScheduledScanPhase1Test {
             ScheduledScanRunner.shouldRefreshIndianOptionChains(setOf(MarketSegment.FOREX, MarketSegment.US_STOCK))
         )
     }
+
+    @Test
+    fun `swing armCutoff clamps at LocalTime MAX on 24h CRYPTO and FOREX sessions instead of wrapping past midnight`() {
+        val swingPolicy = com.example.domain.score.TierPolicies[com.example.domain.score.SetupTier.SWING]
+        val cryptoClose = com.example.domain.analysis.SessionCalendar.sessionClose(MarketSegment.CRYPTO)
+        val cryptoCutoff = swingPolicy.armCutoff(cryptoClose)
+        assertEquals(java.time.LocalTime.MAX, cryptoCutoff)
+        assertTrue(
+            "Midday UTC must be strictly before CRYPTO SWING armCutoff",
+            java.time.LocalTime.of(12, 0) < cryptoCutoff
+        )
+
+        val nseClose = com.example.domain.analysis.SessionCalendar.sessionClose(MarketSegment.NSE)
+        assertEquals(java.time.LocalTime.of(15, 31), swingPolicy.armCutoff(nseClose))
+    }
+
+    @Test
+    fun `mergeActiveSignals lets a newer bar direction supersede a stale older bar opposing signal`() {
+        val now = istMillis(2026, 12, 9, 12, 0)
+        val olderBarLong = com.example.domain.pattern.PatternSignal(
+            id = "old_long",
+            symbol = "BTCUSDT",
+            segment = MarketSegment.CRYPTO,
+            timeframe = com.example.domain.signal.Timeframe.M30,
+            patternType = com.example.domain.pattern.PatternType.KL_STRATEGY,
+            side = com.example.domain.pattern.TradeSide.LONG,
+            entryPrice = 90_000.0,
+            stopLoss = 89_500.0,
+            target1 = 91_000.0,
+            target2 = 92_000.0,
+            target3 = 93_000.0,
+            riskDistance = 500.0,
+            riskPercent = 0.56,
+            confidenceScore = 80,
+            signalTimestampMillis = now - 30L * 60_000L,
+            barIndex = 42
+        )
+        val newerBarShort = olderBarLong.copy(
+            id = "new_short",
+            side = com.example.domain.pattern.TradeSide.SHORT,
+            stopLoss = 90_500.0,
+            target1 = 89_000.0,
+            target2 = 88_000.0,
+            target3 = 87_000.0,
+            signalTimestampMillis = now - 2L * 60_000L
+        )
+
+        val merged = ScheduledScanRunner.mergeActiveSignals(
+            freshlyEmitted = listOf(newerBarShort),
+            stored = listOf(olderBarLong),
+            segment = MarketSegment.CRYPTO,
+            nowMillis = now
+        )
+        assertEquals(1, merged.size)
+        assertEquals(com.example.domain.pattern.TradeSide.SHORT, merged.single().side)
+
+        val proposals = com.example.domain.score.SetupProposals.fromSignals(merged)
+        assertEquals(
+            -1,
+            proposals[com.example.domain.score.SetupTier.INTRADAY]?.direction
+        )
+
+        // Same-bar contradiction must still be preserved so SetupProposals drops the tier.
+        val sameBarLong = olderBarLong.copy(signalTimestampMillis = newerBarShort.signalTimestampMillis)
+        val conflicting = ScheduledScanRunner.mergeActiveSignals(
+            freshlyEmitted = listOf(newerBarShort, sameBarLong),
+            stored = emptyList(),
+            segment = MarketSegment.CRYPTO,
+            nowMillis = now
+        )
+        assertEquals(2, conflicting.size)
+        assertEquals(
+            null,
+            com.example.domain.score.SetupProposals.fromSignals(conflicting)[com.example.domain.score.SetupTier.INTRADAY]
+        )
+    }
 }

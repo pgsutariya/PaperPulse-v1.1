@@ -92,6 +92,8 @@ import com.example.domain.model.TrailMode
 import com.example.domain.model.ValidityType
 import com.example.domain.chart.ChartIndicator
 import com.example.domain.chart.EngineeredLiquidityAnalyzer
+import com.example.domain.chart.LiquidityDeltaProfilerConfig
+import com.example.domain.chart.LiquidityDeltaProfilerEngine
 import com.example.domain.chart.PivotLevelsCalculator
 import com.example.domain.chart.TrendikaterrTtcEngine
 import com.example.domain.options.OptionChainEligibility
@@ -108,6 +110,8 @@ import com.example.ui.screens.chart.ChartIndicatorSettingsSheet
 import com.example.ui.screens.chart.ChartOhlcHeaderRow
 import com.example.ui.screens.chart.ChartPriceLineSpec
 import com.example.ui.screens.chart.LightweightChartWebView
+import com.example.ui.screens.chart.LiquidityDeltaProfilerHudCard
+import com.example.ui.screens.chart.LiquidityDeltaProfilerSettingsSheet
 import com.example.ui.screens.chart.TrendikaterrTtcHudCard
 import com.example.ui.screens.chart.rememberPaperPulseBridge
 import com.example.ui.screens.signals.PatternZoneChartMapper
@@ -134,6 +138,8 @@ fun InstrumentDetailScreen(
     val tradingColors = LocalTradingColors.current
     var showGtdDatePicker by remember { mutableStateOf(false) }
     var showIndicatorSettings by remember { mutableStateOf(false) }
+    var showLiquidityProfilerSettings by remember { mutableStateOf(false) }
+    var liquidityProfilerConfig by remember { mutableStateOf(LiquidityDeltaProfilerConfig()) }
     var showOrderConfirmDialog by remember { mutableStateOf(false) }
     var quickTradeMode by remember { mutableStateOf(true) }
     var instantExecute by remember { mutableStateOf(true) }
@@ -297,6 +303,7 @@ fun InstrumentDetailScreen(
         val showFibonacci = ChartIndicator.FIBONACCI_LEVELS in state.activeIndicators
         val showEngineeredLiq = ChartIndicator.ENGINEERED_LIQUIDITY in state.activeIndicators
         val showTrendikaterr = ChartIndicator.TRENDIKATERR_TTC in state.activeIndicators
+        val showLiquidityProfiler = ChartIndicator.LIQUIDITY_DELTA_PROFILER in state.activeIndicators
 
         val detailCamarilla = remember(state.chartCandles, inst.segment, showCamarilla) {
             if (showCamarilla) PivotLevelsCalculator.computeCamarilla(state.chartCandles, inst.segment) else null
@@ -316,6 +323,28 @@ fun InstrumentDetailScreen(
                     instrumentType = inst.type,
                     instrumentLotSize = inst.lotSize,
                     accountEquityInr = state.accountState?.availableMargin?.toDouble()?.takeIf { it >= 10_000.0 }
+                )
+            } else null
+        }
+        val detailLiquidityProfiler = remember(
+            state.chartCandles,
+            state.chartTimeframe,
+            inst.symbol,
+            inst.segment,
+            inst.type,
+            inst.lotSize,
+            showLiquidityProfiler,
+            liquidityProfilerConfig
+        ) {
+            if (showLiquidityProfiler) {
+                LiquidityDeltaProfilerEngine.evaluate(
+                    symbol = inst.symbol,
+                    candles = state.chartCandles,
+                    timeframe = state.chartTimeframe,
+                    segment = inst.segment,
+                    instrumentType = inst.type,
+                    instrumentLotSize = inst.lotSize,
+                    config = liquidityProfilerConfig
                 )
             } else null
         }
@@ -457,6 +486,7 @@ fun InstrumentDetailScreen(
                     fibonacciLevels = detailFibonacci,
                     engineeredLiquidity = detailEngLiquidity,
                     trendikaterrTtc = detailTrendikaterr,
+                    liquidityProfiler = detailLiquidityProfiler,
                     fitContentSignal = fitContentSignal,
                     bridge = chartBridge,
                     modifier = Modifier
@@ -488,6 +518,14 @@ fun InstrumentDetailScreen(
                             onStepForward = viewModel::stepReplayForward,
                             onCycleSpeed = viewModel::cycleReplaySpeed,
                             onExitReplay = viewModel::exitBarReplay
+                        )
+                    }
+                }
+                if (detailLiquidityProfiler != null && liquidityProfilerConfig.showDashboard) {
+                    item(key = "detail_liquidity_delta_profiler_hud") {
+                        LiquidityDeltaProfilerHudCard(
+                            result = detailLiquidityProfiler,
+                            onOpenSettings = { showLiquidityProfilerSettings = true }
                         )
                     }
                 }
@@ -1124,6 +1162,15 @@ fun InstrumentDetailScreen(
             }
             }
         }
+    }
+
+    if (showLiquidityProfilerSettings) {
+        LiquidityDeltaProfilerSettingsSheet(
+            config = liquidityProfilerConfig,
+            onUpdate = { liquidityProfilerConfig = it },
+            onReset = { liquidityProfilerConfig = LiquidityDeltaProfilerConfig() },
+            onDismiss = { showLiquidityProfilerSettings = false }
+        )
     }
 
     if (showIndicatorSettings) {

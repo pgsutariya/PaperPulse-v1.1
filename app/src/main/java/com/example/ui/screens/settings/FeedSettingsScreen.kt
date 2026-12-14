@@ -147,6 +147,9 @@ fun FeedSettingsScreen(
     var angelClientCode by remember(saved.angelOneClientCode) { mutableStateOf(saved.angelOneClientCode) }
     var angelPin by remember(saved.angelOnePin) { mutableStateOf(saved.angelOnePin) }
     var angelTotpSecret by remember(saved.angelOneTotpSecret) { mutableStateOf(saved.angelOneTotpSecret) }
+    var showAngelApiKey by remember { mutableStateOf(false) }
+    var showAngelPin by remember { mutableStateOf(false) }
+    var showAngelTotp by remember { mutableStateOf(false) }
     var upstoxApiKey by remember(saved.upstoxApiKey) { mutableStateOf(saved.upstoxApiKey) }
     var upstoxToken by remember(saved.upstoxAccessToken) { mutableStateOf(saved.upstoxAccessToken) }
     var kiteApiKey by remember(saved.kiteApiKey) { mutableStateOf(saved.kiteApiKey) }
@@ -855,6 +858,18 @@ fun FeedSettingsScreen(
                         value = angelApiKey,
                         onValueChange = { angelApiKey = it },
                         label = { Text("SmartAPI Key") },
+                        visualTransformation = if (showAngelApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showAngelApiKey = !showAngelApiKey },
+                                modifier = Modifier.testTag("toggle_angel_api_key_visibility")
+                            ) {
+                                Icon(
+                                    imageVector = if (showAngelApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showAngelApiKey) "Hide SmartAPI key" else "Show SmartAPI key"
+                                )
+                            }
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("angel_api_key_input")
                     )
@@ -870,7 +885,18 @@ fun FeedSettingsScreen(
                             value = angelPin,
                             onValueChange = { angelPin = it },
                             label = { Text("MPIN") },
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (showAngelPin) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { showAngelPin = !showAngelPin },
+                                    modifier = Modifier.testTag("toggle_angel_pin_visibility")
+                                ) {
+                                    Icon(
+                                        imageVector = if (showAngelPin) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (showAngelPin) "Hide MPIN" else "Show MPIN"
+                                    )
+                                }
+                            },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                             singleLine = true,
                             modifier = Modifier.weight(1f).testTag("angel_pin_input")
@@ -880,7 +906,18 @@ fun FeedSettingsScreen(
                         value = angelTotpSecret,
                         onValueChange = { angelTotpSecret = it },
                         label = { Text("Base32 TOTP Secret") },
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showAngelTotp) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showAngelTotp = !showAngelTotp },
+                                modifier = Modifier.testTag("toggle_angel_totp_visibility")
+                            ) {
+                                Icon(
+                                    imageVector = if (showAngelTotp) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showAngelTotp) "Hide TOTP secret" else "Show TOTP secret"
+                                )
+                            }
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("angel_totp_input")
                     )

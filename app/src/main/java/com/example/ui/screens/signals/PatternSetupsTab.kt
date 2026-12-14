@@ -379,7 +379,8 @@ private fun PatternSetupCard(
     val liveLtp = liveInstrument?.ltp?.toDouble()
     val referencePrice = liveLtp ?: setup.entryPrice
     val stopState = remember(setup.id, setup.entryPrice, setup.stopLoss, setup.target1, isLong, liveLtp) {
-        SignalStopManager.evaluateTick(
+        SignalStopManager.evaluateMonotonic(
+            key = "pattern:${setup.id}",
             entry = setup.entryPrice,
             currentStop = setup.stopLoss,
             initialStop = setup.stopLoss,

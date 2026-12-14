@@ -84,9 +84,15 @@ object SetupProposals {
             val best = candidates.maxWithOrNull(
                 compareBy<PatternSignal> { it.confidenceScore }.thenBy { it.timeframe.durationMillis }
             ) ?: continue
+            val proposalLabel = if (best.patternType == com.example.domain.pattern.PatternType.LIQUIDITY_DELTA_HTF) {
+                val meta = com.example.domain.pattern.LiquidityDeltaPatternDetector.parseMetadata(best)
+                "${meta.tagText} ${best.timeframe.label}"
+            } else {
+                "${sideLabel(best.side)} ${best.patternType.shortLabel} ${best.timeframe.label}"
+            }
             result[tier] = Proposal(
                 direction = directionOf(best),
-                label = "${sideLabel(best.side)} ${best.patternType.shortLabel} ${best.timeframe.label}",
+                label = proposalLabel,
                 trigger = best.entryPrice,
                 stop = best.stopLoss,
                 target1 = best.target1,

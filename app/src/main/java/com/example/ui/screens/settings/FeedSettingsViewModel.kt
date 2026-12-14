@@ -283,9 +283,12 @@ class FeedSettingsViewModel @Inject constructor(
                 }
             }
             marketDataRepository.updateBrokerSettings(updated)
+            if (broker != "upstox" && broker != "kite") {
+                angelOnePriceFeed.adoptOAuthSession(updated, clean, feedToken)
+            }
             marketDataRepository.reconnectActiveFeed()
             val suffix = if (!feedToken.isNullOrBlank()) " + feed token" else ""
-            _messages.emit("${broker.uppercase()} login complete — token$suffix captured & live feed reconnecting")
+            _messages.emit("${broker.uppercase(java.util.Locale.US)} login complete — token$suffix captured & live feed reconnecting")
         }
     }
 

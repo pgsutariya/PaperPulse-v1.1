@@ -55,7 +55,8 @@ class ChartIndicatorPresetTest {
             ChartIndicator.CAMARILLA_LEVELS,
             ChartIndicator.FIBONACCI_LEVELS,
             ChartIndicator.ENGINEERED_LIQUIDITY,
-            ChartIndicator.TRENDIKATERR_TTC
+            ChartIndicator.TRENDIKATERR_TTC,
+            ChartIndicator.LIQUIDITY_DELTA_PROFILER
         )
 
         expectedOff.forEach { indicator ->
@@ -103,6 +104,7 @@ class ChartIndicatorPresetTest {
         assertFalse(overlays.fibonacciLevels)
         assertFalse(overlays.engineeredLiquidity)
         assertFalse(overlays.trendikaterrTtc)
+        assertFalse(overlays.liquidityDeltaProfiler)
     }
 
     @Test

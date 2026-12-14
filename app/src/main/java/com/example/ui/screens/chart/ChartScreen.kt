@@ -144,6 +144,7 @@ fun ChartScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = LocalTradingColors.current
     var showIndicatorSettings by remember { mutableStateOf(false) }
+    var showLiquidityProfilerSettings by remember { mutableStateOf(false) }
     var showChartOverflowMenu by remember { mutableStateOf(false) }
     val sdZonesOn by viewModel.sdZonesOn.collectAsStateWithLifecycle()
     val mtfaState by viewModel.mtfa.collectAsStateWithLifecycle()
@@ -463,6 +464,7 @@ fun ChartScreen(
                                     fibonacciLevels = state.fibonacciLevels,
                                     engineeredLiquidity = state.engineeredLiquidity,
                                     trendikaterrTtc = state.trendikaterrTtc,
+                                    liquidityProfiler = state.liquidityDeltaProfiler,
                                     sdZoneBoxes = sdZoneBoxes,
                                     modifier = Modifier.fillMaxSize().padding(2.dp)
                                 )
@@ -492,6 +494,7 @@ fun ChartScreen(
                                         fibonacciLevels = state.fibonacciLevels,
                                         engineeredLiquidity = state.engineeredLiquidity,
                                         trendikaterrTtc = state.trendikaterrTtc,
+                                        liquidityProfiler = state.liquidityDeltaProfiler,
                                         sdZones = sdZones,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -772,6 +775,12 @@ fun ChartScreen(
                     label = { Text("Trendikaterr 11 EMA") },
                     modifier = Modifier.testTag("chart_quick_toggle_trendikaterr")
                 )
+                FilterChip(
+                    selected = state.overlays.liquidityDeltaProfiler,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.LIQUIDITY_DELTA_PROFILER) },
+                    label = { Text("Uni Liq-Delta + HTF v6") },
+                    modifier = Modifier.testTag("chart_quick_toggle_liquidity_delta_profiler")
+                )
             }
 
             if (state.overlays.renkoSupertrend) {
@@ -899,6 +908,7 @@ fun ChartScreen(
                                     fibonacciLevels = state.fibonacciLevels,
                                     engineeredLiquidity = state.engineeredLiquidity,
                                     trendikaterrTtc = state.trendikaterrTtc,
+                                    liquidityProfiler = state.liquidityDeltaProfiler,
                                     sdZoneBoxes = sdZoneBoxes,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -931,6 +941,7 @@ fun ChartScreen(
                                         fibonacciLevels = state.fibonacciLevels,
                                         engineeredLiquidity = state.engineeredLiquidity,
                                         trendikaterrTtc = state.trendikaterrTtc,
+                                        liquidityProfiler = state.liquidityDeltaProfiler,
                                         sdZones = sdZones,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1102,6 +1113,14 @@ fun ChartScreen(
 
             LegendRow(palette)
 
+            if (state.overlays.liquidityDeltaProfiler && state.liquidityProfilerConfig.showDashboard) {
+                state.liquidityDeltaProfiler?.let { prof ->
+                    LiquidityDeltaProfilerHudCard(
+                        result = prof,
+                        onOpenSettings = { showLiquidityProfilerSettings = true }
+                    )
+                }
+            }
             if (state.overlays.trendikaterrTtc) {
                 state.trendikaterrTtc?.let { ttc ->
                     TrendikaterrTtcHudCard(hud = ttc.hud)
@@ -1200,6 +1219,15 @@ fun ChartScreen(
         )
     }
 
+    if (showLiquidityProfilerSettings) {
+        LiquidityDeltaProfilerSettingsSheet(
+            config = state.liquidityProfilerConfig,
+            onUpdate = viewModel::updateLiquidityProfilerConfig,
+            onReset = viewModel::resetLiquidityProfilerConfig,
+            onDismiss = { showLiquidityProfilerSettings = false }
+        )
+    }
+
     OptionChainModalSheet(
         state = state.optionChainModal,
         spotChartButtonLabel = "Analyze ${state.symbol} 5m Chart",
@@ -1245,6 +1273,7 @@ private fun isOverlayOn(o: ChartOverlays, key: OverlayKey): Boolean = when (key)
     OverlayKey.FIBONACCI -> o.fibonacciLevels
     OverlayKey.ENGINEERED_LIQUIDITY -> o.engineeredLiquidity
     OverlayKey.TRENDIKATERR_TTC -> o.trendikaterrTtc
+    OverlayKey.LIQUIDITY_DELTA_PROFILER -> o.liquidityDeltaProfiler
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

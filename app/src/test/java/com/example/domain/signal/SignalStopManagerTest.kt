@@ -204,6 +204,100 @@ class SignalStopManagerTest {
     }
 
     @Test
+    fun `evaluateMonotonic never loosens stop loss when LTP moves up and down for LONG`() {
+        SignalStopManager.clearMonotonicCache()
+        val key = "pattern:long_oscillation"
+        val t0 = 1_700_000_000_000L
+
+        // Entry 100, Initial SL 90 (1R = 10, 0.5R = 5), T1 120.
+        // 1. Trigger and reach 50% (110) -> SL locks to cost (100).
+        val s1 = SignalStopManager.evaluateMonotonic(
+            key = key, entry = 100.0, currentStop = 90.0, initialStop = 90.0,
+            target1 = 120.0, isLong = true, livePrice = 110.0, nowMillis = t0
+        )
+        assertEquals(100.0, s1.effectiveStop, 1e-6)
+        assertTrue(s1.isStopAtCost)
+
+        // 2. LTP dips back to 102 -> SL MUST stay at 100 (never drop back to 90), even with static inputs.
+        val s2 = SignalStopManager.evaluateMonotonic(
+            key = key, entry = 100.0, currentStop = 90.0, initialStop = 90.0,
+            target1 = 120.0, isLong = true, livePrice = 102.0, nowMillis = t0 + 5_000L
+        )
+        assertEquals(100.0, s2.effectiveStop, 1e-6)
+        assertTrue(s2.isStopAtCost)
+
+        // 3. LTP spikes past T1 to 132 -> SL trails to 132 - 5 = 127.
+        val s3 = SignalStopManager.evaluateMonotonic(
+            key = key, entry = 100.0, currentStop = 90.0, initialStop = 90.0,
+            target1 = 120.0, isLong = true, livePrice = 132.0, nowMillis = t0 + 10_000L
+        )
+        assertEquals(127.0, s3.effectiveStop, 1e-6)
+        assertTrue(s3.isTrailing)
+
+        // 4. LTP drops to 124 and then 118 -> SL MUST stay locked at 127 (never loosen).
+        val s4 = SignalStopManager.evaluateMonotonic(
+            key = key, entry = 100.0, currentStop = 90.0, initialStop = 90.0,
+            target1 = 120.0, isLong = true, livePrice = 124.0, nowMillis = t0 + 15_000L
+        )
+        assertEquals(127.0, s4.effectiveStop, 1e-6)
+
+        val s5 = SignalStopManager.evaluateMonotonic(
+            key = key, entry = 100.0, currentStop = 90.0, initialStop = 90.0,
+            target1 = 120.0, isLong = true, livePrice = 118.0, nowMillis = t0 + 20_000L
+        )
+        assertEquals(127.0, s5.effectiveStop, 1e-6)
+
+        // 5. LTP pushes to new high 140 -> SL advances to 135, then holds on dip to 136.
+        val s6 = SignalStopManager.evaluateMonotonic(
+            key = key, entry = 100.0, currentStop = 90.0, initialStop = 90.0,
+            target1 = 120.0, isLong = true, livePrice = 140.0, nowMillis = t0 + 25_000L
+        )
+        assertEquals(135.0, s6.effectiveStop, 1e-6)
+
+        val s7 = SignalStopManager.evaluateMonotonic(
+            key = key, entry = 100.0, currentStop = 90.0, initialStop = 90.0,
+            target1 = 120.0, isLong = true, livePrice = 136.0, nowMillis = t0 + 30_000L
+        )
+        assertEquals(135.0, s7.effectiveStop, 1e-6)
+        SignalStopManager.clearMonotonicCache()
+    }
+
+    @Test
+    fun `evaluateMonotonic never loosens stop loss when LTP bounces for SHORT`() {
+        SignalStopManager.clearMonotonicCache()
+        val key = "pattern:short_oscillation"
+        val t0 = 1_700_000_000_000L
+
+        // Entry 200, Initial SL 210 (1R = 10, 0.5R = 5), T1 180.
+        val s1 = SignalStopManager.evaluateMonotonic(
+            key = key, entry = 200.0, currentStop = 210.0, initialStop = 210.0,
+            target1 = 180.0, isLong = false, livePrice = 168.0, nowMillis = t0
+        )
+        assertEquals(173.0, s1.effectiveStop, 1e-6) // 168 + 5 = 173
+
+        // LTP bounces up to 185 -> SL MUST stay locked at 173 (never rise back up).
+        val s2 = SignalStopManager.evaluateMonotonic(
+            key = key, entry = 200.0, currentStop = 210.0, initialStop = 210.0,
+            target1 = 180.0, isLong = false, livePrice = 185.0, nowMillis = t0 + 5_000L
+        )
+        assertEquals(173.0, s2.effectiveStop, 1e-6)
+
+        // LTP drops to new low 160 -> SL tightens to 165, then stays at 165 on bounce.
+        val s3 = SignalStopManager.evaluateMonotonic(
+            key = key, entry = 200.0, currentStop = 210.0, initialStop = 210.0,
+            target1 = 180.0, isLong = false, livePrice = 160.0, nowMillis = t0 + 10_000L
+        )
+        assertEquals(165.0, s3.effectiveStop, 1e-6)
+
+        val s4 = SignalStopManager.evaluateMonotonic(
+            key = key, entry = 200.0, currentStop = 210.0, initialStop = 210.0,
+            target1 = 180.0, isLong = false, livePrice = 172.0, nowMillis = t0 + 15_000L
+        )
+        assertEquals(165.0, s4.effectiveStop, 1e-6)
+        SignalStopManager.clearMonotonicCache()
+    }
+
+    @Test
     fun `database migration 15 to 16 is registered with exact versions`() {
         val migration = PaperPulseDatabase.MIGRATION_15_16
         assertNotNull(migration)

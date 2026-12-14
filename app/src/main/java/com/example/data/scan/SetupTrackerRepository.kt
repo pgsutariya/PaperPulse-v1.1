@@ -151,15 +151,18 @@ class SetupTrackerRepository @Inject constructor(
 
     /**
      * Immediately advances an open [SetupStatus.AT_T1] or [SetupStatus.AT_T2] setup's trailing
-     * stop-loss to 0.5R behind [livePrice] across all tiers when live price sets a new best.
+     * stop-loss (or an [SetupStatus.ACTIVE] setup whose live price has already crossed T1) to
+     * 0.5R behind [livePrice] across all tiers when live price sets a new best.
      */
     suspend fun trailStopAfterT1IfEligible(
         setup: TrackedSetup,
         livePrice: Double
     ): TrackedSetup? {
-        if ((setup.status != SetupStatus.AT_T1 && setup.status != SetupStatus.AT_T2) || livePrice <= 0.0) {
-            return null
-        }
+        if (livePrice <= 0.0) return null
+        val eligible = setup.status == SetupStatus.AT_T1 ||
+            setup.status == SetupStatus.AT_T2 ||
+            (setup.status == SetupStatus.ACTIVE && setup.direction * (livePrice - setup.target1) >= 0.0)
+        if (!eligible) return null
         val newStop = SetupTracker.trailedStopAfterT1(setup, livePrice)
         val tightened = setup.direction * (newStop - setup.stop) > 1e-6
         if (!tightened) return null

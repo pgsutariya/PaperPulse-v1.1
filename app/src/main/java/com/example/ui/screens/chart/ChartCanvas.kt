@@ -32,6 +32,7 @@ import com.example.domain.chart.CamarillaLevels
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.EngineeredPoolStatus
 import com.example.domain.chart.FibonacciLevels
+import com.example.domain.chart.LiquidityDeltaProfilerResult
 import com.example.domain.chart.TrendEmaState
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.chart.TtcMarkerKind
@@ -209,6 +210,7 @@ fun PriceChartCanvas(
     fibonacciLevels: FibonacciLevels? = null,
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     trendikaterrTtc: TrendikaterrTtcResult? = null,
+    liquidityProfiler: LiquidityDeltaProfilerResult? = null,
     /** Demand/supply zones from [com.example.domain.zones.SupplyDemandZones], indexed into analysis.candles. */
     sdZones: List<com.example.domain.zones.SupplyDemandZone> = emptyList()
 ) {
@@ -766,6 +768,158 @@ fun PriceChartCanvas(
                         pillX + 3f,
                         pillY + 1f,
                         if (mk.kind == TtcMarkerKind.EXIT_TP || mk.kind == TtcMarkerKind.EXIT_EOD) Color.Black else Color.White,
+                        sizeSp = 8,
+                        bold = true
+                    )
+                }
+        }
+
+        // Pradip-Universal Auto-Adaptive Liquidity Delta + HTF Overlay v6
+        if (overlays.liquidityDeltaProfiler && liquidityProfiler != null) {
+            val bslRed = Color(0xFFFF3B5C)
+            val sslGreen = Color(0xFF00C896)
+            val htfBslOrange = Color(0xFFFF9100)
+            val htfSslBlue = Color(0xFF00B0FF)
+            val vwapAmber = Color(0xFFFFB703)
+            val entryBlue = Color(0xFF2962FF)
+            val tp3Bright = Color(0xFF00E676)
+            val htfShortBright = Color(0xFFFF1744)
+            val sweptGray = Color(0xFF94A3B8)
+
+            // 1. Session VWAP (omitted in Swing mode where vwapSeries is all nulls)
+            if (liquidityProfiler.vwapSeries.any { it != null && it.isFinite() }) {
+                drawPath(
+                    seriesPath(liquidityProfiler.vwapSeries, window, xOf, yOf),
+                    vwapAmber.copy(alpha = 0.85f),
+                    style = Stroke(2.2f)
+                )
+            }
+
+            // 2. HTF (Orange/Blue dashed) & LTF (Red/Green solid) BSL/SSL Liquidity Zone Boxes
+            liquidityProfiler.allZones
+                .filter { it.endIndex >= window.start && it.startIndex < window.end }
+                .forEach { zone ->
+                    val x1 = xOf(zone.startIndex.coerceIn(window.start, window.end - 1)) - barW * 0.4f
+                    val x2 = xOf(zone.endIndex.coerceIn(window.start, window.end - 1)) + barW * 0.4f
+                    val topY = yOf(zone.top).coerceIn(topHudH, plotBottom)
+                    val botY = yOf(zone.bottom).coerceIn(topY + 3f, plotBottom)
+                    val boxW = (x2 - x1).coerceAtLeast(8f)
+                    val boxH = (botY - topY).coerceAtLeast(3f)
+                    val col = when {
+                        zone.isSwept -> sweptGray
+                        zone.isHtf && zone.isBsl -> htfBslOrange
+                        zone.isHtf -> htfSslBlue
+                        zone.isBsl -> bslRed
+                        else -> sslGreen
+                    }
+                    drawRect(
+                        color = col.copy(alpha = if (zone.isSwept) 0.09f else if (zone.isHtf) 0.14f else 0.17f),
+                        topLeft = Offset(x1, topY),
+                        size = Size(boxW, boxH)
+                    )
+                    drawRect(
+                        color = col.copy(alpha = if (zone.isSwept) 0.35f else if (zone.isHtf) 0.82f else 0.65f),
+                        topLeft = Offset(x1, topY),
+                        size = Size(boxW, boxH),
+                        style = Stroke(
+                            width = if (zone.isHtf) 1.4f else 1.1f,
+                            pathEffect = if (zone.isHtf) PathEffect.dashPathEffect(floatArrayOf(8f, 5f)) else null
+                        )
+                    )
+                    if (boxH >= 10f && boxW >= 36f) {
+                        val lbl = zone.labelText
+                        val lblW = (lbl.length * 5.2f).coerceAtMost(boxW - 4f)
+                        val lblColor = when {
+                            zone.isSwept -> sweptGray
+                            zone.isHtf && zone.isBsl -> Color(0xFFFFAB40)
+                            zone.isHtf -> Color(0xFF40C4FF)
+                            else -> Color.White
+                        }
+                        safeText(
+                            tm,
+                            lbl,
+                            (x1 + boxW - lblW - 3f).coerceAtLeast(x1 + 2f),
+                            topY + (boxH - 10f) / 2f,
+                            lblColor,
+                            sizeSp = 8,
+                            bold = true
+                        )
+                    }
+                }
+
+            // 3. Entry, SL / BE SL (LOCKED), TP1, TP2, TP3 Trade Levels
+            if (liquidityProfiler.config.showLevels) {
+                liquidityProfiler.activeTradeLevels?.let { lvl ->
+                    val startX = xOf(lvl.startIndex.coerceIn(window.start, window.end - 1))
+                    val slColor = if (lvl.isBeLocked) vwapAmber else bslRed
+                    val slTag = if (lvl.isBeLocked) "BE SL" else "SL"
+                    val levelRows = listOf(
+                        Triple(lvl.entry, entryBlue, "ENT" to false),
+                        Triple(lvl.currentSl, slColor, slTag to true),
+                        Triple(lvl.tp1, sslGreen, "TP1" to true),
+                        Triple(lvl.tp2, sslGreen, "TP2" to true),
+                        Triple(lvl.tp3, tp3Bright, "TP3" to false)
+                    )
+                    levelRows.forEach { (price, col, tagDash) ->
+                        if (!price.isFinite()) return@forEach
+                        val y = yOf(price)
+                        if (y !in topHudH..plotBottom) return@forEach
+                        hLine(
+                            yPos = y,
+                            fromX = startX,
+                            toX = chartW,
+                            color = col,
+                            width = if (tagDash.second) 1.4f else 1.9f,
+                            dashed = tagDash.second
+                        )
+                        drawAxisPricePill(
+                            tm,
+                            chartW,
+                            axisW,
+                            y.coerceIn(topHudH + 6f, plotBottom - 6f),
+                            "${tagDash.first} ${fmtPrice(price)}",
+                            col,
+                            if (col == vwapAmber || col == tp3Bright || col == sslGreen) Color.Black else Color.White
+                        )
+                    }
+                }
+            }
+
+            // 4. Universal Sweep Reversal Tags (BUY CE/PE or LONG/SHORT, +HTF highlighted)
+            liquidityProfiler.signals
+                .filter { it.index in window.start until window.end }
+                .takeLast(10)
+                .forEach { sig ->
+                    val sx = xOf(sig.index)
+                    val sy = yOf(sig.markerPrice).coerceIn(topHudH + 14f, plotBottom - 16f)
+                    val isLong = sig.direction == SignalDirection.LONG
+                    val sCol = when {
+                        isLong && sig.isHtfConfluent -> tp3Bright
+                        isLong -> sslGreen
+                        sig.isHtfConfluent -> htfShortBright
+                        else -> bslRed
+                    }
+                    val pillText = sig.tagText
+                    val pillW = (pillText.length * 5.0f + 10f).coerceIn(50f, 108f)
+                    val pillX = (sx - pillW / 2f).coerceIn(2f, (chartW - pillW - 2f).coerceAtLeast(2f))
+                    val pillY = if (isLong) {
+                        (sy + 4f).coerceAtMost(plotBottom - 15f)
+                    } else {
+                        (sy - 18f).coerceAtLeast(topHudH + 2f)
+                    }
+                    drawCircle(sCol, radius = if (sig.isHtfConfluent) 4.2f else 3.5f, center = Offset(sx, sy))
+                    drawRoundRect(
+                        color = sCol.copy(alpha = 0.95f),
+                        topLeft = Offset(pillX, pillY),
+                        size = Size(pillW, 14f),
+                        cornerRadius = CornerRadius(4f, 4f)
+                    )
+                    safeText(
+                        tm,
+                        pillText,
+                        pillX + 4f,
+                        pillY + 1f,
+                        if (isLong) Color.Black else Color.White,
                         sizeSp = 8,
                         bold = true
                     )

@@ -5,6 +5,7 @@ import com.example.domain.chart.CompiledDrawingSet
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.EngineeredPoolStatus
 import com.example.domain.chart.FibonacciLevels
+import com.example.domain.chart.LiquidityDeltaProfilerResult
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.chart.TtcMarkerKind
 import com.example.domain.scripting.LipiPlotSeries
@@ -57,6 +58,12 @@ object LightweightChartOverlays {
     private const val TTC_RED = "#FF1744"
     private const val TTC_TRAIL = "#E040FB"
 
+    private const val PROFILER_BSL = "#FF3B5C"
+    private const val PROFILER_SSL = "#00C896"
+    private const val PROFILER_HTF_BSL = "#FF9100"
+    private const val PROFILER_HTF_SSL = "#00B0FF"
+    private const val PROFILER_VWAP = "#FFB703"
+
     /** Theme-dependent bull and bear colours, the same pair the native canvas uses. */
     fun bullColor(isDark: Boolean): String = if (isDark) "#26A69A" else "#0F9D82"
     fun bearColor(isDark: Boolean): String = if (isDark) "#EF5350" else "#E02F3F"
@@ -68,6 +75,7 @@ object LightweightChartOverlays {
         fibonacci: FibonacciLevels? = null,
         liquidity: EngineeredLiquidityOverlay? = null,
         trendikaterr: TrendikaterrTtcResult? = null,
+        liquidityProfiler: LiquidityDeltaProfilerResult? = null,
         tradeLines: List<GoChartTradeLine> = emptyList(),
         drawings: CompiledDrawingSet = CompiledDrawingSet(),
         lipiPlots: List<LipiPlotSeries> = emptyList()
@@ -233,6 +241,113 @@ object LightweightChartOverlays {
                     price = mk.price,
                     text = mk.kind.label
                 )
+            }
+        }
+
+        liquidityProfiler?.let { prof ->
+            val lastIndex = candles.lastIndex
+            if (prof.vwapSeries.any { it != null && it.isFinite() }) {
+                lines += seriesOverlay(
+                    id = "liqprof_vwap",
+                    candles = candles,
+                    values = prof.vwapSeries,
+                    colorHex = PROFILER_VWAP,
+                    width = 2
+                )
+            }
+            prof.allZones.forEach { zone ->
+                val start = timeAt(zone.startIndex.coerceIn(0, lastIndex)) ?: return@forEach
+                val end = timeAt(zone.endIndex.coerceIn(0, lastIndex)) ?: 0L
+                val zColor = when {
+                    zone.isSwept -> SLATE
+                    zone.isHtf && zone.isBsl -> PROFILER_HTF_BSL
+                    zone.isHtf -> PROFILER_HTF_SSL
+                    zone.isBsl -> PROFILER_BSL
+                    else -> PROFILER_SSL
+                }
+                zoneBoxes += ChartZoneBoxSpec(
+                    id = "liqprof_${zone.id}",
+                    high = zone.top,
+                    low = zone.bottom,
+                    startTimeSec = start,
+                    endTimeSec = end,
+                    colorHex = zColor,
+                    label = zone.labelText
+                )
+            }
+            prof.signals.takeLast(12).forEach { sig ->
+                val t = timeAt(sig.index) ?: return@forEach
+                val isLong = sig.direction == SignalDirection.LONG
+                val sigColor = when {
+                    isLong && sig.isHtfConfluent -> TTC_GREEN
+                    isLong -> PROFILER_SSL
+                    sig.isHtfConfluent -> TTC_RED
+                    else -> PROFILER_BSL
+                }
+                markers += ChartMarkerSpec(
+                    timeSec = t,
+                    colorHex = sigColor,
+                    shape = if (isLong) "arrowUp" else "arrowDown",
+                    position = if (isLong) "belowBar" else "aboveBar",
+                    price = sig.markerPrice,
+                    text = sig.tagText
+                )
+            }
+            if (prof.config.showLevels) {
+                prof.activeTradeLevels?.let { lvl ->
+                    val slColor = if (lvl.isBeLocked) PROFILER_VWAP else PROFILER_BSL
+                    val slTitle = if (lvl.isBeLocked) "BE SL (LOCKED)" else "SL"
+                    if (lvl.entry.isFinite()) {
+                        priceLines += ChartPriceLineSpec(
+                            id = "liqprof_entry",
+                            price = lvl.entry,
+                            colorHex = ROYAL_BLUE,
+                            title = "ENTRY",
+                            lineStyle = LINE_STYLE_SOLID,
+                            lineWidth = 2
+                        )
+                    }
+                    if (lvl.currentSl.isFinite()) {
+                        priceLines += ChartPriceLineSpec(
+                            id = "liqprof_sl",
+                            price = lvl.currentSl,
+                            colorHex = slColor,
+                            title = slTitle,
+                            lineStyle = LINE_STYLE_DASHED,
+                            lineWidth = 2
+                        )
+                    }
+                    if (lvl.tp1.isFinite()) {
+                        priceLines += ChartPriceLineSpec(
+                            id = "liqprof_tp1",
+                            price = lvl.tp1,
+                            colorHex = PROFILER_SSL,
+                            title = "TP1 (${String.format(Locale.US, "%.2g", lvl.tp1Mult)}R)",
+                            lineStyle = LINE_STYLE_DASHED,
+                            lineWidth = 1
+                        )
+                    }
+                    if (lvl.tp2.isFinite()) {
+                        priceLines += ChartPriceLineSpec(
+                            id = "liqprof_tp2",
+                            price = lvl.tp2,
+                            colorHex = PROFILER_SSL,
+                            title = "TP2 (${String.format(Locale.US, "%.2g", lvl.tp2Mult)}R)",
+                            lineStyle = LINE_STYLE_DASHED,
+                            lineWidth = 1
+                        )
+                    }
+                    if (lvl.tp3.isFinite()) {
+                        priceLines += ChartPriceLineSpec(
+                            id = "liqprof_tp3",
+                            price = lvl.tp3,
+                            colorHex = TTC_GREEN,
+                            title = "TP3 (${String.format(Locale.US, "%.2g", lvl.tp3Mult)}R)",
+                            lineStyle = LINE_STYLE_SOLID,
+                            lineWidth = 2
+                        )
+                    }
+                }
             }
         }
 

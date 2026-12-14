@@ -40,6 +40,7 @@ import com.example.domain.chart.CompiledDrawingSet
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.EngineeredPoolStatus
 import com.example.domain.chart.FibonacciLevels
+import com.example.domain.chart.LiquidityDeltaProfilerResult
 import com.example.domain.chart.TrendEmaState
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.chart.TtcMarkerKind
@@ -120,6 +121,7 @@ fun NativeFinancialChartCanvas(
     fibonacciLevels: FibonacciLevels? = null,
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     trendikaterrTtc: TrendikaterrTtcResult? = null,
+    liquidityProfiler: LiquidityDeltaProfilerResult? = null,
     fitContentSignal: Int = 0,
     onCrosshairCandle: (Candle, Boolean) -> Unit = { _, _ -> },
     onPriceTap: (x: Float, y: Float, price: Double, timeSec: Long) -> Unit = { _, _, _, _ -> },
@@ -620,6 +622,160 @@ fun NativeFinancialChartCanvas(
                         val sy = yAt(sw.sweepExtreme).coerceIn(padTop + 4f, padTop + priceH - 4f)
                         val col = if (sw.direction == SignalDirection.LONG) bullColor else bearColor
                         drawCircle(col.copy(alpha = 0.30f), radius = 7.dp.toPx(), center = Offset(sx, sy))
+                        drawCircle(col, radius = 3.5.dp.toPx(), center = Offset(sx, sy))
+                    }
+            }
+
+            // 6d. Pradip-Universal Auto-Adaptive Liquidity Delta + HTF Overlay v6
+            if (liquidityProfiler != null && slice.isNotEmpty()) {
+                val bslRed = Color(0xFFFF3B5C)
+                val sslGreen = Color(0xFF00C896)
+                val htfBslOrange = Color(0xFFFF9100)
+                val htfSslBlue = Color(0xFF00B0FF)
+                val vwapAmber = Color(0xFFFFB703)
+                val entryBlue = Color(0xFF2962FF)
+                val tp3Bright = Color(0xFF00E676)
+                val htfShortBright = Color(0xFFFF1744)
+                val sweptGray = Color(0xFF94A3B8)
+
+                // Session VWAP (hidden in Swing mode via null series)
+                if (liquidityProfiler.vwapSeries.any { it != null && it.isFinite() }) {
+                    drawOverlaySeries(liquidityProfiler.vwapSeries, vwapAmber.copy(alpha = 0.85f), 2.0f)
+                }
+
+                // HTF (Orange/Blue dashed) + LTF (Red/Green solid) Liquidity Zone Boxes
+                liquidityProfiler.allZones
+                    .filter { it.endIndex >= startIdx && it.startIndex < startIdx + slice.size }
+                    .forEach { zone ->
+                        val sLocal = (zone.startIndex - startIdx).coerceIn(0, slice.lastIndex)
+                        val eLocal = (zone.endIndex - startIdx).coerceIn(sLocal, slice.lastIndex)
+                        val left = xAt(sLocal) - barW * 0.45f
+                        val right = xAt(eLocal) + barW * 0.45f
+                        val topY = yAt(zone.top).coerceIn(padTop, padTop + priceH)
+                        val botY = yAt(zone.bottom).coerceIn(topY + 3f, padTop + priceH)
+                        val boxW = (right - left).coerceAtLeast(6f)
+                        val boxH = (botY - topY).coerceAtLeast(3f)
+                        val baseCol = when {
+                            zone.isSwept -> sweptGray
+                            zone.isHtf && zone.isBsl -> htfBslOrange
+                            zone.isHtf -> htfSslBlue
+                            zone.isBsl -> bslRed
+                            else -> sslGreen
+                        }
+                        val fillAlpha = when {
+                            zone.isSwept -> 0.09f
+                            zone.isHtf -> 0.14f
+                            else -> 0.17f
+                        }
+                        val borderAlpha = when {
+                            zone.isSwept -> 0.35f
+                            zone.isHtf -> 0.80f
+                            else -> 0.65f
+                        }
+                        drawRect(
+                            color = baseCol.copy(alpha = fillAlpha),
+                            topLeft = Offset(left, topY),
+                            size = Size(boxW, boxH)
+                        )
+                        drawRect(
+                            color = baseCol.copy(alpha = borderAlpha),
+                            topLeft = Offset(left, topY),
+                            size = Size(boxW, boxH),
+                            style = Stroke(
+                                width = if (zone.isHtf) 1.3.dp.toPx() else 1.dp.toPx(),
+                                pathEffect = if (zone.isHtf) PathEffect.dashPathEffect(floatArrayOf(8f, 5f)) else null
+                            )
+                        )
+                        if (boxH >= 10.dp.toPx() && boxW >= 34.dp.toPx()) {
+                            drawIntoCanvas { canvas ->
+                                val textCol = when {
+                                    zone.isSwept -> sweptGray.toArgb()
+                                    zone.isHtf && zone.isBsl -> Color(0xFFFFAB40).toArgb()
+                                    zone.isHtf -> Color(0xFF40C4FF).toArgb()
+                                    else -> android.graphics.Color.WHITE
+                                }
+                                val paint = Paint().apply {
+                                    isAntiAlias = true
+                                    color = textCol
+                                    textSize = if (zone.isHtf) 9.dp.toPx() else 8.5.dp.toPx()
+                                    typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                                    textAlign = Paint.Align.RIGHT
+                                }
+                                canvas.nativeCanvas.drawText(
+                                    zone.labelText,
+                                    left + boxW - 3.dp.toPx(),
+                                    topY + boxH * 0.5f + paint.textSize * 0.35f,
+                                    paint
+                                )
+                            }
+                        }
+                    }
+
+                // Entry, SL / BE SL (LOCKED), TP1, TP2, TP3 levels
+                if (liquidityProfiler.config.showLevels) {
+                    liquidityProfiler.activeTradeLevels?.let { lvl ->
+                        val sLocal = (lvl.startIndex - startIdx).coerceIn(0, slice.lastIndex)
+                        val startX = xAt(sLocal)
+                        val endX = padLeft + plotW
+                        val slCol = if (lvl.isBeLocked) vwapAmber else bslRed
+                        val slLabel = if (lvl.isBeLocked) "BE SL" else "SL"
+                        val levelSpecs = listOf(
+                            Triple(lvl.entry, entryBlue, "ENTRY" to null),
+                            Triple(lvl.currentSl, slCol, slLabel to floatArrayOf(8f, 5f)),
+                            Triple(lvl.tp1, sslGreen, "TP1" to floatArrayOf(3f, 4f)),
+                            Triple(lvl.tp2, sslGreen, "TP2" to floatArrayOf(8f, 5f)),
+                            Triple(lvl.tp3, tp3Bright, "TP3" to null)
+                        )
+                        levelSpecs.forEach { (price, col, labelDash) ->
+                            if (!price.isFinite()) return@forEach
+                            val y = yAt(price)
+                            if (y !in padTop..(padTop + priceH)) return@forEach
+                            val dash = labelDash.second
+                            drawLine(
+                                color = col,
+                                start = Offset(startX, y),
+                                end = Offset(endX, y),
+                                strokeWidth = if (dash == null) 1.7.dp.toPx() else 1.3.dp.toPx(),
+                                pathEffect = dash?.let { PathEffect.dashPathEffect(it) }
+                            )
+                            drawIntoCanvas { canvas ->
+                                val paint = Paint().apply {
+                                    isAntiAlias = true
+                                    color = col.toArgb()
+                                    textSize = 8.5.dp.toPx()
+                                    typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                                    textAlign = Paint.Align.RIGHT
+                                }
+                                canvas.nativeCanvas.drawText(
+                                    labelDash.first,
+                                    endX - 4.dp.toPx(),
+                                    y - 3.dp.toPx(),
+                                    paint
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Sweep reversal signal markers (brighter ring when HTF-confluent)
+                liquidityProfiler.signals
+                    .filter { it.index in startIdx until (startIdx + slice.size) }
+                    .takeLast(12)
+                    .forEach { sig ->
+                        val sx = xAt(sig.index - startIdx)
+                        val sy = yAt(sig.markerPrice).coerceIn(padTop + 8f, padTop + priceH - 8f)
+                        val isLong = sig.direction == SignalDirection.LONG
+                        val col = when {
+                            isLong && sig.isHtfConfluent -> tp3Bright
+                            isLong -> sslGreen
+                            sig.isHtfConfluent -> htfShortBright
+                            else -> bslRed
+                        }
+                        drawCircle(
+                            col.copy(alpha = if (sig.isHtfConfluent) 0.36f else 0.26f),
+                            radius = if (sig.isHtfConfluent) 8.dp.toPx() else 6.5.dp.toPx(),
+                            center = Offset(sx, sy)
+                        )
                         drawCircle(col, radius = 3.5.dp.toPx(), center = Offset(sx, sy))
                     }
             }

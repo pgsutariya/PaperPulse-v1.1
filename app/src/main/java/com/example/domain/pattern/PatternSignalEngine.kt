@@ -236,7 +236,9 @@ class PatternSignalEngine(
             // Doji variants. DojiDetector publishes a zone only - a standard doji names no side.
             DojiDetector(),
             DragonflyDojiDetector(),
-            GravestoneDojiDetector()
+            GravestoneDojiDetector(),
+            // Pradip-Universal Auto-Adaptive Liquidity Delta + HTF Overlay [India/MCX/Crypto/Forex] v6.
+            LiquidityDeltaPatternDetector()
         )
     }
 }

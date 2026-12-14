@@ -10,12 +10,15 @@ import com.example.data.local.SignalRecordEntity
 import com.example.data.local.toDomain
 import com.example.data.local.toEntity
 import com.example.data.local.toSavedEntity
+import com.example.data.feed.live.LiveConnectionStatus
+import com.example.data.feed.live.SegmentBadgeMode
 import com.example.data.notifications.TradeNotificationManager
 import com.example.data.repository.MarketDataRepository
 import com.example.domain.audio.AudioCueEvent
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.Instrument
+import com.example.domain.model.MarketSegment
 import com.example.domain.signal.RsiFilterEvaluation
 import com.example.domain.signal.RsiScannerFilter
 import com.example.domain.signal.RsiScannerFilterConfig
@@ -361,6 +364,33 @@ class SignalRepository @Inject constructor(
             backfillHistory(universe)
         }
 
+        // Automatically backfill real Indian market candles once a live broker feed (e.g. Angel One)
+        // connects after the user enters credentials in Feed Settings.
+        appScope.launch(Dispatchers.Default) {
+            val backfilledIndianSegments = mutableSetOf<MarketSegment>()
+            val indianSegments = setOf(MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX)
+            marketDataRepository.segmentStatuses.collect { statuses ->
+                val newlyLive = indianSegments.filter { seg ->
+                    if (seg in backfilledIndianSegments) return@filter false
+                    val st = statuses[seg] ?: return@filter false
+                    st.badge == SegmentBadgeMode.LIVE || st.connectionStatus == LiveConnectionStatus.CONNECTED
+                }
+                if (newlyLive.isEmpty()) return@collect
+                backfilledIndianSegments.addAll(newlyLive)
+                appScope.launch(Dispatchers.Default) {
+                    val missing = instrumentDao.getAllOnce()
+                        .map { it.toDomain() }
+                        .filter { inst ->
+                            inst.segment in newlyLive &&
+                                !candleAggregator.hasRealHistory(inst.symbol, Timeframe.M5)
+                        }
+                    if (missing.isNotEmpty()) {
+                        backfillHistory(missing)
+                    }
+                }
+            }
+        }
+
         // Collect live/simulated ticks cleanly without ever blocking ExecutionEngine
         appScope.launch(Dispatchers.Default) {
             marketDataRepository.ticks.collect { tick ->
@@ -421,6 +451,7 @@ class SignalRepository @Inject constructor(
                 if (entity.expiresAtMillis != null && entity.expiresAtMillis <= nowMillis) {
                     archiveSignal(entity, SignalOutcome.EXPIRED, ltp, nowMillis)
                     signalDao.deleteById(entity.id)
+                    com.example.domain.signal.SignalStopManager.removeMonotonic("signal:${entity.id}")
                     continue
                 }
                 val isLong = entity.direction == SignalDirection.LONG
@@ -430,8 +461,9 @@ class SignalRepository @Inject constructor(
                 val t1D = entity.target1.toDouble()
                 val ltpD = ltp.toDouble()
 
-                // Advance trigger timestamp, 50% cost-to-cost SL, and post-T1 0.5R trailing SL.
-                val progress = com.example.domain.signal.SignalStopManager.evaluateTick(
+                // Advance trigger timestamp, 50% cost-to-cost SL, and post-T1 0.5R trailing SL monotonically.
+                val progress = com.example.domain.signal.SignalStopManager.evaluateMonotonic(
+                    key = "signal:${entity.id}",
                     entry = entryD,
                     currentStop = stopD,
                     initialStop = initialStopD,
@@ -470,6 +502,7 @@ class SignalRepository @Inject constructor(
                 if (outcome != null) {
                     archiveSignal(updatedEntity, outcome, ltp, nowMillis)
                     signalDao.deleteById(entity.id)
+                    com.example.domain.signal.SignalStopManager.removeMonotonic("signal:${entity.id}")
                     val titlePrefix = if (hitEffectiveStop && progress.t1ReachedAtMillis != null) {
                         "Signal Trail SL Hit (T1 Locked)"
                     } else if (hitEffectiveStop && progress.isStopAtCost) {

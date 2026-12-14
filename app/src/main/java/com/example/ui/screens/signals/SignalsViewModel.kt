@@ -8,6 +8,7 @@ import com.example.data.alerts.AlertScannerService
 import com.example.data.notifications.WebAudioCueEngine
 import com.example.data.pattern.PatternSignalService
 import com.example.data.repository.TradingPreferencesRepository
+import com.example.data.scan.ScheduledScanRunner
 import com.example.data.scan.SetupTrackerRepository
 import com.example.data.score.OptionScoreService
 import com.example.data.signal.SignalRepository
@@ -16,11 +17,13 @@ import com.example.domain.alerts.AlertEvent
 import com.example.domain.alerts.AlertRule
 import com.example.domain.audio.AudioCueEvent
 import com.example.domain.audio.AudioCueSettings
+import com.example.domain.chart.LiquidityProfilerMarket
 import com.example.domain.model.Instrument
 import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.PatternType
 import com.example.domain.options.OptionChainEligibility
 import com.example.domain.score.ChainSetupScope
+import com.example.domain.score.LiqDeltaSetupScope
 import com.example.domain.score.SetupBoard
 import com.example.domain.score.SetupStatus
 import com.example.domain.score.SetupTier
@@ -90,6 +93,7 @@ enum class SignalsTab(val label: String) {
     AMD_POC("AMD + POC"),
     QUANT_GROWTHVISTA("Quant & Growthvista"),
     SETUPS("Setups"),
+    LIQ_DELTA_HTF("Liq Delta HTF"),
     SCANNER("Scanner"),
     SAVED("Saved"),
     HISTORY("Performance"),
@@ -157,7 +161,8 @@ data class SignalsUiState(
     val audioCueSettings: AudioCueSettings = AudioCueSettings.DEFAULT,
     val audioEngineStatus: String = "Web Audio API Ready",
     val alertScanner: AlertScannerUiState = AlertScannerUiState(),
-    val amdPocTab: AmdPocSignalsTabState = AmdPocSignalsTabState()
+    val amdPocTab: AmdPocSignalsTabState = AmdPocSignalsTabState(),
+    val liqDeltaTab: LiquidityDeltaSignalsTabState = LiquidityDeltaSignalsTabState()
 )
 
 @HiltViewModel
@@ -169,6 +174,7 @@ class SignalsViewModel @Inject constructor(
     private val alertScannerService: AlertScannerService,
     private val orderflowTapeRepository: OrderflowTapeRepository,
     private val setupTrackerRepository: SetupTrackerRepository,
+    private val scheduledScanRunner: ScheduledScanRunner,
     private val optionScoreService: OptionScoreService,
     private val webAudioCueEngine: WebAudioCueEngine
 ) : ViewModel() {
@@ -190,9 +196,15 @@ class SignalsViewModel @Inject constructor(
     private val _isScanningAmdPoc = MutableStateFlow(false)
     private val _amdPocLastScannedLabel = MutableStateFlow("")
     private val _amdDeltaValidationEnabled = MutableStateFlow(true)
+    private val _liqDeltaSubTab = MutableStateFlow(PatternSetupsSubTab.SIGNALS)
+    private val _liqDeltaMarketFilter = MutableStateFlow(LiquidityProfilerMarket.AUTO)
+    private val _liqDeltaHtfOnly = MutableStateFlow(false)
+    private val _isScanningLiqDelta = MutableStateFlow(false)
+    private val _liqDeltaLastScannedLabel = MutableStateFlow("")
     @Volatile
     private var cachedInstruments: List<com.example.domain.model.Instrument> = emptyList()
     private val promotedPatternBreakEvenIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val promotedLiqDeltaBreakEvenIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     init {
         // Real-time Volatility & Strategy Backtester updater driven by live candles and active calibration
@@ -295,8 +307,10 @@ class SignalsViewModel @Inject constructor(
         _patternSubTab,
         signalRepository.instrumentsFlow
     ) { open, closed, scores, subTab, liveInstruments ->
-        // Strictly exclude purely option-chain setups (which live exclusively in Data Dash).
-        val rawPatternOpen = open.filter { !ChainSetupScope.isChainSetup(it) }
+        // Strictly exclude option-chain setups (Data Dash) and Liquidity Delta + HTF setups (Liq Delta HTF tab).
+        val rawPatternOpen = open.filter {
+            !ChainSetupScope.isChainSetup(it) && !LiqDeltaSetupScope.isLiqDeltaSetup(it)
+        }
         val quotesMap = liveInstruments.associateBy { it.symbol.uppercase(java.util.Locale.US) }
 
         // Promote active pattern setups to cost-to-cost at 50% and trail post-T1 stops 0.5R behind best price.
@@ -306,7 +320,18 @@ class SignalsViewModel @Inject constructor(
             val livePrice = resolveLiveInstrument(rawSetup.symbol, quotesMap, underlying)?.ltp?.toDouble()
             if (livePrice == null || livePrice <= 0.0) continue
 
-            if (rawSetup.status == SetupStatus.ACTIVE &&
+            val pastT1WhileActive = rawSetup.status == SetupStatus.ACTIVE &&
+                rawSetup.direction * (livePrice - rawSetup.target1) >= 0.0
+            if (rawSetup.status == SetupStatus.AT_T1 || rawSetup.status == SetupStatus.AT_T2 || pastT1WhileActive) {
+                val trailed = SetupTracker.trailedStopAfterT1(rawSetup, livePrice)
+                if (rawSetup.direction * (trailed - rawSetup.stop) > 1e-6) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            setupTrackerRepository.trailStopAfterT1IfEligible(rawSetup, livePrice)
+                        }
+                    }
+                }
+            } else if (rawSetup.status == SetupStatus.ACTIVE &&
                 rawSetup.breakEvenAtMillis == null &&
                 !promotedPatternBreakEvenIds.contains(rawSetup.id) &&
                 SetupsViewModel.isLiveBreakEvenReached(rawSetup, livePrice)
@@ -320,20 +345,13 @@ class SignalsViewModel @Inject constructor(
                         }
                     }
                 }
-            } else if (rawSetup.status == SetupStatus.AT_T1 || rawSetup.status == SetupStatus.AT_T2) {
-                val trailed = SetupTracker.trailedStopAfterT1(rawSetup, livePrice)
-                if (rawSetup.direction * (trailed - rawSetup.stop) > 1e-6) {
-                    viewModelScope.launch(Dispatchers.IO) {
-                        runCatching {
-                            setupTrackerRepository.trailStopAfterT1IfEligible(rawSetup, livePrice)
-                        }
-                    }
-                }
             }
         }
 
         val patternOpen = SetupBoard.openOrdered(rawPatternOpen)
-        val patternClosed = SetupBoard.journalOrdered(closed.filter { !ChainSetupScope.isChainSetup(it) })
+        val patternClosed = SetupBoard.journalOrdered(
+            closed.filter { !ChainSetupScope.isChainSetup(it) && !LiqDeltaSetupScope.isLiqDeltaSetup(it) }
+        )
         val tierRows = SetupBoard.tierRows(patternOpen, patternClosed)
             .filter { it.tier != SetupTier.SNIPER && it.tier != SetupTier.HERO_ZERO }
         PatternSetupsTrackerUiState(
@@ -344,6 +362,98 @@ class SignalsViewModel @Inject constructor(
             summary = SetupBoard.summary(patternOpen, patternClosed),
             performance = computePatternSetupsPerformance(patternClosed),
             chainScoresByUnderlying = scores.associateBy { it.underlying.uppercase(java.util.Locale.US) }
+        )
+    }
+
+    private val liqDeltaTrackerFlow = combine(
+        setupTrackerRepository.openSetups,
+        setupTrackerRepository.closedSetups,
+        optionScoreService.scores,
+        _liqDeltaSubTab,
+        signalRepository.instrumentsFlow
+    ) { open, closed, scores, subTab, liveInstruments ->
+        val rawLiqOpen = open.filter { LiqDeltaSetupScope.isLiqDeltaSetup(it) }
+        val quotesMap = liveInstruments.associateBy { it.symbol.uppercase(java.util.Locale.US) }
+
+        // Promote active Liquidity Delta + HTF setups to cost-to-cost at 50% and trail post-T1 stops 0.5R monotonically.
+        for (rawSetup in rawLiqOpen) {
+            val displaySym = LiqDeltaSetupScope.displaySymbol(rawSetup.symbol)
+            val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(displaySym)
+                ?: displaySym.uppercase(java.util.Locale.US)
+            val livePrice = resolveLiveInstrument(displaySym, quotesMap, underlying)?.ltp?.toDouble()
+            if (livePrice == null || livePrice <= 0.0) continue
+
+            val pastT1WhileActive = rawSetup.status == SetupStatus.ACTIVE &&
+                rawSetup.direction * (livePrice - rawSetup.target1) >= 0.0
+            if (rawSetup.status == SetupStatus.AT_T1 || rawSetup.status == SetupStatus.AT_T2 || pastT1WhileActive) {
+                val trailed = SetupTracker.trailedStopAfterT1(rawSetup, livePrice)
+                if (rawSetup.direction * (trailed - rawSetup.stop) > 1e-6) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            setupTrackerRepository.trailStopAfterT1IfEligible(rawSetup, livePrice)
+                        }
+                    }
+                }
+            } else if (rawSetup.status == SetupStatus.ACTIVE &&
+                rawSetup.breakEvenAtMillis == null &&
+                !promotedLiqDeltaBreakEvenIds.contains(rawSetup.id) &&
+                SetupsViewModel.isLiveBreakEvenReached(rawSetup, livePrice)
+            ) {
+                if (promotedLiqDeltaBreakEvenIds.add(rawSetup.id)) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            setupTrackerRepository.promoteStopToCostIfEligible(rawSetup, livePrice)
+                        }.onFailure {
+                            promotedLiqDeltaBreakEvenIds.remove(rawSetup.id)
+                        }
+                    }
+                }
+            }
+        }
+
+        val liqOpen = SetupBoard.openOrdered(rawLiqOpen.map { LiqDeltaSetupScope.normalizeForDisplay(it) })
+        val liqClosed = SetupBoard.journalOrdered(
+            closed.filter { LiqDeltaSetupScope.isLiqDeltaSetup(it) }
+                .map { LiqDeltaSetupScope.normalizeForDisplay(it) }
+        )
+        val tierRows = SetupBoard.tierRows(liqOpen, liqClosed)
+            .filter { it.tier != SetupTier.SNIPER && it.tier != SetupTier.HERO_ZERO }
+        PatternSetupsTrackerUiState(
+            selectedSubTab = subTab,
+            open = liqOpen,
+            journal = liqClosed,
+            tierRows = tierRows,
+            summary = SetupBoard.summary(liqOpen, liqClosed),
+            performance = computePatternSetupsPerformance(liqClosed),
+            chainScoresByUnderlying = scores.associateBy { it.underlying.uppercase(java.util.Locale.US) }
+        )
+    }
+
+    private val liqDeltaSignalsFlow = combine(
+        patternSignalService.signals,
+        _liqDeltaMarketFilter,
+        _liqDeltaHtfOnly,
+        _isScanningLiqDelta,
+        patternSignalService.lastSkippedReason,
+        _liqDeltaLastScannedLabel,
+        liqDeltaTrackerFlow
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val allSignals = values[0] as List<PatternSignal>
+        val marketFilter = values[1] as LiquidityProfilerMarket
+        val htfOnly = values[2] as Boolean
+        val scanning = values[3] as Boolean
+        val skipped = values[4] as String?
+        val lastLabel = values[5] as String
+        val tracker = values[6] as PatternSetupsTrackerUiState
+        LiquidityDeltaSignalsTabState(
+            setups = allSignals.filter { it.patternType == PatternType.LIQUIDITY_DELTA_HTF },
+            marketFilter = marketFilter,
+            htfConfluenceOnly = htfOnly,
+            isScanning = scanning,
+            feedSkippedReason = skipped,
+            lastScannedLabel = lastLabel,
+            tracker = tracker
         )
     }
 
@@ -427,7 +537,8 @@ class SignalsViewModel @Inject constructor(
         patternSetupsFlow,
         alertScannerFlow,
         amdPocFlow,
-        signalRepository.instrumentsFlow
+        signalRepository.instrumentsFlow,
+        liqDeltaSignalsFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val active = values[0] as List<SignalUiItem>
@@ -444,6 +555,7 @@ class SignalsViewModel @Inject constructor(
         val amdPocState = values[8] as AmdPocSignalsTabState
         @Suppress("UNCHECKED_CAST")
         val liveInstruments = values[9] as List<Instrument>
+        val liqDeltaState = values[10] as LiquidityDeltaSignalsTabState
         val quotesMap = liveInstruments.associateBy { it.symbol.uppercase(java.util.Locale.US) }
 
         val (records, stats, historySubTab) = historyTriple
@@ -464,7 +576,7 @@ class SignalsViewModel @Inject constructor(
             SignalsTab.ACTIVE -> active
             SignalsTab.QUANT_GROWTHVISTA -> quantGrowthvistaItems
             SignalsTab.SAVED -> saved
-            SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
+            SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.LIQ_DELTA_HTF, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
         }
         val preRsiSignals = source.filter { item ->
             val sig = item.signal
@@ -632,7 +744,8 @@ class SignalsViewModel @Inject constructor(
             audioCueSettings = meta.audioCueSettings,
             audioEngineStatus = meta.audioEngineStatus,
             alertScanner = alertScannerState,
-            amdPocTab = amdPocState
+            amdPocTab = amdPocState,
+            liqDeltaTab = liqDeltaState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -645,8 +758,18 @@ class SignalsViewModel @Inject constructor(
         when (tab) {
             SignalsTab.VOLATILITY, SignalsTab.HISTORY ->
                 viewModelScope.launch { computeAnalytics(forceHistoryFetch = false) }
-            SignalsTab.SETUPS ->
+            SignalsTab.SETUPS -> {
+                viewModelScope.launch(Dispatchers.Default) {
+                    runCatching { scheduledScanRunner.syncLiveTrackerNow() }
+                }
                 if (uiState.value.patternSetups.isEmpty()) scanPatternSetups()
+            }
+            SignalsTab.LIQ_DELTA_HTF -> {
+                viewModelScope.launch(Dispatchers.Default) {
+                    runCatching { scheduledScanRunner.syncLiveTrackerNow() }
+                }
+                if (uiState.value.liqDeltaTab.setups.isEmpty()) scanLiqDeltaSetups()
+            }
             SignalsTab.AMD_POC ->
                 if (_amdPocItems.value.isEmpty()) scanAmdPocSetups(forceHistoryFetch = true)
             else -> Unit
@@ -655,6 +778,24 @@ class SignalsViewModel @Inject constructor(
 
     fun setPatternSetupsSubTab(subTab: PatternSetupsSubTab) {
         _patternSubTab.value = subTab
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { scheduledScanRunner.syncLiveTrackerNow() }
+        }
+    }
+
+    fun setLiqDeltaSubTab(subTab: PatternSetupsSubTab) {
+        _liqDeltaSubTab.value = subTab
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { scheduledScanRunner.syncLiveTrackerNow() }
+        }
+    }
+
+    fun setLiqDeltaMarketFilter(market: LiquidityProfilerMarket) {
+        _liqDeltaMarketFilter.value = market
+    }
+
+    fun toggleLiqDeltaHtfOnly() {
+        _liqDeltaHtfOnly.update { !it }
     }
 
     fun updateAudioCueSettings(updated: AudioCueSettings) {
@@ -918,15 +1059,96 @@ class SignalsViewModel @Inject constructor(
         viewModelScope.launch {
             _isScanningSetups.value = true
             try {
-                val targets = signalRepository.instrumentsFlow.first().take(20)
+                val nowMs = System.currentTimeMillis()
+                val allInstruments = signalRepository.instrumentsFlow.first()
+                val openTargets = allInstruments
+                    .filter { MarketClock.isExchangeOpenForSignals(it.segment, nowMs) }
+                    .ifEmpty { allInstruments }
+                    .take(30)
+                val scanTimeframes = listOf(
+                    Timeframe.M5,
+                    Timeframe.M15,
+                    Timeframe.M30,
+                    Timeframe.H1,
+                    Timeframe.D1
+                )
                 withContext(Dispatchers.Default) {
-                    for (inst in targets) {
-                        patternSignalService.evaluateClosedHistory(inst.symbol, inst.segment, Timeframe.M30)
-                        patternSignalService.evaluateClosedHistory(inst.symbol, inst.segment, Timeframe.M15)
+                    for (inst in openTargets) {
+                        for (tf in scanTimeframes) {
+                            if (signalRepository.getRecentCandles(inst.symbol, tf).size < 20) {
+                                runCatching { signalRepository.loadHistory(inst.symbol, tf, force = false) }
+                            }
+                            runCatching {
+                                patternSignalService.evaluateClosedHistory(
+                                    symbol = inst.symbol,
+                                    segment = inst.segment,
+                                    timeframe = tf,
+                                    nowMillis = nowMs
+                                )
+                            }
+                        }
                     }
+                    runCatching { scheduledScanRunner.syncLiveTrackerNow(System.currentTimeMillis()) }
                 }
             } finally {
                 _isScanningSetups.value = false
+            }
+        }
+    }
+
+    fun scanLiqDeltaSetups() {
+        if (_isScanningLiqDelta.value) return
+        viewModelScope.launch {
+            _isScanningLiqDelta.value = true
+            try {
+                val nowMs = System.currentTimeMillis()
+                val allInstruments = signalRepository.instrumentsFlow.first()
+                cachedInstruments = allInstruments
+                val prioritySymbols = listOf(
+                    "NIFTY", "NIFTY 50", "BANKNIFTY", "SENSEX", "FINNIFTY",
+                    "GOLD", "GOLDM", "SILVER", "SILVERM", "CRUDEOIL", "NATURALGAS", "COPPER",
+                    "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT",
+                    "EURUSD", "GBPUSD", "USDJPY", "USDINR",
+                    "RELIANCE", "HDFCBANK", "TCS", "ICICIBANK", "INFY", "SBIN", "TATAMOTORS"
+                )
+                val priorityIdx = prioritySymbols.withIndex().associate { it.value to it.index }
+                val openTargets = allInstruments
+                    .filter { MarketClock.isExchangeOpenForSignals(it.segment, nowMs) }
+                    .ifEmpty { allInstruments }
+                    .sortedWith(
+                        compareBy<Instrument> { priorityIdx[it.symbol.uppercase(java.util.Locale.US)] ?: Int.MAX_VALUE }
+                            .thenBy { it.symbol }
+                    )
+                    .take(32)
+                val scanTimeframes = listOf(
+                    Timeframe.M5,
+                    Timeframe.M15,
+                    Timeframe.M30,
+                    Timeframe.H1,
+                    Timeframe.H4,
+                    Timeframe.D1
+                )
+                withContext(Dispatchers.Default) {
+                    for (inst in openTargets) {
+                        for (tf in scanTimeframes) {
+                            if (signalRepository.getRecentCandles(inst.symbol, tf).size < 30) {
+                                runCatching { signalRepository.loadHistory(inst.symbol, tf, force = false) }
+                            }
+                            runCatching {
+                                patternSignalService.evaluateClosedHistory(
+                                    symbol = inst.symbol,
+                                    segment = inst.segment,
+                                    timeframe = tf,
+                                    nowMillis = nowMs
+                                )
+                            }
+                        }
+                    }
+                    runCatching { scheduledScanRunner.syncLiveTrackerNow(System.currentTimeMillis()) }
+                }
+                _liqDeltaLastScannedLabel.value = "${MarketClock.formatIstShortTime(System.currentTimeMillis())} IST"
+            } finally {
+                _isScanningLiqDelta.value = false
             }
         }
     }
@@ -1255,6 +1477,9 @@ class SignalsViewModel @Inject constructor(
 
     fun buildPrefilledOrderRoute(setup: PatternSignal, useTarget2: Boolean = false): InstrumentDetailRoute =
         PatternSetupRouteMapper.buildPrefilledOrderRoute(setup = setup, useTarget2 = useTarget2)
+
+    fun buildPrefilledOrderRoute(setup: PatternSignal, targetIndex: Int): InstrumentDetailRoute =
+        PatternSetupRouteMapper.buildPrefilledOrderRoute(setup = setup, targetIndex = targetIndex)
 
     private fun matchesAssetCategory(
         symbol: String,

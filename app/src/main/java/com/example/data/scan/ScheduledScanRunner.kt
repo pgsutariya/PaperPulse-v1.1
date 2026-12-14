@@ -10,15 +10,19 @@ import com.example.domain.analysis.SessionCalendar
 import com.example.domain.calendar.EconomicCalendarRepository
 import com.example.domain.calendar.EconomicEvent
 import com.example.domain.calendar.EventRiskWindow
+import com.example.domain.engine.MarketClock
+import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
 import com.example.domain.options.OptionChainEligibility
 import com.example.domain.pattern.PatternSignal
+import com.example.domain.pattern.PatternType
 import com.example.domain.pattern.TradeSide
 import com.example.domain.scan.ScanSchedule
 import com.example.domain.scan.ScanUniverse
 import com.example.domain.score.ChainSetupScope
 import com.example.domain.score.ChainTierProposals
 import com.example.domain.score.CompositeScore
+import com.example.domain.score.LiqDeltaSetupScope
 import com.example.domain.score.SetupProposals
 import com.example.domain.score.SetupTier
 import com.example.domain.score.SetupTracker
@@ -26,6 +30,7 @@ import com.example.domain.score.TierPolicies
 import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -59,6 +64,7 @@ class ScheduledScanRunner @Inject constructor(
 ) {
 
     private val cycle = AtomicLong(0L)
+    private val lastFullScanAtMillis = AtomicLong(0L)
     private val notified = LinkedHashSet<String>()
     private val trackerMutex = Mutex()
     private val liveBridgeStarted = AtomicBoolean(false)
@@ -77,9 +83,10 @@ class ScheduledScanRunner @Inject constructor(
     )
 
     /**
-     * Subscribes to live closed-candle pattern batches so signals emitted in real time (or from a
-     * manual Signals scan) immediately feed [SetupTrackerRepository] instead of waiting for the
-     * next 5-minute cycle or being dropped by engine deduplication.
+     * Subscribes to live closed-candle pattern batches AND runs a resilient in-process live
+     * tracker loop so both Signals -> Setups and Data Dash continuously arm setups into Open,
+     * trigger WAITING -> ACTIVE, trail stops, and close setups into Journal even when Android
+     * restricts background foreground services or only 24/7 markets (Crypto) are open.
      */
     fun startLiveBridge(scope: CoroutineScope) {
         if (!liveBridgeStarted.compareAndSet(false, true)) return
@@ -89,22 +96,202 @@ class ScheduledScanRunner @Inject constructor(
                 ingestLiveSignals(batch)
             }
         }
+        scope.launch {
+            delay(LIVE_TRACKER_INITIAL_DELAY_MILLIS)
+            while (true) {
+                val nowMs = System.currentTimeMillis()
+                runCatching { syncLiveTrackerNow(nowMs) }
+                val cadenceMs = ScanSchedule.CADENCE_MINUTES * 60_000L
+                if (ScanSchedule.shouldScan(nowMs) && nowMs - lastFullScanAtMillis.get() >= cadenceMs) {
+                    runCatching { runOnce(nowMs) }
+                }
+                delay(LIVE_TRACKER_POLL_MILLIS)
+            }
+        }
     }
 
     /**
-     * Forwards a live signal batch into the setup tracker for segments whose regular session is
-     * open, keeping NSE/BSE strictly quiet outside market hours.
+     * Synchronizes all currently open setups (both Pattern Setups and Data Dash option-chain
+     * setups) AND all fresh stored signals/chain reads against live prices immediately, advancing
+     * WAITING -> ACTIVE -> AT_T1 -> AT_T2 -> CLOSED (Journal) and arming eligible setups.
+     */
+    suspend fun syncLiveTrackerNow(nowMillis: Long = System.currentTimeMillis()): Int {
+        val instruments = runCatching {
+            marketDataRepository.instruments.first()
+        }.getOrDefault(emptyList())
+        val quotesMap = instruments.associateBy { it.symbol.uppercase(Locale.US) }
+        val instrumentSegments = instruments.associate { it.symbol.uppercase(Locale.US) to it.segment }
+
+        val openSetups = runCatching { setupTracker.openSetups.first() }.getOrDefault(emptyList())
+        val storedSignalsBySymbol = runCatching {
+            patternSignalService.signals.first().groupBy { it.symbol.uppercase(Locale.US) }
+        }.getOrDefault(emptyMap())
+        val freshScores = freshStoredScores(nowMillis)
+        val calendar = runCatching { economicCalendar.events.first() }.getOrDefault(emptyList())
+
+        var totalTracked = 0
+
+        // 1. Pattern Setups (Signals -> Setups): track every symbol with an open setup OR stored signal.
+        val storedPatternBySymbol = storedSignalsBySymbol
+            .mapValues { (_, list) -> list.filter { it.patternType != PatternType.LIQUIDITY_DELTA_HTF } }
+            .filterValues { it.isNotEmpty() }
+        val storedLiqDeltaBySymbol = storedSignalsBySymbol
+            .mapValues { (_, list) -> list.filter { it.patternType == PatternType.LIQUIDITY_DELTA_HTF } }
+            .filterValues { it.isNotEmpty() }
+
+        val openPatternByKey = openSetups
+            .filter { !ChainSetupScope.isChainSetup(it) && !LiqDeltaSetupScope.isLiqDeltaSetup(it) }
+            .groupBy { it.symbol.uppercase(Locale.US) }
+        val patternSymbolByKey = LinkedHashMap<String, String>()
+        for ((key, list) in openPatternByKey) {
+            patternSymbolByKey[key] = list.first().symbol
+        }
+        for ((key, list) in storedPatternBySymbol) {
+            if (key !in patternSymbolByKey) {
+                patternSymbolByKey[key] = list.first().symbol
+            }
+        }
+
+        for ((key, symbol) in patternSymbolByKey) {
+            val openForSymbol = openPatternByKey[key].orEmpty()
+            val stored = storedPatternBySymbol[key].orEmpty()
+            val segment = instrumentSegments[key]
+                ?: stored.firstOrNull()?.segment
+                ?: ScanUniverse.defaultSegment(symbol)
+            val isOpenForSignals = MarketClock.isExchangeOpenForSignals(segment, nowMillis)
+            if (!isOpenForSignals && openForSymbol.isEmpty()) continue
+
+            val activeSignals = if (isOpenForSignals) {
+                mergeActiveSignals(
+                    freshlyEmitted = emptyList(),
+                    stored = stored,
+                    segment = segment,
+                    nowMillis = nowMillis
+                )
+            } else {
+                emptyList()
+            }
+            if (activeSignals.isEmpty() && openForSymbol.isEmpty()) continue
+
+            totalTracked += trackerMutex.withLock {
+                trackSymbol(
+                    symbol = symbol,
+                    segment = segment,
+                    signals = activeSignals,
+                    nowMillis = nowMillis,
+                    score = scoreFor(symbol, freshScores),
+                    calendar = calendar,
+                    quotesMap = quotesMap,
+                    fallbackSpot = openForSymbol.firstOrNull()?.trigger
+                )
+            }
+        }
+
+        // 1b. Liquidity Delta + HTF Setups (LIQDELTA:): isolated lifecycle matching Setups.
+        val openLiqDeltaByKey = openSetups
+            .filter { LiqDeltaSetupScope.isLiqDeltaSetup(it) }
+            .groupBy { LiqDeltaSetupScope.displaySymbol(it.symbol).uppercase(Locale.US) }
+        val liqDeltaSymbolByKey = LinkedHashMap<String, String>()
+        for ((key, list) in openLiqDeltaByKey) {
+            liqDeltaSymbolByKey[key] = LiqDeltaSetupScope.displaySymbol(list.first().symbol)
+        }
+        for ((key, list) in storedLiqDeltaBySymbol) {
+            if (key !in liqDeltaSymbolByKey) {
+                liqDeltaSymbolByKey[key] = list.first().symbol
+            }
+        }
+
+        for ((key, symbol) in liqDeltaSymbolByKey) {
+            val openForSymbol = openLiqDeltaByKey[key].orEmpty()
+            val stored = storedLiqDeltaBySymbol[key].orEmpty()
+            val segment = instrumentSegments[key]
+                ?: stored.firstOrNull()?.segment
+                ?: ScanUniverse.defaultSegment(symbol)
+            val isOpenForSignals = MarketClock.isExchangeOpenForSignals(segment, nowMillis)
+            if (!isOpenForSignals && openForSymbol.isEmpty()) continue
+
+            val activeSignals = if (isOpenForSignals) {
+                mergeActiveSignals(
+                    freshlyEmitted = emptyList(),
+                    stored = stored,
+                    segment = segment,
+                    nowMillis = nowMillis
+                )
+            } else {
+                emptyList()
+            }
+            if (activeSignals.isEmpty() && openForSymbol.isEmpty()) continue
+
+            totalTracked += trackerMutex.withLock {
+                trackSymbol(
+                    symbol = symbol,
+                    segment = segment,
+                    signals = activeSignals,
+                    nowMillis = nowMillis,
+                    score = scoreFor(symbol, freshScores),
+                    calendar = calendar,
+                    quotesMap = quotesMap,
+                    fallbackSpot = openForSymbol.firstOrNull()?.trigger,
+                    trackerKey = LiqDeltaSetupScope.trackerKey(symbol)
+                )
+            }
+        }
+
+        // 2. Data Dash Chain Setups (CHAIN:): track every underlying with an open chain setup OR fresh score.
+        val openChainByKey = openSetups
+            .filter { ChainSetupScope.isChainSetup(it) }
+            .groupBy { ChainSetupScope.displaySymbol(it.symbol).uppercase(Locale.US) }
+        val freshScoreByKey = freshScores.entries.associate { it.key.uppercase(Locale.US) to it.value }
+        val chainUnderlyingByKey = LinkedHashMap<String, String>()
+        for ((key, list) in openChainByKey) {
+            chainUnderlyingByKey[key] = ChainSetupScope.displaySymbol(list.first().symbol)
+        }
+        for (underlying in freshScores.keys) {
+            val key = underlying.uppercase(Locale.US)
+            if (key !in chainUnderlyingByKey) {
+                chainUnderlyingByKey[key] = underlying
+            }
+        }
+
+        for ((key, underlying) in chainUnderlyingByKey) {
+            val openForUnderlying = openChainByKey[key].orEmpty()
+            val segment = instrumentSegments[key] ?: optionScoreService.segmentFor(underlying)
+            val isOpenForSignals = MarketClock.isExchangeOpenForSignals(segment, nowMillis)
+            val chainScore = if (isOpenForSignals) freshScoreByKey[key] else null
+            if (chainScore == null && openForUnderlying.isEmpty()) continue
+
+            totalTracked += trackerMutex.withLock {
+                trackChainUnderlying(
+                    underlying = underlying,
+                    segment = segment,
+                    nowMillis = nowMillis,
+                    score = chainScore,
+                    calendar = calendar,
+                    quotesMap = quotesMap,
+                    fallbackSpot = openForUnderlying.firstOrNull()?.trigger
+                )
+            }
+        }
+
+        return totalTracked
+    }
+
+    /**
+     * Forwards a live signal batch into the setup tracker for every segment currently open for
+     * signals (including NSE, BSE, MCX, US_STOCK, FOREX, and 24/7 CRYPTO), while keeping closed
+     * exchanges strictly quiet.
      */
     suspend fun ingestLiveSignals(
         signals: List<PatternSignal>,
         nowMillis: Long = System.currentTimeMillis()
     ): Int {
-        val openSegments = ScanSchedule.openSegments(nowMillis).toSet()
-        if (openSegments.isEmpty()) return 0
-
-        val eligible = signals.filter { it.segment in openSegments }
+        val eligible = signals.filter { MarketClock.isExchangeOpenForSignals(it.segment, nowMillis) }
         if (eligible.isEmpty()) return 0
 
+        val instruments = runCatching {
+            marketDataRepository.instruments.first()
+        }.getOrDefault(emptyList())
+        val quotesMap = instruments.associateBy { it.symbol.uppercase(Locale.US) }
         val storedScores = freshStoredScores(nowMillis)
         val calendar = runCatching { economicCalendar.events.first() }.getOrDefault(emptyList())
         val allStoredBySymbol = runCatching {
@@ -112,11 +299,17 @@ class ScheduledScanRunner @Inject constructor(
         }.getOrDefault(emptyMap())
 
         var totalTracked = 0
-        for ((symbolKey, batchForSymbol) in eligible.groupBy { it.symbol.uppercase(Locale.US) }) {
+        val (liqDeltaEligible, patternEligible) = eligible.partition {
+            it.patternType == PatternType.LIQUIDITY_DELTA_HTF
+        }
+        for ((symbolKey, batchForSymbol) in patternEligible.groupBy { it.symbol.uppercase(Locale.US) }) {
             val sample = batchForSymbol.first()
+            val storedNonLiq = allStoredBySymbol[symbolKey]
+                .orEmpty()
+                .filter { it.patternType != PatternType.LIQUIDITY_DELTA_HTF }
             val merged = mergeActiveSignals(
                 freshlyEmitted = batchForSymbol,
-                stored = allStoredBySymbol[symbolKey].orEmpty(),
+                stored = storedNonLiq,
                 segment = sample.segment,
                 nowMillis = nowMillis
             )
@@ -127,7 +320,32 @@ class ScheduledScanRunner @Inject constructor(
                     signals = merged,
                     nowMillis = nowMillis,
                     score = scoreFor(sample.symbol, storedScores),
-                    calendar = calendar
+                    calendar = calendar,
+                    quotesMap = quotesMap
+                )
+            }
+        }
+        for ((symbolKey, batchForSymbol) in liqDeltaEligible.groupBy { it.symbol.uppercase(Locale.US) }) {
+            val sample = batchForSymbol.first()
+            val storedLiq = allStoredBySymbol[symbolKey]
+                .orEmpty()
+                .filter { it.patternType == PatternType.LIQUIDITY_DELTA_HTF }
+            val merged = mergeActiveSignals(
+                freshlyEmitted = batchForSymbol,
+                stored = storedLiq,
+                segment = sample.segment,
+                nowMillis = nowMillis
+            )
+            totalTracked += trackerMutex.withLock {
+                trackSymbol(
+                    symbol = sample.symbol,
+                    segment = sample.segment,
+                    signals = merged,
+                    nowMillis = nowMillis,
+                    score = scoreFor(sample.symbol, storedScores),
+                    calendar = calendar,
+                    quotesMap = quotesMap,
+                    trackerKey = LiqDeltaSetupScope.trackerKey(sample.symbol)
                 )
             }
         }
@@ -150,10 +368,12 @@ class ScheduledScanRunner @Inject constructor(
         if (openSegments.isEmpty()) {
             return ScanOutcome(n, symbolsScanned = 0, setupsFound = 0, alertsFired = 0, skipped = true)
         }
+        lastFullScanAtMillis.set(nowMillis)
 
         val instruments = runCatching {
             marketDataRepository.instruments.first()
         }.getOrDefault(emptyList())
+        val quotesMap = instruments.associateBy { it.symbol.uppercase(Locale.US) }
         val watchlist = instruments.map { it.symbol }
         val instrumentSegments = instruments.associate { it.symbol.uppercase(Locale.US) to it.segment }
 
@@ -205,12 +425,26 @@ class ScheduledScanRunner @Inject constructor(
         val storedSignalsBySymbol = runCatching {
             patternSignalService.signals.first().groupBy { it.symbol.uppercase(Locale.US) }
         }.getOrDefault(emptyMap())
+        val openSetups = runCatching { setupTracker.openSetups.first() }.getOrDefault(emptyList())
 
         val found = mutableListOf<PatternSignal>()
         var tracked = 0
         var scannedCount = 0
+        val trackedPatternKeys = mutableSetOf<String>()
+        val trackedLiqDeltaKeys = mutableSetOf<String>()
+        val storedPatternBySymbol = storedSignalsBySymbol
+            .mapValues { (_, list) -> list.filter { it.patternType != PatternType.LIQUIDITY_DELTA_HTF } }
+            .filterValues { it.isNotEmpty() }
+        val storedLiqDeltaBySymbol = storedSignalsBySymbol
+            .mapValues { (_, list) -> list.filter { it.patternType == PatternType.LIQUIDITY_DELTA_HTF } }
+            .filterValues { it.isNotEmpty() }
+        val openLiqDeltaByKey = openSetups
+            .filter { LiqDeltaSetupScope.isLiqDeltaSetup(it) }
+            .groupBy { LiqDeltaSetupScope.displaySymbol(it.symbol).uppercase(Locale.US) }
+
         for (symbol in slice) {
-            val segment = instrumentSegments[symbol.uppercase(Locale.US)]
+            val key = symbol.uppercase(Locale.US)
+            val segment = instrumentSegments[key]
                 ?: ScanUniverse.defaultSegment(symbol)
             if (segment !in openSegments) continue
             scannedCount++
@@ -228,12 +462,16 @@ class ScheduledScanRunner @Inject constructor(
                 perSymbol += outcome.emittedSignals
             }
             found += perSymbol
+            val (liqFresh, patternFresh) = perSymbol.partition {
+                it.patternType == PatternType.LIQUIDITY_DELTA_HTF
+            }
             val activeSignals = mergeActiveSignals(
-                freshlyEmitted = perSymbol,
-                stored = storedSignalsBySymbol[symbol.uppercase(Locale.US)].orEmpty(),
+                freshlyEmitted = patternFresh,
+                stored = storedPatternBySymbol[key].orEmpty(),
                 segment = segment,
                 nowMillis = nowMillis
             )
+            trackedPatternKeys += key
             tracked += trackerMutex.withLock {
                 trackSymbol(
                     symbol = symbol,
@@ -241,24 +479,157 @@ class ScheduledScanRunner @Inject constructor(
                     signals = activeSignals,
                     nowMillis = nowMillis,
                     score = scoreFor(symbol, effectiveScores),
-                    calendar = calendar
+                    calendar = calendar,
+                    quotesMap = quotesMap
+                )
+            }
+
+            val liqActive = mergeActiveSignals(
+                freshlyEmitted = liqFresh,
+                stored = storedLiqDeltaBySymbol[key].orEmpty(),
+                segment = segment,
+                nowMillis = nowMillis
+            )
+            if (liqActive.isNotEmpty() || key in openLiqDeltaByKey) {
+                trackedLiqDeltaKeys += key
+                tracked += trackerMutex.withLock {
+                    trackSymbol(
+                        symbol = symbol,
+                        segment = segment,
+                        signals = liqActive,
+                        nowMillis = nowMillis,
+                        score = scoreFor(symbol, effectiveScores),
+                        calendar = calendar,
+                        quotesMap = quotesMap,
+                        fallbackSpot = openLiqDeltaByKey[key]?.firstOrNull()?.trigger,
+                        trackerKey = LiqDeltaSetupScope.trackerKey(symbol)
+                    )
+                }
+            }
+        }
+
+        // Advance any open pattern setups or stored open-market signals (e.g. CRYPTO or symbols
+        // outside this cycle's rotating slice) so no open setup is ever orphaned.
+        val remainingOpenPatternByKey = openSetups
+            .filter { !ChainSetupScope.isChainSetup(it) && !LiqDeltaSetupScope.isLiqDeltaSetup(it) }
+            .groupBy { it.symbol.uppercase(Locale.US) }
+        val extraPatternSymbols = LinkedHashMap<String, String>()
+        for ((key, list) in remainingOpenPatternByKey) {
+            if (key !in trackedPatternKeys) extraPatternSymbols[key] = list.first().symbol
+        }
+        for ((key, list) in storedPatternBySymbol) {
+            if (key !in trackedPatternKeys && key !in extraPatternSymbols) {
+                extraPatternSymbols[key] = list.first().symbol
+            }
+        }
+        for ((key, symbol) in extraPatternSymbols) {
+            val openForSymbol = remainingOpenPatternByKey[key].orEmpty()
+            val stored = storedPatternBySymbol[key].orEmpty()
+            val segment = instrumentSegments[key]
+                ?: stored.firstOrNull()?.segment
+                ?: ScanUniverse.defaultSegment(symbol)
+            val isOpenForSignals = MarketClock.isExchangeOpenForSignals(segment, nowMillis)
+            if (!isOpenForSignals && openForSymbol.isEmpty()) continue
+            val activeSignals = if (isOpenForSignals) {
+                mergeActiveSignals(emptyList(), stored, segment, nowMillis)
+            } else {
+                emptyList()
+            }
+            if (activeSignals.isEmpty() && openForSymbol.isEmpty()) continue
+            tracked += trackerMutex.withLock {
+                trackSymbol(
+                    symbol = symbol,
+                    segment = segment,
+                    signals = activeSignals,
+                    nowMillis = nowMillis,
+                    score = scoreFor(symbol, effectiveScores),
+                    calendar = calendar,
+                    quotesMap = quotesMap,
+                    fallbackSpot = openForSymbol.firstOrNull()?.trigger
                 )
             }
         }
 
-        // Track all 5 purely option-chain-generated tiers (Trade, Intraday, Scalp, Sniper, Swing)
+        // Advance any remaining open Liquidity Delta + HTF setups or stored signals outside slice.
+        val extraLiqDeltaSymbols = LinkedHashMap<String, String>()
+        for ((key, list) in openLiqDeltaByKey) {
+            if (key !in trackedLiqDeltaKeys) {
+                extraLiqDeltaSymbols[key] = LiqDeltaSetupScope.displaySymbol(list.first().symbol)
+            }
+        }
+        for ((key, list) in storedLiqDeltaBySymbol) {
+            if (key !in trackedLiqDeltaKeys && key !in extraLiqDeltaSymbols) {
+                extraLiqDeltaSymbols[key] = list.first().symbol
+            }
+        }
+        for ((key, symbol) in extraLiqDeltaSymbols) {
+            val openForSymbol = openLiqDeltaByKey[key].orEmpty()
+            val stored = storedLiqDeltaBySymbol[key].orEmpty()
+            val segment = instrumentSegments[key]
+                ?: stored.firstOrNull()?.segment
+                ?: ScanUniverse.defaultSegment(symbol)
+            val isOpenForSignals = MarketClock.isExchangeOpenForSignals(segment, nowMillis)
+            if (!isOpenForSignals && openForSymbol.isEmpty()) continue
+            val activeSignals = if (isOpenForSignals) {
+                mergeActiveSignals(emptyList(), stored, segment, nowMillis)
+            } else {
+                emptyList()
+            }
+            if (activeSignals.isEmpty() && openForSymbol.isEmpty()) continue
+            tracked += trackerMutex.withLock {
+                trackSymbol(
+                    symbol = symbol,
+                    segment = segment,
+                    signals = activeSignals,
+                    nowMillis = nowMillis,
+                    score = scoreFor(symbol, effectiveScores),
+                    calendar = calendar,
+                    quotesMap = quotesMap,
+                    fallbackSpot = openForSymbol.firstOrNull()?.trigger,
+                    trackerKey = LiqDeltaSetupScope.trackerKey(symbol)
+                )
+            }
+        }
+
+        // Track all option-chain-generated tiers (Trade, Intraday, Scalp, Sniper, Swing, Hero Zero)
         // for every scored underlying whose market is currently open, isolated under ChainSetupScope.
+        val trackedChainKeys = mutableSetOf<String>()
         for ((underlying, chainScore) in effectiveScores) {
-            val segment = instrumentSegments[underlying.uppercase(Locale.US)]
+            val key = underlying.uppercase(Locale.US)
+            val segment = instrumentSegments[key]
                 ?: optionScoreService.segmentFor(underlying)
             if (segment !in openSegments) continue
+            trackedChainKeys += key
             tracked += trackerMutex.withLock {
                 trackChainUnderlying(
                     underlying = underlying,
                     segment = segment,
                     nowMillis = nowMillis,
                     score = chainScore,
-                    calendar = calendar
+                    calendar = calendar,
+                    quotesMap = quotesMap
+                )
+            }
+        }
+
+        // Also advance any remaining open CHAIN: setups whose score aged out or whose market
+        // closed so they cleanly hit stops, targets, or square-off into the Journal.
+        val remainingOpenChainByKey = openSetups
+            .filter { ChainSetupScope.isChainSetup(it) }
+            .groupBy { ChainSetupScope.displaySymbol(it.symbol).uppercase(Locale.US) }
+        for ((key, openForUnderlying) in remainingOpenChainByKey) {
+            if (key in trackedChainKeys) continue
+            val underlying = ChainSetupScope.displaySymbol(openForUnderlying.first().symbol)
+            val segment = instrumentSegments[key] ?: optionScoreService.segmentFor(underlying)
+            tracked += trackerMutex.withLock {
+                trackChainUnderlying(
+                    underlying = underlying,
+                    segment = segment,
+                    nowMillis = nowMillis,
+                    score = null,
+                    calendar = calendar,
+                    quotesMap = quotesMap,
+                    fallbackSpot = openForUnderlying.firstOrNull()?.trigger
                 )
             }
         }
@@ -293,14 +664,34 @@ class ScheduledScanRunner @Inject constructor(
         signals: List<PatternSignal>,
         nowMillis: Long,
         score: CompositeScore?,
-        calendar: List<EconomicEvent>
+        calendar: List<EconomicEvent>,
+        quotesMap: Map<String, Instrument> = emptyMap(),
+        fallbackSpot: Double? = null,
+        trackerKey: String = symbol
     ): Int {
         val candles = runCatching {
             candleAggregator.getCandles(symbol, includeInProgress = true)
-        }.getOrNull() ?: return 0
+        }.getOrNull().orEmpty()
 
-        val latest = latestCandle(candles) ?: return 0
+        val latest = latestCandle(candles)
+        val liveQuoteInst = if (quotesMap.isNotEmpty()) {
+            val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(symbol)
+            com.example.ui.components.resolveLiveInstrument(symbol, quotesMap, underlying)
+        } else {
+            null
+        }
+        val liveLtp = liveQuoteInst?.ltp?.toDouble()?.takeIf { it > 0.0 }
+        val spot = liveLtp
+            ?: latest?.close?.takeIf { it > 0.0 }
+            ?: signals.firstOrNull()?.entryPrice?.takeIf { it > 0.0 }
+            ?: fallbackSpot?.takeIf { it > 0.0 }
+            ?: return 0
+
         val day = candles[Timeframe.D1]?.lastOrNull()
+        val liveHigh = liveQuoteInst?.dayHigh?.toDouble()?.takeIf { it > 0.0 }
+        val liveLow = liveQuoteInst?.dayLow?.toDouble()?.takeIf { it > 0.0 }
+        val dayHigh = listOfNotNull(day?.high, liveHigh, spot).maxOrNull()
+        val dayLow = listOfNotNull(day?.low, liveLow, spot).minOrNull()
 
         // The gate is applied only where the connected feed can actually see the events that matter
         // to the segment. It publishes no INR rows, so for NSE / BSE / MCX it cannot see an RBI
@@ -315,12 +706,12 @@ class ScheduledScanRunner @Inject constructor(
 
         val update = runCatching {
             setupTracker.run(
-                symbol = symbol,
+                symbol = trackerKey,
                 segment = segment,
                 nowMillis = nowMillis,
-                spot = latest.close,
-                dayHigh = day?.high,
-                dayLow = day?.low,
+                spot = spot,
+                dayHigh = dayHigh,
+                dayLow = dayLow,
                 dayOpen = day?.open,
                 // Nothing new is armed inside a high-impact event's blackout window, while
                 // everything already open is still advanced, trailed and exited. A setup armed
@@ -352,28 +743,38 @@ class ScheduledScanRunner @Inject constructor(
     }
 
     /**
-     * Runs the 5-tier purely option-chain tracker (Trade, Intraday, Scalp, Sniper, Swing) for one
-     * scored underlying using [ChainTierProposals] under [ChainSetupScope.trackerKey].
+     * Runs the purely option-chain tracker (Trade, Intraday, Scalp, Sniper, Swing, Hero Zero) for
+     * one underlying using [ChainTierProposals] under [ChainSetupScope.trackerKey]. When [score] is
+     * null (e.g. score stale or market closed), passes empty proposals so already-open setups still
+     * advance stops, targets, and time exits into the Journal without arming anything new.
      */
     private suspend fun trackChainUnderlying(
         underlying: String,
         segment: MarketSegment,
         nowMillis: Long,
-        score: CompositeScore,
-        calendar: List<EconomicEvent>
+        score: CompositeScore?,
+        calendar: List<EconomicEvent>,
+        quotesMap: Map<String, Instrument> = emptyMap(),
+        fallbackSpot: Double? = null
     ): Int {
         val candles = runCatching {
             candleAggregator.getCandles(underlying, includeInProgress = true)
         }.getOrNull()
         val latest = candles?.let { latestCandle(it) }
-        val liveQuoteInst = runCatching {
-            val allInst = marketDataRepository.instruments.first()
-            val quotesMap = allInst.associateBy { it.symbol.uppercase(Locale.US) }
-            com.example.ui.components.resolveLiveInstrument(underlying, quotesMap, underlying)
-        }.getOrNull()
+        val resolvedQuotes = if (quotesMap.isNotEmpty()) {
+            quotesMap
+        } else {
+            runCatching {
+                marketDataRepository.instruments.first().associateBy { it.symbol.uppercase(Locale.US) }
+            }.getOrDefault(emptyMap())
+        }
+        val liveQuoteInst = com.example.ui.components.resolveLiveInstrument(underlying, resolvedQuotes, underlying)
         val liveLtp = liveQuoteInst?.ltp?.toDouble()?.takeIf { it > 0.0 }
-        val spot = liveLtp ?: latest?.close?.takeIf { it > 0.0 } ?: score.spot
-        if (spot <= 0.0) return 0
+        val spot = liveLtp
+            ?: latest?.close?.takeIf { it > 0.0 }
+            ?: score?.spot?.takeIf { it > 0.0 }
+            ?: fallbackSpot?.takeIf { it > 0.0 }
+            ?: return 0
         val day = candles?.get(Timeframe.D1)?.lastOrNull()
         val dayHigh = maxOf(day?.high ?: spot, liveQuoteInst?.dayHigh?.toDouble() ?: spot)
         val dayLow = minOf(day?.low ?: spot, liveQuoteInst?.dayLow?.toDouble()?.takeIf { it > 0.0 } ?: spot)
@@ -393,7 +794,7 @@ class ScheduledScanRunner @Inject constructor(
                 dayHigh = dayHigh,
                 dayLow = dayLow,
                 dayOpen = day?.open,
-                proposals = if (blackout == null) {
+                proposals = if (blackout == null && score != null) {
                     ChainTierProposals.proposeAll(score = score, segment = segment, nowMillis = nowMillis)
                 } else {
                     emptyMap()
@@ -454,13 +855,13 @@ class ScheduledScanRunner @Inject constructor(
      * by assuming which series leads.
      */
     private fun latestCandle(candles: Map<Timeframe, List<Candle>>): Candle? =
-        SCAN_TIMEFRAMES.mapNotNull { candles[it]?.lastOrNull() }
+        (SCAN_TIMEFRAMES + Timeframe.D1).mapNotNull { candles[it]?.lastOrNull() }
             .maxByOrNull { it.timestamp.toEpochMilli() }
 
     /** A tracker event as a notification, or null for events not worth interrupting the user. */
     private fun describe(event: SetupTracker.Event): Pair<String, String>? {
         val setup = event.setup
-        val displaySym = ChainSetupScope.displaySymbol(setup.symbol)
+        val displaySym = LiqDeltaSetupScope.displaySymbol(ChainSetupScope.displaySymbol(setup.symbol))
         val head = "$displaySym · ${setup.title}"
         return when (event) {
             is SetupTracker.Event.Armed -> head to buildString {
@@ -555,6 +956,8 @@ class ScheduledScanRunner @Inject constructor(
         )
 
         private const val MAX_NOTIFIED_IDS = 500
+        private const val LIVE_TRACKER_INITIAL_DELAY_MILLIS = 2_500L
+        private const val LIVE_TRACKER_POLL_MILLIS = 15_000L
         private const val MIN_ACTIVE_WINDOW_MILLIS = 30L * 60_000L
         private const val SWING_ACTIVE_WINDOW_MILLIS = 36L * 60L * 60_000L
 
@@ -578,9 +981,29 @@ class ScheduledScanRunner @Inject constructor(
                 val sigDate = Instant.ofEpochMilli(sig.signalTimestampMillis).atZone(zone).toLocalDate()
                 sigDate == today
             }
-            return (freshlyEmitted + freshStored)
+            val combined = (freshlyEmitted + freshStored)
                 .sortedByDescending { it.signalTimestampMillis }
                 .distinctBy { Triple(it.timeframe, it.patternType, it.side) }
+            // Within each SetupTier, let a strictly newer bar's clear direction supersede stale
+            // opposing signals from earlier bars, while preserving same-bar contradictions so
+            // SetupProposals.fromSignals still drops genuine simultaneous conflicts.
+            return combined
+                .groupBy { SetupProposals.tierFor(it.timeframe) }
+                .values
+                .flatMap { tierSignals ->
+                    val latestTs = tierSignals.maxOfOrNull { it.signalTimestampMillis } ?: return@flatMap tierSignals
+                    val latestSides = tierSignals
+                        .filter { it.signalTimestampMillis == latestTs }
+                        .map { it.side }
+                        .toSet()
+                    if (latestSides.size == 1) {
+                        val dominantSide = latestSides.first()
+                        tierSignals.filter { it.side == dominantSide }
+                    } else {
+                        tierSignals
+                    }
+                }
+                .sortedByDescending { it.signalTimestampMillis }
         }
 
         /**

@@ -42,6 +42,38 @@ object ChainSetupScope {
         }
 }
 
+/**
+ * Isolates **Pradip-Universal Liquidity Delta + HTF** setups inside [SetupTracker] from general
+ * Pattern Setups (`Signals -> Setups`) and Data Dash option-chain setups (`CHAIN:`) without
+ * requiring a Room schema migration.
+ *
+ * Tracked rows are keyed in the tracker as `LIQDELTA:<SYMBOL>` and normalized back to `<SYMBOL>`
+ * for UI display, quote lookups, notifications, and chart navigation.
+ */
+object LiqDeltaSetupScope {
+    const val PREFIX = "LIQDELTA:"
+
+    fun trackerKey(symbol: String): String =
+        "$PREFIX${symbol.trim().uppercase(Locale.US)}"
+
+    fun isLiqDeltaSetup(setup: TrackedSetup): Boolean =
+        setup.symbol.startsWith(PREFIX, ignoreCase = true)
+
+    fun displaySymbol(rawSymbol: String): String =
+        if (rawSymbol.startsWith(PREFIX, ignoreCase = true)) {
+            rawSymbol.substring(PREFIX.length)
+        } else {
+            rawSymbol
+        }
+
+    fun normalizeForDisplay(setup: TrackedSetup): TrackedSetup =
+        if (setup.symbol.startsWith(PREFIX, ignoreCase = true)) {
+            setup.copy(symbol = displaySymbol(setup.symbol))
+        } else {
+            setup
+        }
+}
+
 /** How an option-chain read aligns with a trade or F&O structure direction. */
 enum class ConfluenceAlignment(val label: String) {
     AGREES("Chain Agrees"),

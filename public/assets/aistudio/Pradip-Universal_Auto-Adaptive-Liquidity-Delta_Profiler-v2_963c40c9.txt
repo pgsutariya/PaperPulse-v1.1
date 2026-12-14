@@ -1,0 +1,583 @@
+//@version=6
+indicator("Pradip-Universal Auto-Adaptive Liquidity Delta + HTF Overlay [India/MCX/Crypto/Forex]", shorttitle="Pradip-Uni-LiqDelta HTF v6", overlay=true, max_boxes_count=150, max_labels_count=250, max_lines_count=250)
+
+// ============================================================================
+// 1. INPUTS & AUTO-ADAPTATION SETTINGS
+// ============================================================================
+grp_auto    = "1. Universal Auto-Adaptation"
+marketInput = input.string("Auto", "Market Class", options=["Auto", "India Index (F&O)", "India Stock (NSE/BSE)", "MCX Commodity", "Crypto (24/7)", "Forex"], group=grp_auto)
+styleInput  = input.string("Auto", "Trading Style", options=["Auto", "Scalp / Sniper (1m-5m)", "Intraday (15m-1H)", "Swing (4H-1D)"], group=grp_auto)
+useSessFilt = input.bool(true, "Enable Smart Market Session / Killzone Filter", group=grp_auto)
+
+grp_htf     = "2. Higher-Timeframe (HTF) Liquidity Overlay"
+showHTF     = input.bool(true, "Show Higher-Timeframe (HTF) BSL & SSL Zones", group=grp_htf)
+htfOnly     = input.bool(false, "HTF Confluence Only (A+ Setups Only)", group=grp_htf)
+htfInput    = input.string("Auto", "HTF Overlay Timeframe", options=["Auto", "15", "60", "240", "1D"], group=grp_htf)
+htfSwingLen = input.int(8, "HTF Swing Lookback Length", minval=3, maxval=25, group=grp_htf)
+htfMaxZones = input.int(4, "Max Active HTF Zones per Side", minval=1, maxval=10, group=grp_htf)
+
+grp_liq     = "3. Current-TF Liquidity & Delta Engine"
+autoTune    = input.bool(true, "Auto-Tune Health & ATR Buffers per Asset Class", group=grp_liq)
+manHealth   = input.int(68, "Manual Min Zone Health % (If Auto-Tune Off)", minval=10, maxval=95, group=grp_liq)
+useVwapFilt = input.bool(true, "Require VWAP Alignment / Extension Filter", group=grp_liq)
+
+grp_levels  = "4. Entry, Trailing SL & Multi-Target Levels"
+showLevels  = input.bool(true, "Draw Entry, SL, TP1, TP2 & TP3", group=grp_levels)
+autoTrailBE = input.bool(true, "Auto-Move SL to Breakeven Once TP1 Hits", group=grp_levels)
+useAutoRR   = input.bool(true, "Auto-Adapt TP1/TP2/TP3 Ratios per Market", group=grp_levels)
+manTP1      = input.float(1.0, "Manual TP1 RR (If Auto-RR Off)", step=0.25, group=grp_levels)
+manTP2      = input.float(2.0, "Manual TP2 RR (If Auto-RR Off)", step=0.25, group=grp_levels)
+manTP3      = input.float(3.0, "Manual TP3 RR (If Auto-RR Off)", step=0.25, group=grp_levels)
+
+grp_risk    = "5. Universal Risk & Position Size Calculator"
+riskCapital = input.float(5000.0, "Max Risk Per Trade (₹ for India / $ for Crypto & FX)", minval=1.0, step=100.0, group=grp_risk)
+optDelta    = input.float(0.50, "Index/MCX Option Delta (0.50 = ATM, 1.0 = Futures/Spot)", minval=0.1, maxval=1.0, step=0.05, group=grp_risk)
+strikeOff   = input.int(0, "Option Strike Offset (0 = ATM, -1 = ITM, +1 = OTM)", minval=-5, maxval=5, group=grp_risk)
+customLot   = input.int(0, "Custom Lot Size (0 = Auto-Detect)", minval=0, group=grp_risk)
+
+grp_vis     = "6. Visuals & Dashboard"
+bslColor    = input.color(color.new(#ff3b5c, 84), "LTF BSL (Resistance) Zone Color", group=grp_vis)
+sslColor    = input.color(color.new(#00c896, 84), "LTF SSL (Support) Zone Color", group=grp_vis)
+htfBslColor = input.color(color.new(#ff9100, 86), "HTF BSL (Major Resistance) Color", group=grp_vis)
+htfSslColor = input.color(color.new(#00b0ff, 86), "HTF SSL (Major Support) Color", group=grp_vis)
+showDash    = input.bool(true, "Show Universal Market & HTF Dashboard", group=grp_vis)
+
+// ============================================================================
+// 2. AUTO-DETECT MARKET CLASS, INSTRUMENT & TIMEFRAMES
+// ============================================================================
+string pfx = str.upper(syminfo.prefix)
+string tkr = str.upper(syminfo.ticker)
+string cur = str.upper(syminfo.currency)
+string typ = str.lower(syminfo.type)
+
+bool isCryptoDet = typ == "crypto" or str.contains(pfx, "BINANCE") or str.contains(pfx, "BYBIT") or str.contains(pfx, "COINBASE") or str.contains(pfx, "OKX") or str.contains(tkr, "USDT") or str.contains(tkr, "BTC") or str.contains(tkr, "ETH")
+bool isForexDet  = typ == "forex" or str.contains(pfx, "FX") or str.contains(pfx, "OANDA") or str.contains(pfx, "PEPPERSTONE")
+bool isMCXDet    = str.contains(pfx, "MCX") or (cur == "INR" and (str.contains(tkr, "GOLD") or str.contains(tkr, "SILVER") or str.contains(tkr, "CRUDE") or str.contains(tkr, "NATURALGAS") or str.contains(tkr, "COPPER") or str.contains(tkr, "ZINC")))
+bool isInIdxDet  = (str.contains(pfx, "NSE") or str.contains(pfx, "BSE") or cur == "INR") and (str.contains(tkr, "NIFTY") or str.contains(tkr, "SENSEX") or str.contains(tkr, "BANKEX") or str.contains(tkr, "INDIAVIX"))
+bool isInStkDet  = (str.contains(pfx, "NSE") or str.contains(pfx, "BSE") or cur == "INR") and not isMCXDet and not isInIdxDet
+
+string detectedMkt = isCryptoDet ? "Crypto (24/7)" : isForexDet ? "Forex" : isMCXDet ? "MCX Commodity" : isInIdxDet ? "India Index (F&O)" : isInStkDet ? "India Stock (NSE/BSE)" : "Forex"
+string activeMkt   = marketInput == "Auto" ? detectedMkt : marketInput
+bool   isIndiaMkt  = activeMkt == "India Index (F&O)" or activeMkt == "India Stock (NSE/BSE)" or activeMkt == "MCX Commodity"
+
+int tfSec          = timeframe.in_seconds()
+string autoStyle   = tfSec <= 300 ? "Scalp / Sniper (1m-5m)" : tfSec <= 3600 ? "Intraday (15m-1H)" : "Swing (4H-1D)"
+string activeStyle = styleInput == "Auto" ? autoStyle : styleInput
+
+string autoHTF   = tfSec <= 300 ? "60" : tfSec <= 3600 ? "240" : "1D"
+string activeHTF = htfInput == "Auto" ? autoHTF : htfInput
+string htfLabel  = activeHTF == "15" ? "15M" : activeHTF == "60" ? "1H" : activeHTF == "240" ? "4H" : activeHTF
+
+// ============================================================================
+// 3. AUTO-ADAPTIVE PARAMETERS PER MARKET & STYLE
+// ============================================================================
+int   baseSwing  = activeStyle == "Scalp / Sniper (1m-5m)" ? 6   : activeStyle == "Intraday (15m-1H)" ? 12  : 18
+int   evalBars   = activeStyle == "Scalp / Sniper (1m-5m)" ? 15  : activeStyle == "Intraday (15m-1H)" ? 20  : 12
+
+int   swingLen   = activeMkt == "Crypto (24/7)" ? baseSwing + 2 : activeMkt == "Forex" ? baseSwing + 1 : baseSwing
+float decayMult  = activeMkt == "Crypto (24/7)" ? 1.15 : activeMkt == "Forex" ? 0.90 : activeMkt == "India Index (F&O)" ? 1.25 : 1.0
+float atrMultSL  = activeMkt == "Crypto (24/7)" ? 0.85 : activeMkt == "MCX Commodity" ? 0.75 : activeMkt == "Forex" ? 0.65 : 0.60
+int   autoHealth = activeMkt == "India Index (F&O)" ? 70 : activeMkt == "Crypto (24/7)" ? 72 : activeMkt == "MCX Commodity" ? 68 : 65
+int   minHealth  = autoTune ? autoHealth : manHealth
+
+float tp1Mult = not useAutoRR ? manTP1 : activeMkt == "MCX Commodity" ? 1.25 : activeMkt == "Crypto (24/7)" ? 1.20 : 1.0
+float tp2Mult = not useAutoRR ? manTP2 : activeMkt == "MCX Commodity" ? 2.50 : activeMkt == "Crypto (24/7)" ? 2.25 : activeMkt == "India Index (F&O)" ? 1.85 : 2.0
+float tp3Mult = not useAutoRR ? manTP3 : activeMkt == "MCX Commodity" ? 3.50 : activeMkt == "Crypto (24/7)" ? 3.25 : 2.75
+
+bool inIndiaPrime = not na(time(timeframe.period, "0925-1130:12345", "Asia/Kolkata")) or not na(time(timeframe.period, "1330-1515:12345", "Asia/Kolkata"))
+bool inMCXPrime   = not na(time(timeframe.period, "0915-2315:12345", "Asia/Kolkata"))
+bool inForexKill  = not na(time(timeframe.period, "0700-1700:12345", "UTC"))
+
+bool sessionAllowed = true
+if useSessFilt and activeStyle != "Swing (4H-1D)"
+    if activeMkt == "India Index (F&O)" or activeMkt == "India Stock (NSE/BSE)"
+        sessionAllowed := inIndiaPrime
+    else if activeMkt == "MCX Commodity"
+        sessionAllowed := inMCXPrime
+    else if activeMkt == "Forex"
+        sessionAllowed := inForexKill
+    else
+        sessionAllowed := true
+
+// ============================================================================
+// 4. LOT SIZE, STRIKE STEP & CONTRACT SPECS
+// ============================================================================
+string baseSym = syminfo.root != "" ? str.upper(syminfo.root) : tkr
+int autoLot    = 1
+int autoStep   = 50
+
+if activeMkt == "India Index (F&O)"
+    if str.contains(tkr, "BANKNIFTY")
+        baseSym := "BANKNIFTY"
+        autoLot := 30
+        autoStep := 100
+    else if str.contains(tkr, "FINNIFTY")
+        baseSym := "FINNIFTY"
+        autoLot := 65
+        autoStep := 50
+    else if str.contains(tkr, "MIDCPNIFTY")
+        baseSym := "MIDCPNIFTY"
+        autoLot := 120
+        autoStep := 25
+    else if str.contains(tkr, "SENSEX")
+        baseSym := "SENSEX"
+        autoLot := 20
+        autoStep := 100
+    else if str.contains(tkr, "BANKEX")
+        baseSym := "BANKEX"
+        autoLot := 30
+        autoStep := 100
+    else
+        baseSym := "NIFTY"
+        autoLot := 75
+        autoStep := 50
+else if activeMkt == "MCX Commodity"
+    if str.contains(tkr, "GOLDM")
+        baseSym := "GOLDM"
+        autoLot := 10
+        autoStep := 100
+    else if str.contains(tkr, "GOLD")
+        baseSym := "GOLD"
+        autoLot := 100
+        autoStep := 100
+    else if str.contains(tkr, "SILVERM")
+        baseSym := "SILVERM"
+        autoLot := 5
+        autoStep := 250
+    else if str.contains(tkr, "SILVER")
+        baseSym := "SILVER"
+        autoLot := 30
+        autoStep := 250
+    else if str.contains(tkr, "CRUDEOILM")
+        baseSym := "CRUDEOILM"
+        autoLot := 10
+        autoStep := 50
+    else if str.contains(tkr, "CRUDE")
+        baseSym := "CRUDEOIL"
+        autoLot := 100
+        autoStep := 50
+    else if str.contains(tkr, "NATURALGAS")
+        baseSym := "NATURALGAS"
+        autoLot := 1250
+        autoStep := 5
+else if activeMkt == "Forex"
+    autoLot := 100000
+
+int activeLot = customLot > 0 ? customLot : autoLot
+
+f_calcStrike(float priceVal, bool isCall) =>
+    float atm = math.round(priceVal / float(autoStep)) * float(autoStep)
+    int adj   = isCall ? (strikeOff * autoStep) : (-strikeOff * autoStep)
+    int(atm) + adj
+
+// ============================================================================
+// 5. HIGHER-TIMEFRAME (HTF) LIQUIDITY ZONE ENGINE
+// ============================================================================
+f_htfPivots(int len) =>
+    float hPh  = ta.pivothigh(high, len, len)
+    float hPl  = ta.pivotlow(low, len, len)
+    float hAtr = ta.atr(14)
+    float phTop = not na(hPh) ? high[len] : na
+    float phBot = not na(hPh) ? math.max(open[len], close[len]) : na
+    if not na(phTop) and (phTop - phBot < hAtr * 0.3)
+        phBot := phTop - hAtr * 0.3
+    float plBot = not na(hPl) ? low[len] : na
+    float plTop = not na(hPl) ? math.min(open[len], close[len]) : na
+    if not na(plBot) and (plTop - plBot < hAtr * 0.3)
+        plTop := plBot + hAtr * 0.3
+    [phTop, phBot, plTop, plBot]
+
+[htfPhTop, htfPhBot, htfPlTop, htfPlBot] = request.security(syminfo.tickerid, activeHTF, f_htfPivots(htfSwingLen), lookahead=barmerge.lookahead_off)
+
+var array<box>   htfBslBoxes = array.new<box>()
+var array<float> htfBslTops  = array.new<float>()
+var array<float> htfBslBots  = array.new<float>()
+var array<bool>  htfBslAlive = array.new<bool>()
+
+var array<box>   htfSslBoxes = array.new<box>()
+var array<float> htfSslTops  = array.new<float>()
+var array<float> htfSslBots  = array.new<float>()
+var array<bool>  htfSslAlive = array.new<bool>()
+
+bool newHtfBSL = not na(htfPhTop) and (array.size(htfBslTops) == 0 or array.get(htfBslTops, array.size(htfBslTops) - 1) != htfPhTop)
+if showHTF and newHtfBSL
+    box hb = box.new(bar_index - 2, htfPhTop, bar_index + 4, htfPhBot, bgcolor=htfBslColor, border_color=color.new(#ff9100, 20), border_style=line.style_dashed, border_width=1, text="HTF " + htfLabel + " BSL", text_size=size.small, text_color=#ffab40, text_halign=text.align_right)
+    array.push(htfBslBoxes, hb)
+    array.push(htfBslTops, htfPhTop)
+    array.push(htfBslBots, htfPhBot)
+    array.push(htfBslAlive, true)
+    if array.size(htfBslBoxes) > htfMaxZones
+        box.delete(array.shift(htfBslBoxes))
+        array.shift(htfBslTops)
+        array.shift(htfBslBots)
+        array.shift(htfBslAlive)
+
+bool newHtfSSL = not na(htfPlBot) and (array.size(htfSslBots) == 0 or array.get(htfSslBots, array.size(htfSslBots) - 1) != htfPlBot)
+if showHTF and newHtfSSL
+    box hb = box.new(bar_index - 2, htfPlTop, bar_index + 4, htfPlBot, bgcolor=htfSslColor, border_color=color.new(#00b0ff, 20), border_style=line.style_dashed, border_width=1, text="HTF " + htfLabel + " SSL", text_size=size.small, text_color=#40c4ff, text_halign=text.align_right)
+    array.push(htfSslBoxes, hb)
+    array.push(htfSslTops, htfPlTop)
+    array.push(htfSslBots, htfPlBot)
+    array.push(htfSslAlive, true)
+    if array.size(htfSslBoxes) > htfMaxZones
+        box.delete(array.shift(htfSslBoxes))
+        array.shift(htfSslTops)
+        array.shift(htfSslBots)
+        array.shift(htfSslAlive)
+
+bool nearHtfBSL = false
+bool nearHtfSSL = false
+
+atr = ta.atr(14)
+
+if array.size(htfBslBoxes) > 0
+    for i = array.size(htfBslBoxes) - 1 to 0
+        if array.get(htfBslAlive, i)
+            box   hb   = array.get(htfBslBoxes, i)
+            float hTop = array.get(htfBslTops, i)
+            float hBot = array.get(htfBslBots, i)
+            box.set_right(hb, bar_index + 4)
+            if high >= hBot - atr * 0.5 and low <= hTop + atr * 0.5
+                nearHtfBSL := true
+            if close > hTop + atr * 0.75
+                array.set(htfBslAlive, i, false)
+                box.set_text(hb, "HTF " + htfLabel + " SWEPT")
+                box.set_bgcolor(hb, color.new(color.gray, 92))
+
+if array.size(htfSslBoxes) > 0
+    for i = array.size(htfSslBoxes) - 1 to 0
+        if array.get(htfSslAlive, i)
+            box   hb   = array.get(htfSslBoxes, i)
+            float hTop = array.get(htfSslTops, i)
+            float hBot = array.get(htfSslBots, i)
+            box.set_right(hb, bar_index + 4)
+            if low <= hTop + atr * 0.5 and high >= hBot - atr * 0.5
+                nearHtfSSL := true
+            if close < hBot - atr * 0.75
+                array.set(htfSslAlive, i, false)
+                box.set_text(hb, "HTF " + htfLabel + " SWEPT")
+                box.set_bgcolor(hb, color.new(color.gray, 92))
+
+// ============================================================================
+// 6. CURRENT-TIMEFRAME DELTA, VWAP & LIQUIDITY ZONES
+// ============================================================================
+float rawVol = nz(volume, 0.0)
+float actVol = rawVol > 0 ? rawVol : (high - low) / math.max(syminfo.mintick, 0.00001)
+float volAvg = ta.sma(actVol, 20)
+vwapVal = ta.vwap(hlc3)
+plot(activeStyle != "Swing (4H-1D)" ? vwapVal : na, "Session VWAP", color=color.new(#ffb703, 25), linewidth=2)
+
+var array<box>   bslBoxes  = array.new<box>()
+var array<float> bslTops   = array.new<float>()
+var array<float> bslBots   = array.new<float>()
+var array<float> bslHealth = array.new<float>()
+var array<float> bslInitV  = array.new<float>()
+
+var array<box>   sslBoxes  = array.new<box>()
+var array<float> sslTops   = array.new<float>()
+var array<float> sslBots   = array.new<float>()
+var array<float> sslHealth = array.new<float>()
+var array<float> sslInitV  = array.new<float>()
+
+ph = ta.pivothigh(high, swingLen, swingLen)
+pl = ta.pivotlow(low, swingLen, swingLen)
+
+if not na(ph)
+    float zTop = high[swingLen]
+    float zBot = math.max(open[swingLen], close[swingLen])
+    if zTop - zBot < atr * 0.25
+        zBot := zTop - atr * 0.25
+    box b = box.new(bar_index - swingLen, zTop, bar_index, zBot, bgcolor=bslColor, border_color=color.new(#ff3b5c, 40), text="BSL 100%", text_size=size.tiny, text_color=color.white, text_halign=text.align_right)
+    array.push(bslBoxes, b)
+    array.push(bslTops, zTop)
+    array.push(bslBots, zBot)
+    array.push(bslHealth, 100.0)
+    array.push(bslInitV, math.max(nz(volAvg, 1.0) * 3.0, 1.0))
+    if array.size(bslBoxes) > 15
+        box.delete(array.shift(bslBoxes))
+        array.shift(bslTops)
+        array.shift(bslBots)
+        array.shift(bslHealth)
+        array.shift(bslInitV)
+
+if not na(pl)
+    float zBot = low[swingLen]
+    float zTop = math.min(open[swingLen], close[swingLen])
+    if zTop - zBot < atr * 0.25
+        zTop := zBot + atr * 0.25
+    box b = box.new(bar_index - swingLen, zTop, bar_index, zBot, bgcolor=sslColor, border_color=color.new(#00c896, 40), text="SSL 100%", text_size=size.tiny, text_color=color.white, text_halign=text.align_right)
+    array.push(sslBoxes, b)
+    array.push(sslTops, zTop)
+    array.push(sslBots, zBot)
+    array.push(sslHealth, 100.0)
+    array.push(sslInitV, math.max(nz(volAvg, 1.0) * 3.0, 1.0))
+    if array.size(sslBoxes) > 15
+        box.delete(array.shift(sslBoxes))
+        array.shift(sslTops)
+        array.shift(sslBots)
+        array.shift(sslHealth)
+        array.shift(sslInitV)
+
+// ============================================================================
+// 7. SWEEP DETECTION & HTF CONFLUENCE FILTERING
+// ============================================================================
+bool shortSignal = false
+string shortType = ""
+float shortEntry = na
+float shortSL    = na
+float shortTP1   = na
+float shortTP2   = na
+float shortTP3   = na
+
+bool longSignal  = false
+string longType  = ""
+float longEntry  = na
+float longSL     = na
+float longTP1    = na
+float longTP2    = na
+float longTP3    = na
+
+if array.size(bslBoxes) > 0
+    for i = array.size(bslBoxes) - 1 to 0
+        box   b     = array.get(bslBoxes, i)
+        float top   = array.get(bslTops, i)
+        float bot   = array.get(bslBots, i)
+        float hlth  = array.get(bslHealth, i)
+        float initV = array.get(bslInitV, i)
+        if hlth > 25.0
+            box.set_right(b, bar_index + 2)
+            if high >= bot
+                float decay = (actVol / initV) * 35.0 * decayMult
+                hlth := math.max(0.0, hlth - decay)
+                array.set(bslHealth, i, hlth)
+                box.set_text(b, "BSL " + str.tostring(math.round(hlth)) + "%")
+                if hlth >= minHealth and sessionAllowed and close < top and close < open
+                    bool vwapOK = not useVwapFilt or activeStyle == "Swing (4H-1D)" or close > vwapVal
+                    bool htfOK  = not htfOnly or nearHtfBSL
+                    if vwapOK and htfOK and not shortSignal
+                        bool isREJ  = high > top and close < bot
+                        bool isEXH  = actVol < nz(volAvg, actVol) * 0.85 and high > top
+                        string baseTag = isREJ ? "REJ" : isEXH ? "EXH" : "ABS"
+                        shortType   := nearHtfBSL ? baseTag + "+HTF" : baseTag
+                        shortSignal := true
+                        shortEntry  := close
+                        shortSL     := high + atr * atrMultSL
+                        float risk  = shortSL - shortEntry
+                        shortTP1    := shortEntry - risk * tp1Mult
+                        shortTP2    := shortEntry - risk * tp2Mult
+                        shortTP3    := shortEntry - risk * tp3Mult
+                        array.set(bslHealth, i, hlth - 35.0)
+            if close > top + atr * 0.5
+                array.set(bslHealth, i, 0.0)
+                box.set_text(b, "SWEPT")
+                box.set_bgcolor(b, color.new(color.gray, 90))
+
+if array.size(sslBoxes) > 0
+    for i = array.size(sslBoxes) - 1 to 0
+        box   b     = array.get(sslBoxes, i)
+        float top   = array.get(sslTops, i)
+        float bot   = array.get(sslBots, i)
+        float hlth  = array.get(sslHealth, i)
+        float initV = array.get(sslInitV, i)
+        if hlth > 25.0
+            box.set_right(b, bar_index + 2)
+            if low <= top
+                float decay = (actVol / initV) * 35.0 * decayMult
+                hlth := math.max(0.0, hlth - decay)
+                array.set(sslHealth, i, hlth)
+                box.set_text(b, "SSL " + str.tostring(math.round(hlth)) + "%")
+                if hlth >= minHealth and sessionAllowed and close > bot and close > open
+                    bool vwapOK = not useVwapFilt or activeStyle == "Swing (4H-1D)" or close < vwapVal
+                    bool htfOK  = not htfOnly or nearHtfSSL
+                    if vwapOK and htfOK and not longSignal
+                        bool isREJ  = low < bot and close > top
+                        bool isEXH  = actVol < nz(volAvg, actVol) * 0.85 and low < bot
+                        string baseTag = isREJ ? "REJ" : isEXH ? "EXH" : "ABS"
+                        longType    := nearHtfSSL ? baseTag + "+HTF" : baseTag
+                        longSignal  := true
+                        longEntry   := close
+                        longSL      := low - atr * atrMultSL
+                        float risk  = longEntry - longSL
+                        longTP1     := longEntry + risk * tp1Mult
+                        longTP2     := longEntry + risk * tp2Mult
+                        longTP3     := longEntry + risk * tp3Mult
+                        array.set(sslHealth, i, hlth - 35.0)
+            if close < bot - atr * 0.5
+                array.set(sslHealth, i, 0.0)
+                box.set_text(b, "SWEPT")
+                box.set_bgcolor(b, color.new(color.gray, 90))
+
+// ============================================================================
+// 8. ACTIVE TRADE TRACKING, TRAILING BREAKEVEN SL & DRAWINGS
+// ============================================================================
+var int    activeDir    = 0
+var float  curEntry     = na
+var float  curSL        = na
+var float  curTP1       = na
+var float  curTP2       = na
+var float  curTP3       = na
+var float  lastRiskPts  = na
+var bool   beMoved      = false
+var int    barsInTrade  = 0
+var int    totalSignals = 0
+var int    winSignals   = 0
+var string curOptType   = "CE"
+var int    curStrike    = f_calcStrike(close, true)
+var line   lEntry = na
+var line   lSL    = na
+var line   lTP1   = na
+var line   lTP2   = na
+var line   lTP3   = na
+var label  lbEntry = na
+var label  lbSL    = na
+var label  lbTP1   = na
+var label  lbTP2   = na
+var label  lbTP3   = na
+
+string fmt = syminfo.mintick <= 0.0001 ? "#.#####" : syminfo.mintick <= 0.01 ? "#.###" : "#.##"
+
+if activeDir != 0
+    barsInTrade += 1
+    int newX2 = bar_index + 6
+    if showLevels and not na(lEntry)
+        line.set_x2(lEntry, newX2)
+        label.set_x(lbEntry, newX2)
+        line.set_x2(lSL, newX2)
+        label.set_x(lbSL, newX2)
+        line.set_x2(lTP1, newX2)
+        label.set_x(lbTP1, newX2)
+        line.set_x2(lTP2, newX2)
+        label.set_x(lbTP2, newX2)
+        line.set_x2(lTP3, newX2)
+        label.set_x(lbTP3, newX2)
+    if activeDir == 1
+        if high >= curTP1 and not beMoved
+            winSignals += 1
+            beMoved := true
+            if autoTrailBE
+                curSL := curEntry
+                if showLevels and not na(lSL)
+                    line.set_y1(lSL, curSL)
+                    line.set_y2(lSL, curSL)
+                    line.set_color(lSL, #ffb703)
+                    label.set_y(lbSL, curSL)
+                    label.set_text(lbSL, "BE SL (LOCKED): " + str.tostring(curSL, fmt))
+                    label.set_color(lbSL, #ffb703)
+                    label.set_textcolor(lbSL, color.black)
+        if high >= curTP3 or low <= curSL or barsInTrade >= evalBars * 2
+            activeDir := 0
+    else if activeDir == -1
+        if low <= curTP1 and not beMoved
+            winSignals += 1
+            beMoved := true
+            if autoTrailBE
+                curSL := curEntry
+                if showLevels and not na(lSL)
+                    line.set_y1(lSL, curSL)
+                    line.set_y2(lSL, curSL)
+                    line.set_color(lSL, #ffb703)
+                    label.set_y(lbSL, curSL)
+                    label.set_text(lbSL, "BE SL (LOCKED): " + str.tostring(curSL, fmt))
+                    label.set_color(lbSL, #ffb703)
+                    label.set_textcolor(lbSL, color.black)
+        if low <= curTP3 or high >= curSL or barsInTrade >= evalBars * 2
+            activeDir := 0
+
+if longSignal or shortSignal
+    bool isL     = longSignal
+    totalSignals += 1
+    activeDir    := isL ? 1 : -1
+    curEntry     := isL ? longEntry : shortEntry
+    curSL        := isL ? longSL    : shortSL
+    curTP1       := isL ? longTP1   : shortTP1
+    curTP2       := isL ? longTP2   : shortTP2
+    curTP3       := isL ? longTP3   : shortTP3
+    lastRiskPts  := math.abs(curEntry - curSL)
+    beMoved      := false
+    barsInTrade  := 0
+    curOptType   := isL ? "CE" : "PE"
+    curStrike    := f_calcStrike(curEntry, isL)
+
+    string buyTxt  = (activeMkt == "India Index (F&O)" or activeMkt == "MCX Commodity") ? "BUY CE [" + longType + "]"  : "LONG [" + longType + "]"
+    string sellTxt = (activeMkt == "India Index (F&O)" or activeMkt == "MCX Commodity") ? "BUY PE [" + shortType + "]" : "SHORT [" + shortType + "]"
+    if isL
+        label.new(bar_index, low - atr * 0.2, buyTxt, style=label.style_label_up, color=nearHtfSSL ? #00e676 : #00c896, textcolor=color.black, size=size.small)
+    else
+        label.new(bar_index, high + atr * 0.2, sellTxt, style=label.style_label_down, color=nearHtfBSL ? #ff1744 : #ff3b5c, textcolor=color.white, size=size.small)
+    if showLevels
+        line.delete(lEntry)
+        line.delete(lSL)
+        line.delete(lTP1)
+        line.delete(lTP2)
+        line.delete(lTP3)
+        label.delete(lbEntry)
+        label.delete(lbSL)
+        label.delete(lbTP1)
+        label.delete(lbTP2)
+        label.delete(lbTP3)
+        int x1 = bar_index
+        int x2 = bar_index + 8
+        lEntry  := line.new(x1, curEntry, x2, curEntry, color=#2962ff, style=line.style_solid,  width=2)
+        lSL     := line.new(x1, curSL,    x2, curSL,    color=#ff3b5c, style=line.style_dashed, width=2)
+        lTP1    := line.new(x1, curTP1,   x2, curTP1,   color=#00c896, style=line.style_dotted, width=1)
+        lTP2    := line.new(x1, curTP2,   x2, curTP2,   color=#00c896, style=line.style_dashed, width=2)
+        lTP3    := line.new(x1, curTP3,   x2, curTP3,   color=#00e676, style=line.style_solid,  width=2)
+        lbEntry := label.new(x2, curEntry, "ENTRY: " + str.tostring(curEntry, fmt), style=label.style_label_left, color=#2962ff, textcolor=color.white, size=size.tiny)
+        lbSL    := label.new(x2, curSL,    "SL: "    + str.tostring(curSL, fmt),    style=label.style_label_left, color=#ff3b5c, textcolor=color.white, size=size.tiny)
+        lbTP1   := label.new(x2, curTP1,   "TP1: "   + str.tostring(curTP1, fmt),   style=label.style_label_left, color=#00c896, textcolor=color.black, size=size.tiny)
+        lbTP2   := label.new(x2, curTP2,   "TP2: "   + str.tostring(curTP2, fmt),   style=label.style_label_left, color=#00c896, textcolor=color.black, size=size.tiny)
+        lbTP3   := label.new(x2, curTP3,   "TP3: "   + str.tostring(curTP3, fmt),   style=label.style_label_left, color=#00e676, textcolor=color.black, size=size.tiny)
+
+// ============================================================================
+// 9. UNIVERSAL POSITION SIZE CALCULATOR & DASHBOARD
+// ============================================================================
+float riskDist = not na(lastRiskPts) ? lastRiskPts : atr
+string sizeStr = ""
+string instStr = ""
+
+if activeMkt == "India Index (F&O)" or activeMkt == "MCX Commodity"
+    float optRiskPts = riskDist * optDelta
+    float lotRiskINR = math.max(optRiskPts * activeLot, 1.0)
+    int   lots       = int(math.max(1, math.floor(riskCapital / lotRiskINR)))
+    sizeStr         := str.tostring(lots) + " Lots (" + str.tostring(lots * activeLot) + " qty)"
+    instStr         := baseSym + " " + str.tostring(curStrike) + " " + curOptType
+else if activeMkt == "India Stock (NSE/BSE)"
+    int shares = int(math.max(1, math.floor(riskCapital / math.max(riskDist, 0.05))))
+    sizeStr   := str.tostring(shares) + " Shares (₹" + str.tostring(int(shares * close)) + ")"
+    instStr   := baseSym + " EQ / FUT"
+else if activeMkt == "Crypto (24/7)"
+    float coins = riskCapital / math.max(riskDist, syminfo.mintick)
+    sizeStr    := str.tostring(coins, "#.####") + " Units ($" + str.tostring(int(coins * close)) + ")"
+    instStr    := baseSym + " PERP / SPOT"
+else
+    float fxLots = riskCapital / math.max(riskDist * activeLot, 1.0)
+    sizeStr     := str.tostring(math.max(0.01, fxLots), "#.##") + " FX Lots"
+    instStr     := baseSym + " FX"
+
+float  winRate  = totalSignals > 0 ? (float(winSignals) / float(totalSignals)) * 100.0 : 0.0
+string curSym   = isIndiaMkt ? "₹" : "$"
+string htfState = nearHtfBSL ? "AT HTF " + htfLabel + " BSL" : nearHtfSSL ? "AT HTF " + htfLabel + " SSL" : (htfOnly ? "WAITING A+ (" + htfLabel + ")" : "ALL SWEEPS (" + htfLabel + ")")
+
+var table dash = table.new(position.top_right, 2, 8, bgcolor=color.new(#131722, 12), border_color=color.new(color.gray, 60), border_width=1)
+
+if showDash and barstate.islast
+    table.cell(dash, 0, 0, "Detected Market",    text_color=color.gray,  text_size=size.small)
+    table.cell(dash, 1, 0, activeMkt,            text_color=#ffb703,     text_size=size.small)
+    table.cell(dash, 0, 1, "Auto Style / HTF",   text_color=color.gray,  text_size=size.small)
+    table.cell(dash, 1, 1, activeStyle + " | " + htfLabel, text_color=color.white, text_size=size.small)
+    table.cell(dash, 0, 2, "HTF Filter Mode",    text_color=color.gray,  text_size=size.small)
+    table.cell(dash, 1, 2, htfState,             text_color=(nearHtfBSL or nearHtfSSL) ? #00e676 : (htfOnly ? #ffb703 : color.silver), text_size=size.small)
+    table.cell(dash, 0, 3, "Session / Filter",   text_color=color.gray,  text_size=size.small)
+    table.cell(dash, 1, 3, sessionAllowed ? "ACTIVE" : "FILTERED", text_color=sessionAllowed ? #00c896 : #ff3b5c, text_size=size.small)
+    table.cell(dash, 0, 4, "TP1 Win Rate",       text_color=color.gray,  text_size=size.small)
+    table.cell(dash, 1, 4, str.tostring(winRate, "#.#") + "% (" + str.tostring(totalSignals) + ")", text_color=winRate >= 50.0 ? #00c896 : #ffb703, text_size=size.small)
+    table.cell(dash, 0, 5, "Target Instrument",  text_color=color.gray,  text_size=size.small)
+    table.cell(dash, 1, 5, instStr,              text_color=#00e676,     text_size=size.small)
+    table.cell(dash, 0, 6, "Rec. Position Size", text_color=color.gray,  text_size=size.small)
+    table.cell(dash, 1, 6, sizeStr,              text_color=color.white, text_size=size.small)
+    table.cell(dash, 0, 7, "Max Risk Budget",    text_color=color.gray,  text_size=size.small)
+    table.cell(dash, 1, 7, curSym + str.tostring(int(math.round(riskCapital))) + " (SL: " + str.tostring(riskDist, fmt) + ")", text_color=#ffb703, text_size=size.small)
+
+// Alerts
+alertcondition(longSignal,  title="Universal Liquidity Sweep LONG",  message="LONG Liquidity Sweep ({{ticker}} {{interval}}) | Entry: {{close}}")
+alertcondition(shortSignal, title="Universal Liquidity Sweep SHORT", message="SHORT Liquidity Sweep ({{ticker}} {{interval}}) | Entry: {{close}}")

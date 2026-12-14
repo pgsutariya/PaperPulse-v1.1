@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
@@ -49,6 +50,110 @@ object SignalStopManager {
     private val IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
     private val IST_TIME_SEC_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
     private val IST_DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.US)
+
+    private data class MonotonicEntry(
+        val entry: Double,
+        val initialStop: Double,
+        val isLong: Boolean,
+        val progress: SignalStopProgress
+    )
+
+    private val monotonicCache = ConcurrentHashMap<String, MonotonicEntry>()
+
+    fun removeMonotonic(key: String) {
+        monotonicCache.remove(key)
+    }
+
+    fun clearMonotonicCache() {
+        monotonicCache.clear()
+    }
+
+    /**
+     * Stateful one-way ratchet wrapper around [evaluateTick] keyed by signal/setup id [key].
+     * Guarantees that across live tick fluctuations (LTP moving up and down), the returned
+     * `effectiveStop` and `bestPrice` NEVER loosen:
+     * - LONG: stop only moves UP (never drops when LTP dips).
+     * - SHORT: stop only moves DOWN (never rises when LTP bounces).
+     */
+    fun evaluateMonotonic(
+        key: String,
+        entry: Double,
+        currentStop: Double,
+        initialStop: Double,
+        target1: Double,
+        isLong: Boolean,
+        livePrice: Double?,
+        nowMillis: Long = System.currentTimeMillis(),
+        prevTriggeredAtMillis: Long? = null,
+        prevBreakEvenAtMillis: Long? = null,
+        prevT1ReachedAtMillis: Long? = null,
+        prevBestPrice: Double? = null
+    ): SignalStopProgress {
+        val baseStop = if (initialStop > 0.0) initialStop else currentStop
+        var result: SignalStopProgress? = null
+        monotonicCache.compute(key) { _, existing ->
+            val reusable = existing?.takeIf {
+                it.isLong == isLong &&
+                    abs(it.entry - entry) <= EPS &&
+                    abs(it.initialStop - baseStop) <= EPS
+            }?.progress
+
+            val mergedStop = if (reusable != null) {
+                if (isLong) maxOf(currentStop, reusable.effectiveStop) else minOf(currentStop, reusable.effectiveStop)
+            } else {
+                currentStop
+            }
+            val mergedBest = when {
+                prevBestPrice == null -> reusable?.bestPrice
+                reusable?.bestPrice == null -> prevBestPrice
+                isLong -> maxOf(prevBestPrice, reusable.bestPrice)
+                else -> minOf(prevBestPrice, reusable.bestPrice)
+            }
+            val mergedTriggeredAt = earliestNonNull(prevTriggeredAtMillis, reusable?.triggeredAtMillis)
+            val mergedBreakEvenAt = earliestNonNull(prevBreakEvenAtMillis, reusable?.breakEvenAtMillis)
+            val mergedT1At = earliestNonNull(prevT1ReachedAtMillis, reusable?.t1ReachedAtMillis)
+
+            val computed = evaluateTick(
+                entry = entry,
+                currentStop = mergedStop,
+                initialStop = baseStop,
+                target1 = target1,
+                isLong = isLong,
+                livePrice = livePrice,
+                nowMillis = nowMillis,
+                prevTriggeredAtMillis = mergedTriggeredAt,
+                prevBreakEvenAtMillis = mergedBreakEvenAt,
+                prevT1ReachedAtMillis = mergedT1At,
+                prevBestPrice = mergedBest
+            )
+            result = computed
+            MonotonicEntry(
+                entry = entry,
+                initialStop = baseStop,
+                isLong = isLong,
+                progress = computed
+            )
+        }
+        return result ?: evaluateTick(
+            entry = entry,
+            currentStop = currentStop,
+            initialStop = baseStop,
+            target1 = target1,
+            isLong = isLong,
+            livePrice = livePrice,
+            nowMillis = nowMillis,
+            prevTriggeredAtMillis = prevTriggeredAtMillis,
+            prevBreakEvenAtMillis = prevBreakEvenAtMillis,
+            prevT1ReachedAtMillis = prevT1ReachedAtMillis,
+            prevBestPrice = prevBestPrice
+        )
+    }
+
+    private fun earliestNonNull(a: Long?, b: Long?): Long? = when {
+        a == null -> b
+        b == null -> a
+        else -> minOf(a, b)
+    }
 
     /**
      * Evaluates a live price update against a directional signal and returns the ratcheted stop

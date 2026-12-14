@@ -503,7 +503,8 @@ private fun AmdPocSignalCard(
                 val t1 = a.target1Price ?: a.target2Price
                 val dir = a.direction
                 if (entry != null && sl != null && t1 != null && dir != null) {
-                    SignalStopManager.evaluateTick(
+                    SignalStopManager.evaluateMonotonic(
+                        key = "amd:${a.symbol}_${item.timeframe.name}_${dir.name}",
                         entry = entry,
                         currentStop = sl,
                         initialStop = sl,

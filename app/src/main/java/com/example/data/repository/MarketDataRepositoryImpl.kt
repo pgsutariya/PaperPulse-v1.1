@@ -261,7 +261,7 @@ class MarketDataRepositoryImpl private constructor(
                         }
                         .map { it.symbol }
                         .distinct()
-                    feedFactory.getAngelOneFeed()?.ensureSymbolsSubscribed(indianOpenSymbols)
+                    feedFactory.getAngelOneFeed()?.updatePriorityPositionSymbols(indianOpenSymbols)
                     refreshFeedHealthState()
                 }
             }
