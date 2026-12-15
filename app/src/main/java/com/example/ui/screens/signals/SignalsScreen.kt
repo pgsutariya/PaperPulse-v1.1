@@ -263,6 +263,7 @@ fun SignalsScreen(
                         SignalsTab.QUANT_GROWTHVISTA -> "${tab.label} (${state.quantGrowthvistaCount})"
                         SignalsTab.SETUPS -> "${tab.label} (${state.patternSetupsCount})"
                         SignalsTab.LIQ_DELTA_HTF -> "${tab.label} (${state.liqDeltaTab.setups.size})"
+                        SignalsTab.WHALE_FOOTPRINT -> "${tab.label} (${state.whaleFootprintTab.setups.size})"
                         SignalsTab.SCANNER -> "${tab.label} (${state.alertScanner.events.size})"
                         SignalsTab.SAVED -> "${tab.label} (${state.savedCount})"
                         SignalsTab.HISTORY -> "${tab.label} (${state.historyCount})"
@@ -280,6 +281,7 @@ fun SignalsScreen(
                                 SignalsTab.AMD_POC -> tradingColors.amberContainer
                                 SignalsTab.QUANT_GROWTHVISTA -> tradingColors.bullishContainer
                                 SignalsTab.LIQ_DELTA_HTF -> tradingColors.violetContainer
+                                SignalsTab.WHALE_FOOTPRINT -> tradingColors.bullishContainer
                                 SignalsTab.ASTRO_EVENTS -> tradingColors.amberContainer
                                 SignalsTab.VOLATILITY -> tradingColors.violetContainer
                                 else -> MaterialTheme.colorScheme.primaryContainer
@@ -288,6 +290,7 @@ fun SignalsScreen(
                                 SignalsTab.AMD_POC -> tradingColors.amber
                                 SignalsTab.QUANT_GROWTHVISTA -> tradingColors.bullish
                                 SignalsTab.LIQ_DELTA_HTF -> tradingColors.violet
+                                SignalsTab.WHALE_FOOTPRINT -> tradingColors.bullish
                                 SignalsTab.ASTRO_EVENTS -> tradingColors.amber
                                 SignalsTab.VOLATILITY -> tradingColors.violet
                                 else -> MaterialTheme.colorScheme.primary
@@ -499,6 +502,23 @@ fun SignalsScreen(
                 onSelectMarketFilter = viewModel::setLiqDeltaMarketFilter,
                 onToggleHtfOnly = viewModel::toggleLiqDeltaHtfOnly,
                 onScanNow = viewModel::scanLiqDeltaSetups,
+                onPrepareOrder = { setup, targetIndex ->
+                    onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(setup, targetIndex))
+                },
+                onOpenChart = onOpenChart,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = signalsContentPadding,
+                headerContent = topHeaderItems
+            )
+        }
+
+        state.filters.tab == SignalsTab.WHALE_FOOTPRINT -> {
+            WhaleFootprintSignalsTab(
+                state = state.whaleFootprintTab,
+                quotesBySymbol = state.quotesBySymbol,
+                onSelectSubTab = viewModel::setWhaleFootprintSubTab,
+                onSelectFilter = viewModel::setWhaleFootprintFilter,
+                onScanNow = viewModel::scanWhaleFootprintSetups,
                 onPrepareOrder = { setup, targetIndex ->
                     onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(setup, targetIndex))
                 },

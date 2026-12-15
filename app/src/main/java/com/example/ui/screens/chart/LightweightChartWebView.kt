@@ -307,14 +307,23 @@ private fun LightweightChartWebViewSurface(
     val expectBarsNow by rememberUpdatedState(expectBars)
     var isPageLoaded by remember { mutableStateOf(false) }
 
+    var initialDataPushed by remember(bridge) { mutableStateOf(false) }
+    var initialOverlayPushed by remember(bridge) { mutableStateOf(false) }
+
     LaunchedEffect(isPageLoaded, appearanceScript) {
         if (isPageLoaded) webViewRef?.evaluateJavascript(appearanceScript, null)
     }
     LaunchedEffect(isPageLoaded, dataScript) {
-        if (isPageLoaded) webViewRef?.evaluateJavascript(dataScript, null)
+        if (!isPageLoaded) return@LaunchedEffect
+        if (initialDataPushed) delay(120L)
+        webViewRef?.evaluateJavascript(dataScript, null)
+        initialDataPushed = true
     }
     LaunchedEffect(isPageLoaded, overlayScript) {
-        if (isPageLoaded) webViewRef?.evaluateJavascript(overlayScript, null)
+        if (!isPageLoaded) return@LaunchedEffect
+        if (initialOverlayPushed) delay(120L)
+        webViewRef?.evaluateJavascript(overlayScript, null)
+        initialOverlayPushed = true
     }
     LaunchedEffect(isPageLoaded, fitContentSignal) {
         if (isPageLoaded && fitContentSignal > 0) {

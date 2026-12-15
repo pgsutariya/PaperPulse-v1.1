@@ -74,6 +74,35 @@ object LiqDeltaSetupScope {
         }
 }
 
+/**
+ * Isolates **Volume Footprint Whale Pivot & Delta Flip** setups inside [SetupTracker] from
+ * general Pattern Setups (`Signals -> Setups`), Liquidity Delta + HTF (`LIQDELTA:`), and
+ * Data Dash option-chain setups (`CHAIN:`) without requiring a Room schema migration.
+ */
+object WhaleFootprintSetupScope {
+    const val PREFIX = "WHALEFP:"
+
+    fun trackerKey(symbol: String): String =
+        "$PREFIX${symbol.trim().uppercase(Locale.US)}"
+
+    fun isWhaleFootprintSetup(setup: TrackedSetup): Boolean =
+        setup.symbol.startsWith(PREFIX, ignoreCase = true)
+
+    fun displaySymbol(rawSymbol: String): String =
+        if (rawSymbol.startsWith(PREFIX, ignoreCase = true)) {
+            rawSymbol.substring(PREFIX.length)
+        } else {
+            rawSymbol
+        }
+
+    fun normalizeForDisplay(setup: TrackedSetup): TrackedSetup =
+        if (setup.symbol.startsWith(PREFIX, ignoreCase = true)) {
+            setup.copy(symbol = displaySymbol(setup.symbol))
+        } else {
+            setup
+        }
+}
+
 /** How an option-chain read aligns with a trade or F&O structure direction. */
 enum class ConfluenceAlignment(val label: String) {
     AGREES("Chain Agrees"),

@@ -14,10 +14,13 @@ import com.example.domain.engine.MarketClock
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
 import com.example.domain.options.ChainRefreshPlan
+import com.example.domain.options.FootprintOptionStrikeMapper
+import com.example.domain.options.FootprintOptionStyle
 import com.example.domain.options.OptionChainEligibility
 import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.PatternType
 import com.example.domain.pattern.TradeSide
+import com.example.domain.pattern.WhaleOrderflowDetectorShared
 import com.example.domain.scan.ScanSchedule
 import com.example.domain.scan.ScanUniverse
 import com.example.domain.score.ChainSetupScope
@@ -28,6 +31,7 @@ import com.example.domain.score.SetupProposals
 import com.example.domain.score.SetupTier
 import com.example.domain.score.SetupTracker
 import com.example.domain.score.TierPolicies
+import com.example.domain.score.WhaleFootprintSetupScope
 import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
 import kotlinx.coroutines.CancellationException
@@ -139,14 +143,28 @@ class ScheduledScanRunner @Inject constructor(
 
         // 1. Pattern Setups (Signals -> Setups): track every symbol with an open setup OR stored signal.
         val storedPatternBySymbol = storedSignalsBySymbol
-            .mapValues { (_, list) -> list.filter { it.patternType != PatternType.LIQUIDITY_DELTA_HTF } }
+            .mapValues { (_, list) ->
+                list.filter {
+                    it.patternType != PatternType.LIQUIDITY_DELTA_HTF &&
+                        !WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(it.patternType)
+                }
+            }
             .filterValues { it.isNotEmpty() }
         val storedLiqDeltaBySymbol = storedSignalsBySymbol
             .mapValues { (_, list) -> list.filter { it.patternType == PatternType.LIQUIDITY_DELTA_HTF } }
             .filterValues { it.isNotEmpty() }
+        val storedWhaleBySymbol = storedSignalsBySymbol
+            .mapValues { (_, list) ->
+                list.filter { WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(it.patternType) }
+            }
+            .filterValues { it.isNotEmpty() }
 
         val openPatternByKey = openSetups
-            .filter { !ChainSetupScope.isChainSetup(it) && !LiqDeltaSetupScope.isLiqDeltaSetup(it) }
+            .filter {
+                !ChainSetupScope.isChainSetup(it) &&
+                    !LiqDeltaSetupScope.isLiqDeltaSetup(it) &&
+                    !WhaleFootprintSetupScope.isWhaleFootprintSetup(it)
+            }
             .groupBy { it.symbol.uppercase(Locale.US) }
         val patternSymbolByKey = LinkedHashMap<String, String>()
         for ((key, list) in openPatternByKey) {
@@ -243,6 +261,55 @@ class ScheduledScanRunner @Inject constructor(
             }
         }
 
+        // 1c. Volume Footprint Whale Pivot & Delta Flip Setups (WHALEFP:): isolated lifecycle.
+        val openWhaleByKey = openSetups
+            .filter { WhaleFootprintSetupScope.isWhaleFootprintSetup(it) }
+            .groupBy { WhaleFootprintSetupScope.displaySymbol(it.symbol).uppercase(Locale.US) }
+        val whaleSymbolByKey = LinkedHashMap<String, String>()
+        for ((key, list) in openWhaleByKey) {
+            whaleSymbolByKey[key] = WhaleFootprintSetupScope.displaySymbol(list.first().symbol)
+        }
+        for ((key, list) in storedWhaleBySymbol) {
+            if (key !in whaleSymbolByKey) {
+                whaleSymbolByKey[key] = list.first().symbol
+            }
+        }
+        for ((key, symbol) in whaleSymbolByKey) {
+            val openForSymbol = openWhaleByKey[key].orEmpty()
+            val stored = storedWhaleBySymbol[key].orEmpty()
+            val segment = instrumentSegments[key]
+                ?: stored.firstOrNull()?.segment
+                ?: ScanUniverse.defaultSegment(symbol)
+            val isOpenForSignals = MarketClock.isExchangeOpenForSignals(segment, nowMillis)
+            if (!isOpenForSignals && openForSymbol.isEmpty()) continue
+
+            val activeSignals = if (isOpenForSignals) {
+                mergeActiveSignals(
+                    freshlyEmitted = emptyList(),
+                    stored = stored,
+                    segment = segment,
+                    nowMillis = nowMillis
+                )
+            } else {
+                emptyList()
+            }
+            if (activeSignals.isEmpty() && openForSymbol.isEmpty()) continue
+
+            totalTracked += trackerMutex.withLock {
+                trackSymbol(
+                    symbol = symbol,
+                    segment = segment,
+                    signals = activeSignals,
+                    nowMillis = nowMillis,
+                    score = scoreFor(symbol, freshScores),
+                    calendar = calendar,
+                    quotesMap = quotesMap,
+                    fallbackSpot = openForSymbol.firstOrNull()?.trigger,
+                    trackerKey = WhaleFootprintSetupScope.trackerKey(symbol)
+                )
+            }
+        }
+
         // 2. Data Dash Chain Setups (CHAIN:): track every underlying with an open chain setup OR fresh score.
         val openChainByKey = openSetups
             .filter { ChainSetupScope.isChainSetup(it) }
@@ -305,17 +372,23 @@ class ScheduledScanRunner @Inject constructor(
         }.getOrDefault(emptyMap())
 
         var totalTracked = 0
-        val (liqDeltaEligible, patternEligible) = eligible.partition {
-            it.patternType == PatternType.LIQUIDITY_DELTA_HTF
+        val liqDeltaEligible = eligible.filter { it.patternType == PatternType.LIQUIDITY_DELTA_HTF }
+        val whaleEligible = eligible.filter { WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(it.patternType) }
+        val patternEligible = eligible.filter {
+            it.patternType != PatternType.LIQUIDITY_DELTA_HTF &&
+                !WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(it.patternType)
         }
         for ((symbolKey, batchForSymbol) in patternEligible.groupBy { it.symbol.uppercase(Locale.US) }) {
             val sample = batchForSymbol.first()
-            val storedNonLiq = allStoredBySymbol[symbolKey]
+            val storedNonScoped = allStoredBySymbol[symbolKey]
                 .orEmpty()
-                .filter { it.patternType != PatternType.LIQUIDITY_DELTA_HTF }
+                .filter {
+                    it.patternType != PatternType.LIQUIDITY_DELTA_HTF &&
+                        !WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(it.patternType)
+                }
             val merged = mergeActiveSignals(
                 freshlyEmitted = batchForSymbol,
-                stored = storedNonLiq,
+                stored = storedNonScoped,
                 segment = sample.segment,
                 nowMillis = nowMillis
             )
@@ -353,6 +426,41 @@ class ScheduledScanRunner @Inject constructor(
                     quotesMap = quotesMap,
                     trackerKey = LiqDeltaSetupScope.trackerKey(sample.symbol)
                 )
+            }
+        }
+        for ((symbolKey, batchForSymbol) in whaleEligible.groupBy { it.symbol.uppercase(Locale.US) }) {
+            val sample = batchForSymbol.first()
+            val storedWhale = allStoredBySymbol[symbolKey]
+                .orEmpty()
+                .filter { WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(it.patternType) }
+            val merged = mergeActiveSignals(
+                freshlyEmitted = batchForSymbol,
+                stored = storedWhale,
+                segment = sample.segment,
+                nowMillis = nowMillis
+            )
+            totalTracked += trackerMutex.withLock {
+                trackSymbol(
+                    symbol = sample.symbol,
+                    segment = sample.segment,
+                    signals = merged,
+                    nowMillis = nowMillis,
+                    score = scoreFor(sample.symbol, storedScores),
+                    calendar = calendar,
+                    quotesMap = quotesMap,
+                    trackerKey = WhaleFootprintSetupScope.trackerKey(sample.symbol)
+                )
+            }
+            // Immediately notify on live closed-candle Whale Pivot & rapid Cumulative Delta (CVD) Flips.
+            for (sig in batchForSymbol) {
+                if (!markNotified(sig)) continue
+                runCatching {
+                    notificationManager.notifySetup(
+                        title = titleFor(sig),
+                        body = bodyFor(sig),
+                        confidencePercent = sig.confidenceScore
+                    )
+                }
             }
         }
         return totalTracked
@@ -538,15 +646,29 @@ class ScheduledScanRunner @Inject constructor(
         var scannedCount = 0
         val trackedPatternKeys = mutableSetOf<String>()
         val trackedLiqDeltaKeys = mutableSetOf<String>()
+        val trackedWhaleKeys = mutableSetOf<String>()
         val storedPatternBySymbol = storedSignalsBySymbol
-            .mapValues { (_, list) -> list.filter { it.patternType != PatternType.LIQUIDITY_DELTA_HTF } }
+            .mapValues { (_, list) ->
+                list.filter {
+                    it.patternType != PatternType.LIQUIDITY_DELTA_HTF &&
+                        !WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(it.patternType)
+                }
+            }
             .filterValues { it.isNotEmpty() }
         val storedLiqDeltaBySymbol = storedSignalsBySymbol
             .mapValues { (_, list) -> list.filter { it.patternType == PatternType.LIQUIDITY_DELTA_HTF } }
             .filterValues { it.isNotEmpty() }
+        val storedWhaleBySymbol = storedSignalsBySymbol
+            .mapValues { (_, list) ->
+                list.filter { WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(it.patternType) }
+            }
+            .filterValues { it.isNotEmpty() }
         val openLiqDeltaByKey = openSetups
             .filter { LiqDeltaSetupScope.isLiqDeltaSetup(it) }
             .groupBy { LiqDeltaSetupScope.displaySymbol(it.symbol).uppercase(Locale.US) }
+        val openWhaleByKey = openSetups
+            .filter { WhaleFootprintSetupScope.isWhaleFootprintSetup(it) }
+            .groupBy { WhaleFootprintSetupScope.displaySymbol(it.symbol).uppercase(Locale.US) }
 
         for (symbol in slice) {
             val key = symbol.uppercase(Locale.US)
@@ -568,8 +690,11 @@ class ScheduledScanRunner @Inject constructor(
                 perSymbol += outcome.emittedSignals
             }
             found += perSymbol
-            val (liqFresh, patternFresh) = perSymbol.partition {
-                it.patternType == PatternType.LIQUIDITY_DELTA_HTF
+            val liqFresh = perSymbol.filter { it.patternType == PatternType.LIQUIDITY_DELTA_HTF }
+            val whaleFresh = perSymbol.filter { WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(it.patternType) }
+            val patternFresh = perSymbol.filter {
+                it.patternType != PatternType.LIQUIDITY_DELTA_HTF &&
+                    !WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(it.patternType)
             }
             val activeSignals = mergeActiveSignals(
                 freshlyEmitted = patternFresh,
@@ -612,12 +737,39 @@ class ScheduledScanRunner @Inject constructor(
                     )
                 }
             }
+
+            val whaleActive = mergeActiveSignals(
+                freshlyEmitted = whaleFresh,
+                stored = storedWhaleBySymbol[key].orEmpty(),
+                segment = segment,
+                nowMillis = nowMillis
+            )
+            if (whaleActive.isNotEmpty() || key in openWhaleByKey) {
+                trackedWhaleKeys += key
+                tracked += trackerMutex.withLock {
+                    trackSymbol(
+                        symbol = symbol,
+                        segment = segment,
+                        signals = whaleActive,
+                        nowMillis = nowMillis,
+                        score = scoreFor(symbol, effectiveScores),
+                        calendar = calendar,
+                        quotesMap = quotesMap,
+                        fallbackSpot = openWhaleByKey[key]?.firstOrNull()?.trigger,
+                        trackerKey = WhaleFootprintSetupScope.trackerKey(symbol)
+                    )
+                }
+            }
         }
 
         // Advance any open pattern setups or stored open-market signals (e.g. CRYPTO or symbols
         // outside this cycle's rotating slice) so no open setup is ever orphaned.
         val remainingOpenPatternByKey = openSetups
-            .filter { !ChainSetupScope.isChainSetup(it) && !LiqDeltaSetupScope.isLiqDeltaSetup(it) }
+            .filter {
+                !ChainSetupScope.isChainSetup(it) &&
+                    !LiqDeltaSetupScope.isLiqDeltaSetup(it) &&
+                    !WhaleFootprintSetupScope.isWhaleFootprintSetup(it)
+            }
             .groupBy { it.symbol.uppercase(Locale.US) }
         val extraPatternSymbols = LinkedHashMap<String, String>()
         for ((key, list) in remainingOpenPatternByKey) {
@@ -693,6 +845,47 @@ class ScheduledScanRunner @Inject constructor(
                     quotesMap = quotesMap,
                     fallbackSpot = openForSymbol.firstOrNull()?.trigger,
                     trackerKey = LiqDeltaSetupScope.trackerKey(symbol)
+                )
+            }
+        }
+
+        // Advance any remaining open Whale Pivot & Delta Flip setups or stored signals outside slice.
+        val extraWhaleSymbols = LinkedHashMap<String, String>()
+        for ((key, list) in openWhaleByKey) {
+            if (key !in trackedWhaleKeys) {
+                extraWhaleSymbols[key] = WhaleFootprintSetupScope.displaySymbol(list.first().symbol)
+            }
+        }
+        for ((key, list) in storedWhaleBySymbol) {
+            if (key !in trackedWhaleKeys && key !in extraWhaleSymbols) {
+                extraWhaleSymbols[key] = list.first().symbol
+            }
+        }
+        for ((key, symbol) in extraWhaleSymbols) {
+            val openForSymbol = openWhaleByKey[key].orEmpty()
+            val stored = storedWhaleBySymbol[key].orEmpty()
+            val segment = instrumentSegments[key]
+                ?: stored.firstOrNull()?.segment
+                ?: ScanUniverse.defaultSegment(symbol)
+            val isOpenForSignals = MarketClock.isExchangeOpenForSignals(segment, nowMillis)
+            if (!isOpenForSignals && openForSymbol.isEmpty()) continue
+            val activeSignals = if (isOpenForSignals) {
+                mergeActiveSignals(emptyList(), stored, segment, nowMillis)
+            } else {
+                emptyList()
+            }
+            if (activeSignals.isEmpty() && openForSymbol.isEmpty()) continue
+            tracked += trackerMutex.withLock {
+                trackSymbol(
+                    symbol = symbol,
+                    segment = segment,
+                    signals = activeSignals,
+                    nowMillis = nowMillis,
+                    score = scoreFor(symbol, effectiveScores),
+                    calendar = calendar,
+                    quotesMap = quotesMap,
+                    fallbackSpot = openForSymbol.firstOrNull()?.trigger,
+                    trackerKey = WhaleFootprintSetupScope.trackerKey(symbol)
                 )
             }
         }
@@ -970,7 +1163,9 @@ class ScheduledScanRunner @Inject constructor(
     /** A tracker event as a notification, or null for events not worth interrupting the user. */
     private fun describe(event: SetupTracker.Event): Pair<String, String>? {
         val setup = event.setup
-        val displaySym = LiqDeltaSetupScope.displaySymbol(ChainSetupScope.displaySymbol(setup.symbol))
+        val displaySym = WhaleFootprintSetupScope.displaySymbol(
+            LiqDeltaSetupScope.displaySymbol(ChainSetupScope.displaySymbol(setup.symbol))
+        )
         val head = "$displaySym · ${setup.title}"
         return when (event) {
             is SetupTracker.Event.Armed -> head to buildString {
@@ -1029,12 +1224,41 @@ class ScheduledScanRunner @Inject constructor(
 
     private fun titleFor(signal: PatternSignal): String {
         val side = if (signal.side == TradeSide.LONG) "BUY" else "SELL"
-        return "${signal.symbol} $side · ${signal.patternType.shortLabel} (${signal.timeframe.label})"
+        val badge = if (WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(signal.patternType)) {
+            val meta = WhaleOrderflowDetectorShared.parseMetadata(signal)
+            when {
+                signal.patternType == PatternType.WHALE_PIVOT && meta.isCvdFlip -> "WHALE PIVOT · CVD FLIP"
+                meta.isCvdFlip -> "CVD FLIP"
+                else -> signal.patternType.shortLabel
+            }
+        } else {
+            signal.patternType.shortLabel
+        }
+        return "${signal.symbol} $side · $badge (${signal.timeframe.label})"
     }
 
     private fun bodyFor(signal: PatternSignal): String {
         val risk = abs(signal.entryPrice - signal.stopLoss)
         val r = { target: Double -> if (risk > 0.0) abs(target - signal.entryPrice) / risk else 0.0 }
+        val isWhaleOrDelta = WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(signal.patternType)
+        val cleanReason = if (isWhaleOrDelta) {
+            WhaleOrderflowDetectorShared.displayReasons(signal).firstOrNull()
+        } else {
+            signal.reasons.firstOrNull()
+        }
+        val optionPlan = if (isWhaleOrDelta) {
+            val meta = WhaleOrderflowDetectorShared.parseMetadata(signal)
+            FootprintOptionStrikeMapper.mapSignalToOption(
+                symbol = signal.symbol,
+                segment = signal.segment,
+                spotOrFuturesPrice = signal.entryPrice,
+                futuresStopLoss = signal.stopLoss,
+                isLong = signal.side == TradeSide.LONG,
+                style = FootprintOptionStyle.SNIPER,
+                hasConfirmed15mSweep = meta.killZoneLabel != null
+            )
+        } else null
+
         return buildString {
             append("Entry ${fmt(signal.entryPrice)} · SL ${fmt(signal.stopLoss)} (${fmt(risk)} pts)")
             append("\nT1 ${fmt(signal.target1)} (${rr(r(signal.target1))})")
@@ -1042,8 +1266,17 @@ class ScheduledScanRunner @Inject constructor(
             if (signal.target3 != signal.target2) {
                 append(" · T3 ${fmt(signal.target3)} (${rr(r(signal.target3))})")
             }
+            optionPlan?.let { opt ->
+                val riskText = com.example.domain.options.FootprintOptionPlan.formatMetric(
+                    opt.expectedOptionLossPoints,
+                    opt.unitLabel
+                )
+                val label = if (opt.hasOptionOverlay) "Exec ${opt.contractSummary}" else opt.contractSummary
+                append("\n$label (${opt.targetDeltaRangeLabel}) · 1R ~$riskText")
+                if (opt.limitOrderOnly) append(" · LIMIT ONLY")
+            }
             append("\nConfidence ${signal.confidenceScore}")
-            signal.reasons.firstOrNull()?.let { append(" · ").append(it) }
+            cleanReason?.let { append(" · ").append(it) }
         }
     }
 
@@ -1070,10 +1303,10 @@ class ScheduledScanRunner @Inject constructor(
         private const val MIN_ACTIVE_WINDOW_MILLIS = 30L * 60_000L
         private const val SWING_ACTIVE_WINDOW_MILLIS = 36L * 60L * 60_000L
         internal const val MANUAL_SCAN_CALL_BUDGET = 24
-        private const val MANUAL_LOCK_WAIT_MILLIS = 4_000L
-        private const val MANUAL_CHAIN_SCAN_TIMEOUT_MILLIS = 48_000L
-        private const val BACKGROUND_CHAIN_SCAN_TIMEOUT_MILLIS = 120_000L
-        private const val CALENDAR_REFRESH_TIMEOUT_MILLIS = 8_000L
+        private const val MANUAL_LOCK_WAIT_MILLIS = 2_500L
+        private const val MANUAL_CHAIN_SCAN_TIMEOUT_MILLIS = 35_000L
+        private const val BACKGROUND_CHAIN_SCAN_TIMEOUT_MILLIS = 90_000L
+        private const val CALENDAR_REFRESH_TIMEOUT_MILLIS = 6_000L
         private const val ALERT_SCAN_TIMEOUT_MILLIS = 8_000L
 
         /**

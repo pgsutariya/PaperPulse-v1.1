@@ -156,25 +156,29 @@ class AngelOnePriceFeed : PriceFeed {
         okHttpClient.newBuilder()
             .dns(Ipv4PreferredDns)
             .socketFactory(SocketFactory.getDefault())
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .callTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(9, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(18, TimeUnit.SECONDS)
             .pingInterval(0, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
     /**
      * Angel One SmartStream V2 uses application-level text "ping" / "pong" heartbeats rather than
      * RFC 6455 binary ping control frames; disabling OkHttp's control-frame pingInterval prevents
-     * premature SocketTimeoutException disconnects.
+     * premature SocketTimeoutException disconnects while our stale-socket watchdog catches silent
+     * mobile NAT drops within 45s.
      */
     private val smartStreamWsClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
             .dns(Ipv4PreferredDns)
             .pingInterval(0, TimeUnit.MILLISECONDS)
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -369,9 +373,11 @@ class AngelOnePriceFeed : PriceFeed {
         streamJob = appScope.launch(Dispatchers.Default) {
             reconnectingWebSocketFlow(
                 client = smartStreamWsClient,
-                backoff = BackoffStrategy(initialDelayMs = 2_000L, maxDelayMs = 60_000L),
+                backoff = BackoffStrategy(initialDelayMs = 1_500L, maxDelayMs = 30_000L),
                 appPingIntervalMs = 15_000L,
                 appPingPayload = "ping",
+                handshakeTimeoutMs = 10_000L,
+                staleTimeoutMs = 45_000L,
                 requestProvider = {
                     val latestCreds = credentialsStore.getCurrent()
                     val session = obtainOrRefreshSession(latestCreds)
@@ -476,10 +482,15 @@ class AngelOnePriceFeed : PriceFeed {
         quotePollJob = appScope.launch(Dispatchers.IO) {
             while (isActive && activeWebSocket != null) {
                 // SmartStream WS already delivers sub-second LTP ticks; keep REST FULL-quote
-                // reconciliation at 10s so Option Chain & Data Dash have ample 1 req/s headroom.
-                delay(10_000L)
+                // reconciliation bounded (12s cadence, 12s timeout) so mobile networks & Data Dash
+                // never stall behind an unbounded REST poll.
+                delay(12_000L)
                 if (activeWebSocket != null && _liveStatus.value == LiveConnectionStatus.CONNECTED) {
-                    runCatching { refreshRegisteredQuotesSnapshot(includeClosedExchanges = false) }
+                    runCatching {
+                        withTimeoutOrNull(12_000L) {
+                            refreshRegisteredQuotesSnapshot(includeClosedExchanges = false)
+                        }
+                    }
                 }
             }
         }

@@ -52,6 +52,18 @@ class ForexPriceFeed @Inject constructor(
     private val appScope: CoroutineScope
 ) : PriceFeed {
 
+    private val restClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .dns(Ipv4PreferredDns)
+            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .pingInterval(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
     private val _ticks = MutableSharedFlow<PriceTick>(extraBufferCapacity = 128)
     override val ticks: Flow<PriceTick> = _ticks.asSharedFlow()
 
@@ -92,7 +104,7 @@ class ForexPriceFeed @Inject constructor(
         _connectionState.value = FeedConnectionState.Connecting(FeedSourceType.SIMULATED)
 
         pollJob = appScope.launch(Dispatchers.IO) {
-            val backoff = BackoffStrategy(initialDelayMs = 3_000L, maxDelayMs = 60_000L)
+            val backoff = BackoffStrategy(initialDelayMs = 2_500L, maxDelayMs = 30_000L)
             var attempt = 0
             while (isActive) {
                 val activeUniverse = universe.values.toList()
@@ -107,7 +119,7 @@ class ForexPriceFeed @Inject constructor(
                     if (tick != null) {
                         fetchedAny = true
                         universe[inst.symbol.uppercase()] = inst.copy(ltp = tick.ltp)
-                        _ticks.emit(tick)
+                        _ticks.tryEmit(tick)
                     }
                 }
                 if (fetchedAny) {
@@ -160,7 +172,7 @@ class ForexPriceFeed @Inject constructor(
                 .header("User-Agent", USER_AGENT)
                 .get()
                 .build()
-            okHttpClient.newCall(req).execute().use { resp ->
+            restClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
                 parseForexChartResponse(body, inst)

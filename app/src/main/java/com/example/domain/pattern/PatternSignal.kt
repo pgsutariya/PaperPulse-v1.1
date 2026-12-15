@@ -135,7 +135,13 @@ enum class PatternType(
     GRAVESTONE_DOJI("Gravestone Doji", "GRAVESTONE", suggestsSellBias = true),
 
     /** Pradip-Universal Auto-Adaptive Liquidity Delta + HTF Overlay [India/MCX/Crypto/Forex] v6. */
-    LIQUIDITY_DELTA_HTF("Universal Liquidity Delta + HTF", "LIQ DELTA");
+    LIQUIDITY_DELTA_HTF("Universal Liquidity Delta + HTF", "LIQ DELTA"),
+
+    /** Volume Footprint Whale Pivot Model: Absorption + Whale Aggression Cluster + Delta Flip. */
+    WHALE_PIVOT("Whale Pivot (Footprint)", "WHALE PIVOT"),
+
+    /** Decisive Orderflow Delta Flip confirmed at candle close. */
+    DELTA_FLIP("Delta Flip Orderflow", "DELTA FLIP");
 }
 
 /**

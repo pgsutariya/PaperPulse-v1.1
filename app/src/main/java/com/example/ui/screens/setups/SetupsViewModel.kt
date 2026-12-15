@@ -420,7 +420,7 @@ class SetupsViewModel @Inject constructor(
     }
 
     companion object {
-        private const val MANUAL_SCAN_UI_TIMEOUT_MS = 65_000L
+        private const val MANUAL_SCAN_UI_TIMEOUT_MS = 45_000L
 
         internal fun formatScanError(raw: String): String {
             val cleaned = raw.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()

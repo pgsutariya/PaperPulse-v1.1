@@ -68,6 +68,8 @@ import com.example.domain.orderflow.PowerTradeBar
 import com.example.domain.orderflow.PowerTradesDetector
 import com.example.domain.orderflow.ProfileCalculator
 import com.example.domain.orderflow.VolumeProfileResult
+import com.example.domain.orderflow.WhalePivotAnalysis
+import com.example.domain.orderflow.WhalePivotDeltaFlipEngine
 import com.example.domain.signal.AiSignalSecondOpinion
 import com.example.domain.signal.AiUiState
 import com.example.domain.signal.SignalDirection
@@ -285,6 +287,7 @@ private data class OrderflowComputed(
     val volumeProfile: VolumeProfileResult = VolumeProfileResult.EMPTY,
     val marketProfile: MarketProfileResult = MarketProfileResult.EMPTY,
     val powerTrades: List<PowerTradeBar> = emptyList(),
+    val whalePivotAnalysis: WhalePivotAnalysis = WhalePivotAnalysis.EMPTY,
     val isEstimated: Boolean = true
 )
 
@@ -484,11 +487,14 @@ class ChartViewModel @Inject constructor(
         val depthCap = liveOf.capabilities[segment] ?: marketDepthRepository.capabilityFor(segment)
         val hasTick = orderflowTapeRepository.hasTickFeed(segment)
         val orderflowSnapshot = OrderflowSnapshot(
+            symbol = activeSymbol,
+            timeframe = view.tf,
             footprintBars = computed.orderflow.footprintBars,
             deltaCvdSeries = computed.orderflow.deltaCvdSeries,
             volumeProfile = computed.orderflow.volumeProfile,
             marketProfile = computed.orderflow.marketProfile,
             powerTrades = computed.orderflow.powerTrades,
+            whalePivotAnalysis = computed.orderflow.whalePivotAnalysis,
             depthCapability = depthCap,
             depthSnapshot = if (depthCap.supportsDom) liveOf.depthSnapshot else null,
             hasTickFeed = hasTick,
@@ -1875,6 +1881,11 @@ class ChartViewModel @Inject constructor(
                     candles = visibleCandles,
                     priceScale = priceScale
                 )
+                val whalePivotAnalysis = WhalePivotDeltaFlipEngine.evaluate(
+                    candles = visibleCandles,
+                    footprintBars = mergedFootprints,
+                    segment = segment
+                )
                 val isEstimated = mergedFootprints.any { it.isAggressorEstimated } ||
                     deltaCvd.any { it.isEstimated }
                 OrderflowComputed(
@@ -1883,6 +1894,7 @@ class ChartViewModel @Inject constructor(
                     volumeProfile = volumeProfile,
                     marketProfile = marketProfile,
                     powerTrades = powerTrades,
+                    whalePivotAnalysis = whalePivotAnalysis,
                     isEstimated = isEstimated
                 )
             }.getOrDefault(OrderflowComputed())

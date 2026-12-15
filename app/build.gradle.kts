@@ -75,6 +75,8 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    aidl = false
+    shaders = false
   }
   testOptions {
     unitTests {
@@ -97,6 +99,17 @@ android {
       "AndroidGradlePluginVersion",
       "NewerVersionAvailable"
     )
+  }
+}
+
+composeCompiler {
+  includeSourceInformation.set(false)
+  includeTraceMarkers.set(false)
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+  compilerOptions {
+    freeCompilerArgs.add("-Xbackend-threads=4")
   }
 }
 
@@ -127,7 +140,7 @@ dependencies {
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
-  implementation(libs.androidx.compose.ui.tooling.preview)
+  // implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
@@ -171,8 +184,8 @@ dependencies {
   androidTestImplementation(libs.androidx.espresso.core)
   androidTestImplementation(libs.androidx.junit)
   androidTestImplementation(libs.androidx.runner)
-  debugImplementation(libs.androidx.compose.ui.test.manifest)
-  debugImplementation(libs.androidx.compose.ui.tooling)
+  // debugImplementation(libs.androidx.compose.ui.test.manifest)
+  // debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.hilt.compiler)
   "ksp"(libs.androidx.hilt.compiler)

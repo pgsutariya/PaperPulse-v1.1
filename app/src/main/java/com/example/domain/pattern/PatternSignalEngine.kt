@@ -238,7 +238,10 @@ class PatternSignalEngine(
             DragonflyDojiDetector(),
             GravestoneDojiDetector(),
             // Pradip-Universal Auto-Adaptive Liquidity Delta + HTF Overlay [India/MCX/Crypto/Forex] v6.
-            LiquidityDeltaPatternDetector()
+            LiquidityDeltaPatternDetector(),
+            // Volume Footprint Whale Pivot Model (Absorption + Whale Aggression + Delta Flip) & Delta Flip.
+            WhalePivotPatternDetector(),
+            DeltaFlipPatternDetector()
         )
     }
 }

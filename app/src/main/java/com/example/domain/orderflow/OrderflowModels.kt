@@ -3,6 +3,7 @@ package com.example.domain.orderflow
 import com.example.domain.depth.DepthCapability
 import com.example.domain.depth.DepthSnapshot
 import com.example.domain.model.MarketSegment
+import com.example.domain.signal.Timeframe
 import kotlinx.coroutines.flow.StateFlow
 import java.math.BigDecimal
 
@@ -257,11 +258,14 @@ data class CotAvailability(
  * Aggregated Phase 2 Orderflow state consumed by the dedicated Chart Orderflow panel.
  */
 data class OrderflowSnapshot(
+    val symbol: String = "",
+    val timeframe: Timeframe = Timeframe.M5,
     val footprintBars: List<FootprintBar> = emptyList(),
     val deltaCvdSeries: List<DeltaCvdPoint> = emptyList(),
     val volumeProfile: VolumeProfileResult = VolumeProfileResult.EMPTY,
     val marketProfile: MarketProfileResult = MarketProfileResult.EMPTY,
     val powerTrades: List<PowerTradeBar> = emptyList(),
+    val whalePivotAnalysis: WhalePivotAnalysis = WhalePivotAnalysis.EMPTY,
     val depthCapability: DepthCapability = DepthCapability.NONE,
     val depthSnapshot: DepthSnapshot? = null,
     val hasTickFeed: Boolean = false,

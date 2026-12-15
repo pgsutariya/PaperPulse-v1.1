@@ -3,6 +3,7 @@ package com.example.di
 import android.content.Context
 import android.util.Log
 import androidx.room.Room
+import com.example.data.feed.live.Ipv4PreferredDns
 import com.example.data.feed.live.createLiveWebSocketOkHttpClient
 import com.example.data.local.AccountDao
 import com.example.data.local.InstrumentDao
@@ -55,9 +56,12 @@ object AppModule {
     @Singleton
     fun provideOkHttpClient(): OkHttpClient {
         return OkHttpClient.Builder()
-            .pingInterval(20, TimeUnit.SECONDS)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .dns(Ipv4PreferredDns)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 

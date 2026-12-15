@@ -21,6 +21,7 @@ import com.example.domain.chart.LiquidityProfilerMarket
 import com.example.domain.model.Instrument
 import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.PatternType
+import com.example.domain.pattern.WhaleOrderflowDetectorShared
 import com.example.domain.options.OptionChainEligibility
 import com.example.domain.score.ChainSetupScope
 import com.example.domain.score.LiqDeltaSetupScope
@@ -28,6 +29,7 @@ import com.example.domain.score.SetupBoard
 import com.example.domain.score.SetupStatus
 import com.example.domain.score.SetupTier
 import com.example.domain.score.SetupTracker
+import com.example.domain.score.WhaleFootprintSetupScope
 import com.example.domain.analysis.AstroCalendarEvent
 import com.example.domain.analysis.AstroCycleSnapshot
 import com.example.domain.analysis.AstroEventCalendarEngine
@@ -94,6 +96,7 @@ enum class SignalsTab(val label: String) {
     QUANT_GROWTHVISTA("Quant & Growthvista"),
     SETUPS("Setups"),
     LIQ_DELTA_HTF("Liq Delta HTF"),
+    WHALE_FOOTPRINT("Whale / Delta"),
     SCANNER("Scanner"),
     SAVED("Saved"),
     HISTORY("Performance"),
@@ -162,7 +165,8 @@ data class SignalsUiState(
     val audioEngineStatus: String = "Web Audio API Ready",
     val alertScanner: AlertScannerUiState = AlertScannerUiState(),
     val amdPocTab: AmdPocSignalsTabState = AmdPocSignalsTabState(),
-    val liqDeltaTab: LiquidityDeltaSignalsTabState = LiquidityDeltaSignalsTabState()
+    val liqDeltaTab: LiquidityDeltaSignalsTabState = LiquidityDeltaSignalsTabState(),
+    val whaleFootprintTab: WhaleFootprintSignalsTabState = WhaleFootprintSignalsTabState()
 )
 
 @HiltViewModel
@@ -201,10 +205,15 @@ class SignalsViewModel @Inject constructor(
     private val _liqDeltaHtfOnly = MutableStateFlow(false)
     private val _isScanningLiqDelta = MutableStateFlow(false)
     private val _liqDeltaLastScannedLabel = MutableStateFlow("")
+    private val _whaleSubTab = MutableStateFlow(PatternSetupsSubTab.SIGNALS)
+    private val _whaleFilter = MutableStateFlow(WhaleFootprintFilter.ALL)
+    private val _isScanningWhale = MutableStateFlow(false)
+    private val _whaleLastScannedLabel = MutableStateFlow("")
     @Volatile
     private var cachedInstruments: List<com.example.domain.model.Instrument> = emptyList()
     private val promotedPatternBreakEvenIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val promotedLiqDeltaBreakEvenIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val promotedWhaleBreakEvenIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     init {
         // Real-time Volatility & Strategy Backtester updater driven by live candles and active calibration
@@ -307,9 +316,11 @@ class SignalsViewModel @Inject constructor(
         _patternSubTab,
         signalRepository.instrumentsFlow
     ) { open, closed, scores, subTab, liveInstruments ->
-        // Strictly exclude option-chain setups (Data Dash) and Liquidity Delta + HTF setups (Liq Delta HTF tab).
+        // Strictly exclude option-chain (Data Dash), Liquidity Delta + HTF, and Whale Footprint setups.
         val rawPatternOpen = open.filter {
-            !ChainSetupScope.isChainSetup(it) && !LiqDeltaSetupScope.isLiqDeltaSetup(it)
+            !ChainSetupScope.isChainSetup(it) &&
+                !LiqDeltaSetupScope.isLiqDeltaSetup(it) &&
+                !WhaleFootprintSetupScope.isWhaleFootprintSetup(it)
         }
         val quotesMap = liveInstruments.associateBy { it.symbol.uppercase(java.util.Locale.US) }
 
@@ -350,7 +361,11 @@ class SignalsViewModel @Inject constructor(
 
         val patternOpen = SetupBoard.openOrdered(rawPatternOpen)
         val patternClosed = SetupBoard.journalOrdered(
-            closed.filter { !ChainSetupScope.isChainSetup(it) && !LiqDeltaSetupScope.isLiqDeltaSetup(it) }
+            closed.filter {
+                !ChainSetupScope.isChainSetup(it) &&
+                    !LiqDeltaSetupScope.isLiqDeltaSetup(it) &&
+                    !WhaleFootprintSetupScope.isWhaleFootprintSetup(it)
+            }
         )
         val tierRows = SetupBoard.tierRows(patternOpen, patternClosed)
             .filter { it.tier != SetupTier.SNIPER && it.tier != SetupTier.HERO_ZERO }
@@ -457,6 +472,94 @@ class SignalsViewModel @Inject constructor(
         )
     }
 
+    private val whaleTrackerFlow = combine(
+        setupTrackerRepository.openSetups,
+        setupTrackerRepository.closedSetups,
+        optionScoreService.scores,
+        _whaleSubTab,
+        signalRepository.instrumentsFlow
+    ) { open, closed, scores, subTab, liveInstruments ->
+        val rawWhaleOpen = open.filter { WhaleFootprintSetupScope.isWhaleFootprintSetup(it) }
+        val quotesMap = liveInstruments.associateBy { it.symbol.uppercase(java.util.Locale.US) }
+
+        for (rawSetup in rawWhaleOpen) {
+            val displaySym = WhaleFootprintSetupScope.displaySymbol(rawSetup.symbol)
+            val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(displaySym)
+                ?: displaySym.uppercase(java.util.Locale.US)
+            val livePrice = resolveLiveInstrument(displaySym, quotesMap, underlying)?.ltp?.toDouble()
+            if (livePrice == null || livePrice <= 0.0) continue
+
+            val pastT1WhileActive = rawSetup.status == SetupStatus.ACTIVE &&
+                rawSetup.direction * (livePrice - rawSetup.target1) >= 0.0
+            if (rawSetup.status == SetupStatus.AT_T1 || rawSetup.status == SetupStatus.AT_T2 || pastT1WhileActive) {
+                val trailed = SetupTracker.trailedStopAfterT1(rawSetup, livePrice)
+                if (rawSetup.direction * (trailed - rawSetup.stop) > 1e-6) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            setupTrackerRepository.trailStopAfterT1IfEligible(rawSetup, livePrice)
+                        }
+                    }
+                }
+            } else if (rawSetup.status == SetupStatus.ACTIVE &&
+                rawSetup.breakEvenAtMillis == null &&
+                !promotedWhaleBreakEvenIds.contains(rawSetup.id) &&
+                SetupsViewModel.isLiveBreakEvenReached(rawSetup, livePrice)
+            ) {
+                if (promotedWhaleBreakEvenIds.add(rawSetup.id)) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            setupTrackerRepository.promoteStopToCostIfEligible(rawSetup, livePrice)
+                        }.onFailure {
+                            promotedWhaleBreakEvenIds.remove(rawSetup.id)
+                        }
+                    }
+                }
+            }
+        }
+
+        val whaleOpen = SetupBoard.openOrdered(rawWhaleOpen.map { WhaleFootprintSetupScope.normalizeForDisplay(it) })
+        val whaleClosed = SetupBoard.journalOrdered(
+            closed.filter { WhaleFootprintSetupScope.isWhaleFootprintSetup(it) }
+                .map { WhaleFootprintSetupScope.normalizeForDisplay(it) }
+        )
+        val tierRows = SetupBoard.tierRows(whaleOpen, whaleClosed)
+            .filter { it.tier != SetupTier.SNIPER && it.tier != SetupTier.HERO_ZERO }
+        PatternSetupsTrackerUiState(
+            selectedSubTab = subTab,
+            open = whaleOpen,
+            journal = whaleClosed,
+            tierRows = tierRows,
+            summary = SetupBoard.summary(whaleOpen, whaleClosed),
+            performance = computePatternSetupsPerformance(whaleClosed),
+            chainScoresByUnderlying = scores.associateBy { it.underlying.uppercase(java.util.Locale.US) }
+        )
+    }
+
+    private val whaleFootprintSignalsFlow = combine(
+        patternSignalService.signals,
+        _whaleFilter,
+        _isScanningWhale,
+        patternSignalService.lastSkippedReason,
+        _whaleLastScannedLabel,
+        whaleTrackerFlow
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val allSignals = values[0] as List<PatternSignal>
+        val filter = values[1] as WhaleFootprintFilter
+        val scanning = values[2] as Boolean
+        val skipped = values[3] as String?
+        val lastLabel = values[4] as String
+        val tracker = values[5] as PatternSetupsTrackerUiState
+        WhaleFootprintSignalsTabState(
+            setups = allSignals.filter { WhaleOrderflowDetectorShared.isWhaleOrDeltaFlip(it.patternType) },
+            filter = filter,
+            isScanning = scanning,
+            feedSkippedReason = skipped,
+            lastScannedLabel = lastLabel,
+            tracker = tracker
+        )
+    }
+
     private val patternSetupsFlow = combine(
         patternSignalService.signals,
         _selectedPatternFilter,
@@ -538,7 +641,8 @@ class SignalsViewModel @Inject constructor(
         alertScannerFlow,
         amdPocFlow,
         signalRepository.instrumentsFlow,
-        liqDeltaSignalsFlow
+        liqDeltaSignalsFlow,
+        whaleFootprintSignalsFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val active = values[0] as List<SignalUiItem>
@@ -556,6 +660,7 @@ class SignalsViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val liveInstruments = values[9] as List<Instrument>
         val liqDeltaState = values[10] as LiquidityDeltaSignalsTabState
+        val whaleFootprintState = values[11] as WhaleFootprintSignalsTabState
         val quotesMap = liveInstruments.associateBy { it.symbol.uppercase(java.util.Locale.US) }
 
         val (records, stats, historySubTab) = historyTriple
@@ -576,7 +681,7 @@ class SignalsViewModel @Inject constructor(
             SignalsTab.ACTIVE -> active
             SignalsTab.QUANT_GROWTHVISTA -> quantGrowthvistaItems
             SignalsTab.SAVED -> saved
-            SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.LIQ_DELTA_HTF, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
+            SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
         }
         val preRsiSignals = source.filter { item ->
             val sig = item.signal
@@ -745,7 +850,8 @@ class SignalsViewModel @Inject constructor(
             audioEngineStatus = meta.audioEngineStatus,
             alertScanner = alertScannerState,
             amdPocTab = amdPocState,
-            liqDeltaTab = liqDeltaState
+            liqDeltaTab = liqDeltaState,
+            whaleFootprintTab = whaleFootprintState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -769,6 +875,12 @@ class SignalsViewModel @Inject constructor(
                     runCatching { scheduledScanRunner.syncLiveTrackerNow() }
                 }
                 if (uiState.value.liqDeltaTab.setups.isEmpty()) scanLiqDeltaSetups()
+            }
+            SignalsTab.WHALE_FOOTPRINT -> {
+                viewModelScope.launch(Dispatchers.Default) {
+                    runCatching { scheduledScanRunner.syncLiveTrackerNow() }
+                }
+                if (uiState.value.whaleFootprintTab.setups.isEmpty()) scanWhaleFootprintSetups()
             }
             SignalsTab.AMD_POC ->
                 if (_amdPocItems.value.isEmpty()) scanAmdPocSetups(forceHistoryFetch = true)
@@ -796,6 +908,17 @@ class SignalsViewModel @Inject constructor(
 
     fun toggleLiqDeltaHtfOnly() {
         _liqDeltaHtfOnly.update { !it }
+    }
+
+    fun setWhaleFootprintSubTab(subTab: PatternSetupsSubTab) {
+        _whaleSubTab.value = subTab
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { scheduledScanRunner.syncLiveTrackerNow() }
+        }
+    }
+
+    fun setWhaleFootprintFilter(filter: WhaleFootprintFilter) {
+        _whaleFilter.value = filter
     }
 
     fun updateAudioCueSettings(updated: AudioCueSettings) {
@@ -1149,6 +1272,63 @@ class SignalsViewModel @Inject constructor(
                 _liqDeltaLastScannedLabel.value = "${MarketClock.formatIstShortTime(System.currentTimeMillis())} IST"
             } finally {
                 _isScanningLiqDelta.value = false
+            }
+        }
+    }
+
+    fun scanWhaleFootprintSetups() {
+        if (_isScanningWhale.value) return
+        viewModelScope.launch {
+            _isScanningWhale.value = true
+            try {
+                val nowMs = System.currentTimeMillis()
+                val allInstruments = signalRepository.instrumentsFlow.first()
+                cachedInstruments = allInstruments
+                val prioritySymbols = listOf(
+                    "NIFTY", "NIFTY 50", "BANKNIFTY", "SENSEX", "FINNIFTY",
+                    "GOLD", "GOLDM", "SILVER", "SILVERM", "CRUDEOIL", "NATURALGAS", "COPPER",
+                    "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT",
+                    "EURUSD", "GBPUSD", "USDJPY", "USDINR",
+                    "RELIANCE", "HDFCBANK", "TCS", "ICICIBANK", "INFY", "SBIN", "TATAMOTORS"
+                )
+                val priorityIdx = prioritySymbols.withIndex().associate { it.value to it.index }
+                val openTargets = allInstruments
+                    .filter { MarketClock.isExchangeOpenForSignals(it.segment, nowMs) }
+                    .ifEmpty { allInstruments }
+                    .sortedWith(
+                        compareBy<Instrument> { priorityIdx[it.symbol.uppercase(java.util.Locale.US)] ?: Int.MAX_VALUE }
+                            .thenBy { it.symbol }
+                    )
+                    .take(32)
+                val scanTimeframes = listOf(
+                    Timeframe.M5,
+                    Timeframe.M15,
+                    Timeframe.M30,
+                    Timeframe.H1,
+                    Timeframe.H4,
+                    Timeframe.D1
+                )
+                withContext(Dispatchers.Default) {
+                    for (inst in openTargets) {
+                        for (tf in scanTimeframes) {
+                            if (signalRepository.getRecentCandles(inst.symbol, tf).size < 30) {
+                                runCatching { signalRepository.loadHistory(inst.symbol, tf, force = false) }
+                            }
+                            runCatching {
+                                patternSignalService.evaluateClosedHistory(
+                                    symbol = inst.symbol,
+                                    segment = inst.segment,
+                                    timeframe = tf,
+                                    nowMillis = nowMs
+                                )
+                            }
+                        }
+                    }
+                    runCatching { scheduledScanRunner.syncLiveTrackerNow(System.currentTimeMillis()) }
+                }
+                _whaleLastScannedLabel.value = "${MarketClock.formatIstShortTime(System.currentTimeMillis())} IST"
+            } finally {
+                _isScanningWhale.value = false
             }
         }
     }

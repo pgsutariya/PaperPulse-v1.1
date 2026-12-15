@@ -420,8 +420,8 @@ class OptionScoreService @Inject constructor(
 
         const val SAMPLE_RETENTION_DAYS = 7L
 
-        private const val SCRIP_MASTER_PRELOAD_TIMEOUT_MS = 45_000L
-        private const val PER_CHAIN_TIMEOUT_MS = 22_000L
+        private const val SCRIP_MASTER_PRELOAD_TIMEOUT_MS = 25_000L
+        private const val PER_CHAIN_TIMEOUT_MS = 14_000L
         private const val MAX_CONSECUTIVE_SYSTEMIC_FAILURES = 2
 
         /**

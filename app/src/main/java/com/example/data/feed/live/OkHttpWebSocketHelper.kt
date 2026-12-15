@@ -22,6 +22,8 @@ import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.SocketFactory
 
 /**
@@ -69,9 +71,11 @@ fun createLiveWebSocketOkHttpClient(): OkHttpClient {
     return OkHttpClient.Builder()
         .dns(Ipv4PreferredDns)
         .socketFactory(KeepAliveSocketFactory())
-        .pingInterval(25, TimeUnit.SECONDS)
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 }
 
@@ -89,11 +93,15 @@ sealed interface WebSocketEvent {
 
 /**
  * CallbackFlow bridge for OkHttp WebSocket events using channel.trySend on OkHttp's thread.
+ * Includes a mobile-safe handshake timeout and optional stale-socket watchdog so silent
+ * half-open cellular/Wi-Fi NAT drops force-reconnect immediately instead of hanging.
  */
 fun OkHttpClient.webSocketEventsFlow(
     requestProvider: suspend () -> Request,
     appPingIntervalMs: Long? = null,
-    appPingPayload: String? = null
+    appPingPayload: String? = null,
+    handshakeTimeoutMs: Long = 12_000L,
+    staleTimeoutMs: Long? = null
 ): Flow<WebSocketEvent> = callbackFlow {
     val request = try {
         requestProvider()
@@ -103,16 +111,23 @@ fun OkHttpClient.webSocketEventsFlow(
         return@callbackFlow
     }
 
+    val opened = AtomicBoolean(false)
+    val lastActivityMs = AtomicLong(System.currentTimeMillis())
+
     val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            opened.set(true)
+            lastActivityMs.set(System.currentTimeMillis())
             trySend(WebSocketEvent.Open(webSocket))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            lastActivityMs.set(System.currentTimeMillis())
             trySend(WebSocketEvent.TextMessage(text))
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            lastActivityMs.set(System.currentTimeMillis())
             trySend(WebSocketEvent.BinaryMessage(bytes))
         }
 
@@ -137,17 +152,68 @@ fun OkHttpClient.webSocketEventsFlow(
 
     val activeSocket = newWebSocket(request, listener)
 
+    val handshakeWatchdog = if (handshakeTimeoutMs > 0L) {
+        launch(Dispatchers.IO) {
+            delay(handshakeTimeoutMs)
+            if (!opened.get()) {
+                activeSocket.cancel()
+                trySend(
+                    WebSocketEvent.Failure(
+                        java.net.SocketTimeoutException("WebSocket handshake timed out after ${handshakeTimeoutMs / 1000}s"),
+                        null
+                    )
+                )
+                close()
+            }
+        }
+    } else null
+
     val pingJob = if (appPingIntervalMs != null && appPingPayload != null) {
         launch(Dispatchers.IO) {
             while (isActive) {
                 delay(appPingIntervalMs)
-                activeSocket.send(appPingPayload)
+                if (opened.get()) {
+                    val sent = activeSocket.send(appPingPayload)
+                    if (!sent) {
+                        activeSocket.cancel()
+                        trySend(
+                            WebSocketEvent.Failure(
+                                java.io.IOException("WebSocket heartbeat send failed"),
+                                null
+                            )
+                        )
+                        close()
+                        break
+                    }
+                }
+            }
+        }
+    } else null
+
+    val staleWatchdog = if (staleTimeoutMs != null && staleTimeoutMs > 0L) {
+        launch(Dispatchers.IO) {
+            val checkInterval = (staleTimeoutMs / 3L).coerceIn(5_000L, 15_000L)
+            while (isActive) {
+                delay(checkInterval)
+                if (opened.get() && (System.currentTimeMillis() - lastActivityMs.get()) >= staleTimeoutMs) {
+                    activeSocket.cancel()
+                    trySend(
+                        WebSocketEvent.Failure(
+                            java.net.SocketTimeoutException("Silent WebSocket stall (${staleTimeoutMs / 1000}s without frames/pong)"),
+                            null
+                        )
+                    )
+                    close()
+                    break
+                }
             }
         }
     } else null
 
     awaitClose {
+        handshakeWatchdog?.cancel()
         pingJob?.cancel()
+        staleWatchdog?.cancel()
         activeSocket.close(1000, "Flow closed")
     }
 }
@@ -161,6 +227,8 @@ fun reconnectingWebSocketFlow(
     requestProvider: suspend () -> Request,
     appPingIntervalMs: Long? = null,
     appPingPayload: String? = null,
+    handshakeTimeoutMs: Long = 12_000L,
+    staleTimeoutMs: Long? = null,
     onFailure: ((WebSocketEvent.Failure) -> Unit)? = null,
     onStatusChange: (LiveConnectionStatus, String) -> Unit
 ): Flow<WebSocketEvent> = flow {
@@ -181,7 +249,13 @@ fun reconnectingWebSocketFlow(
         var failed = false
         var failureReason = "Connection closed"
 
-        client.webSocketEventsFlow(requestProvider, appPingIntervalMs, appPingPayload).collect { event ->
+        client.webSocketEventsFlow(
+            requestProvider = requestProvider,
+            appPingIntervalMs = appPingIntervalMs,
+            appPingPayload = appPingPayload,
+            handshakeTimeoutMs = handshakeTimeoutMs,
+            staleTimeoutMs = staleTimeoutMs
+        ).collect { event ->
             when (event) {
                 is WebSocketEvent.Open -> {
                     connectedInAttempt = true
