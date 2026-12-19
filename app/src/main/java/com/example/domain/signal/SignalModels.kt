@@ -122,7 +122,8 @@ enum class SignalStrategy(val label: String, val shortLabel: String) {
     ASTRO_CYCLE("Astro Cycle + Price Action Confluence", "ASTRO"),
     AMD_POC_RETEST("AMD + FRVP POC Retest + Delta", "AMD POC"),
     DS_ZONE_RETEST("D/S Zone Retest (fresh zone + MTFA)", "DS ZONE"),
-    MTFA_SETUP("MTFA Strong Setup (location + trend + zone)", "MTFA");
+    MTFA_SETUP("MTFA Strong Setup (location + trend + zone)", "MTFA"),
+    OTE_FIB_ENGULFING("OTE Fib 5m (0.618–0.79) + Engulfing", "OTE FIB");
 
     /** Suggested paper-trading product for this strategy family. */
     val prefersCarryForward: Boolean

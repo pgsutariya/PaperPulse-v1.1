@@ -103,6 +103,35 @@ object WhaleFootprintSetupScope {
         }
 }
 
+/**
+ * Isolates **Option Scalper** (`VWAP + 9/21 EMA + RSI(5)` & `11 EMA + Pivot Reaction`) setups
+ * inside [SetupTracker] so they have their own clean Armed / Active / Journal / Accuracy lifecycle
+ * in `Signals -> Option Scalper` without requiring a Room schema migration.
+ */
+object OptionScalpSetupScope {
+    const val PREFIX = "OPTSCALP:"
+
+    fun trackerKey(symbol: String): String =
+        "$PREFIX${symbol.trim().uppercase(Locale.US)}"
+
+    fun isOptionScalpSetup(setup: TrackedSetup): Boolean =
+        setup.symbol.startsWith(PREFIX, ignoreCase = true)
+
+    fun displaySymbol(rawSymbol: String): String =
+        if (rawSymbol.startsWith(PREFIX, ignoreCase = true)) {
+            rawSymbol.substring(PREFIX.length)
+        } else {
+            rawSymbol
+        }
+
+    fun normalizeForDisplay(setup: TrackedSetup): TrackedSetup =
+        if (setup.symbol.startsWith(PREFIX, ignoreCase = true)) {
+            setup.copy(symbol = displaySymbol(setup.symbol))
+        } else {
+            setup
+        }
+}
+
 /** How an option-chain read aligns with a trade or F&O structure direction. */
 enum class ConfluenceAlignment(val label: String) {
     AGREES("Chain Agrees"),

@@ -605,6 +605,7 @@ class SignalRepository @Inject constructor(
     private suspend fun archiveAndPruneExpired(nowMillis: Long, force: Boolean = false) {
         if (!force && nowMillis - lastPruneMillis < PRUNE_INTERVAL_MS) return
         lastPruneMillis = nowMillis
+        dismissedSignatures.entries.removeIf { (_, ts) -> nowMillis - ts >= DISMISS_COOLDOWN_MS }
         val expired = signalDao.getExpired(nowMillis)
         for (entity in expired) {
             if (entity.userStatus != "DISMISSED") {
@@ -754,6 +755,9 @@ class SignalRepository @Inject constructor(
             }
         }
     }
+
+    fun getCandlesByTimeframe(symbol: String): Map<Timeframe, List<com.example.domain.signal.Candle>> =
+        candleAggregator.getCandles(symbol, includeInProgress = false)
 
     suspend fun getInstrumentSnapshot(symbol: String): Instrument? {
         return instrumentCache[symbol] ?: instrumentDao.getBySymbol(symbol)?.toDomain()?.also {

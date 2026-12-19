@@ -55,7 +55,12 @@ import com.example.domain.pattern.PatternSignal
 import com.example.domain.pattern.PatternType
 import com.example.domain.pattern.TradeSide
 import com.example.domain.score.ChainConfluenceEvaluator
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.FilterChip
+import com.example.domain.signal.MtfConfluenceResult
 import com.example.domain.signal.SignalStopManager
+import com.example.domain.strategy.AutoPaperTradeConfig
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.SignalLivePriceHeader
 import com.example.ui.components.SignalProgressMath
@@ -82,6 +87,14 @@ fun PatternSetupsTab(
     onPrepareOrder: (PatternSignal, Boolean) -> Unit,
     onOpenChart: (symbol: String, timeframe: String) -> Unit,
     modifier: Modifier = Modifier,
+    mtfConfluenceByKey: Map<String, MtfConfluenceResult> = emptyMap(),
+    quickRiskQtyByKey: Map<String, Int> = emptyMap(),
+    strictMtfConfluence: Boolean = false,
+    onToggleStrictMtf: (Boolean) -> Unit = {},
+    autoPaperTradeConfig: AutoPaperTradeConfig = AutoPaperTradeConfig.DEFAULT,
+    autoTradeStatus: String? = null,
+    onOpenAutoTradeSettings: () -> Unit = {},
+    onQuickRiskOrder: (PatternSignal) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(bottom = 24.dp),
     headerContent: LazyListScope.() -> Unit = {}
 ) {
@@ -126,7 +139,7 @@ fun PatternSetupsTab(
                         )
                         Column {
                             Text(
-                                text = "Closed-Bar Pattern Setups (KL • CZC • Block)",
+                                text = "Closed-Bar Setups (KL • CZC • Block • OTE Fib 5m)",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
                             )
@@ -157,6 +170,47 @@ fun PatternSetupsTab(
                         Spacer(Modifier.size(4.dp))
                         Text(if (isScanning) "Scanning" else "Scan")
                     }
+                }
+            }
+        }
+
+        // Strict MTF Confluence + Auto Paper-Trade controls
+        item(key = "pattern_setups_controls_row") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = strictMtfConfluence,
+                    onClick = { onToggleStrictMtf(!strictMtfConfluence) },
+                    label = { Text(if (strictMtfConfluence) "Strict MTF: ON (15m+1H)" else "Strict MTF: OFF") },
+                    modifier = Modifier.testTag("pattern_strict_mtf_chip")
+                )
+                FilterChip(
+                    selected = autoPaperTradeConfig.enabled,
+                    onClick = onOpenAutoTradeSettings,
+                    label = {
+                        Text(
+                            if (autoPaperTradeConfig.enabled) {
+                                "Auto Trade: ON (${autoPaperTradeConfig.minConfidenceScore}%+)"
+                            } else {
+                                "Auto Paper-Trade: OFF"
+                            }
+                        )
+                    },
+                    modifier = Modifier.testTag("pattern_auto_trade_chip")
+                )
+                if (!autoTradeStatus.isNullOrBlank()) {
+                    Text(
+                        text = autoTradeStatus,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -227,7 +281,7 @@ fun PatternSetupsTab(
                             EmptyStatePanel(
                                 icon = Icons.Rounded.AutoGraph,
                                 title = "No Closed-Bar Setups Yet",
-                                subtitle = "KL 30m, CZC, and 30m Order Block setups appear automatically when live or simulated candles close. Tap Scan to evaluate current closed history."
+                                subtitle = "KL 30m, CZC, Order Block, and 5m OTE Fib (0.618–0.79) + Engulfing setups appear automatically when candles close. Tap Scan to evaluate current closed history."
                             )
                             Button(
                                 onClick = onScanClosedBars,
@@ -248,6 +302,9 @@ fun PatternSetupsTab(
                             setup = setup,
                             liveInstrument = resolveLiveInstrument(setup.symbol, quotesBySymbol, underlying),
                             chainScore = trackerState.chainScoresByUnderlying[underlying.uppercase(Locale.US)],
+                            mtfResult = mtfConfluenceByKey["setup:${setup.id}"],
+                            quickRiskQty = quickRiskQtyByKey["setup:${setup.id}"] ?: 0,
+                            onQuickRiskOrder = { onQuickRiskOrder(setup) },
                             onPrepareOrder = onPrepareOrder,
                             onOpenChart = { onOpenChart(setup.symbol, setup.timeframe.name) }
                         )
@@ -370,6 +427,9 @@ private fun PatternSetupCard(
     setup: PatternSignal,
     liveInstrument: Instrument?,
     chainScore: OptionScoreService.StoredScore?,
+    mtfResult: MtfConfluenceResult?,
+    quickRiskQty: Int,
+    onQuickRiskOrder: () -> Unit,
     onPrepareOrder: (PatternSignal, Boolean) -> Unit,
     onOpenChart: () -> Unit
 ) {
@@ -437,6 +497,7 @@ private fun PatternSetupCard(
         ?: "${setup.patternType.shortLabel} ${setup.side.name.lowercase(Locale.US)} setup"
     val extraBadge = buildString {
         append(stopState.statusBadge())
+        mtfResult?.let { append(" · ${it.label}") }
         if (setup.isSecondEntry) append(" · 2nd Entry")
     }
 
@@ -541,14 +602,15 @@ private fun PatternSetupCard(
 
             HorizontalDivider(color = tradingColors.border.copy(alpha = 0.6f))
 
-            // 5. Advisory action row: Chart + Pre-fill Order Ticket (T1 / T2)
+            // 5. Advisory action row: Chart + 1-Tap Risk Order + Ticket (T1) / T2
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
                     onClick = onOpenChart,
+                    contentPadding = PaddingValues(horizontal = 10.dp),
                     modifier = Modifier
                         .height(48.dp)
                         .testTag("setup_open_chart_${setup.id}")
@@ -558,26 +620,35 @@ private fun PatternSetupCard(
                         contentDescription = "Open Chart",
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(Modifier.size(4.dp))
-                    Text("Chart", maxLines = 1)
                 }
                 Button(
-                    onClick = { onPrepareOrder(setup, false) },
+                    onClick = onQuickRiskOrder,
                     colors = ButtonDefaults.buttonColors(containerColor = sideColor),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .testTag("setup_prefill_t1_${setup.id}")
+                        .testTag("setup_quick_order_${setup.id}")
                 ) {
                     Text(
-                        text = "Ticket (T1)",
+                        text = if (quickRiskQty > 0) "1-Tap ($quickRiskQty)" else "1-Tap Risk",
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 OutlinedButton(
+                    onClick = { onPrepareOrder(setup, false) },
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("setup_prefill_t1_${setup.id}")
+                ) {
+                    Text("Ticket", maxLines = 1)
+                }
+                OutlinedButton(
                     onClick = { onPrepareOrder(setup, true) },
+                    contentPadding = PaddingValues(horizontal = 10.dp),
                     modifier = Modifier
                         .height(48.dp)
                         .testTag("setup_prefill_t2_${setup.id}")

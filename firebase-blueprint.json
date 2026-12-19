@@ -1,0 +1,91 @@
+{
+  "databaseId": "ai-studio-android-paperpul-b608843a-a501-4eae-903f-5b0e7492478c",
+  "entities": {
+    "UserSyncAccount": {
+      "description": "Authenticated user's multi-account sync root profile.",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "activeAccountLabel": { "type": "string" },
+        "backupCount": { "type": "integer" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["uid", "email", "displayName", "activeAccountLabel", "updatedAt"]
+    },
+    "JournalBackupEntry": {
+      "description": "Cloud backup mirror of a closed PaperPulse trade journal record.",
+      "properties": {
+        "uid": { "type": "string" },
+        "entryId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "segment": { "type": "string" },
+        "instrumentType": { "type": "string" },
+        "side": { "type": "string" },
+        "productType": { "type": "string" },
+        "quantity": { "type": "integer" },
+        "lotSize": { "type": "integer" },
+        "entryPrice": { "type": "string" },
+        "exitPrice": { "type": "string" },
+        "grossPnl": { "type": "string" },
+        "charges": { "type": "string" },
+        "netPnl": { "type": "string" },
+        "exitReason": { "type": "string" },
+        "strategyTagsCsv": { "type": "string" },
+        "notes": { "type": "string" },
+        "openedAtMillis": { "type": "integer" },
+        "closedAtMillis": { "type": "integer" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": [
+        "uid",
+        "entryId",
+        "symbol",
+        "segment",
+        "side",
+        "quantity",
+        "entryPrice",
+        "exitPrice",
+        "netPnl",
+        "exitReason",
+        "closedAtMillis",
+        "updatedAt"
+      ]
+    },
+    "StrategySyncProfile": {
+      "description": "Synced trading calibration, daily risk guardrail, and auto-trade settings snapshot.",
+      "properties": {
+        "uid": { "type": "string" },
+        "profileName": { "type": "string" },
+        "calibrationJson": { "type": "string" },
+        "riskConfigJson": { "type": "string" },
+        "autoTradeJson": { "type": "string" },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": [
+        "uid",
+        "profileName",
+        "calibrationJson",
+        "riskConfigJson",
+        "autoTradeJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSyncAccount" },
+      "description": "Owner-only sync profile for the authenticated Google user."
+    },
+    "/users/{userId}/journal_backups/{entryId}": {
+      "schema": { "$ref": "#/entities/JournalBackupEntry" },
+      "description": "Owner-only closed trade journal backups for cross-device sync."
+    },
+    "/users/{userId}/strategy_profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/StrategySyncProfile" },
+      "description": "Owner-only strategy calibration, daily max-loss guardrail, and auto-trade profiles."
+    }
+  }
+}

@@ -195,7 +195,9 @@ class TradingLedgerService @Inject constructor(
                         statusReason = if (order.attachedTslEnabled) "Trailing SL Armed" else "Protective SL",
                         createdAtMillis = nowMillis,
                         updatedAtMillis = nowMillis,
-                        lotSize = instrument.lotSize
+                        lotSize = instrument.lotSize,
+                        strategyTag = order.strategyTag,
+                        bookId = order.bookId
                     )
                 )
             }
@@ -236,7 +238,9 @@ class TradingLedgerService @Inject constructor(
                         statusReason = if (order.attachedTrailingTargetEnabled) "Trailing Target Armed" else "Target Order",
                         createdAtMillis = nowMillis,
                         updatedAtMillis = nowMillis,
-                        lotSize = instrument.lotSize
+                        lotSize = instrument.lotSize,
+                        strategyTag = order.strategyTag,
+                        bookId = order.bookId
                     )
                 )
             }
@@ -284,7 +288,9 @@ class TradingLedgerService @Inject constructor(
                     expiresAtMillis = protectiveExpiryMillis,
                     openedAtMillis = nowMillis,
                     updatedAtMillis = nowMillis,
-                    lotSize = instrument.lotSize
+                    lotSize = instrument.lotSize,
+                    strategyTag = order.strategyTag,
+                    bookId = order.bookId
                 )
             )
 
@@ -485,7 +491,9 @@ class TradingLedgerService @Inject constructor(
                             sebiCharges = exitLegCharges.sebiCharges,
                             stampDuty = exitLegCharges.stampDuty,
                             gst = exitLegCharges.gst,
-                            totalCharges = exitLegCharges.total
+                            totalCharges = exitLegCharges.total,
+                            strategyTag = currentPos.strategyTag,
+                            bookId = currentPos.bookId
                         )
                     )
                 }
@@ -513,6 +521,13 @@ class TradingLedgerService @Inject constructor(
                 )
             }
 
+            val autoTags = currentPos.strategyTag
+                ?.trim()
+                ?.trimStart('#')
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { com.example.data.local.encodeTagsCsv(listOf(it)) }
+                ?: ""
+
             tradeJournalDao.insert(
                 TradeJournalEntity(
                     id = UUID.randomUUID().toString(),
@@ -537,7 +552,9 @@ class TradingLedgerService @Inject constructor(
                     exchangeCharges = roundTripCharges.exchangeCharges,
                     sebiCharges = roundTripCharges.sebiCharges,
                     stampDuty = roundTripCharges.stampDuty,
-                    gst = roundTripCharges.gst
+                    gst = roundTripCharges.gst,
+                    tagsCsv = autoTags,
+                    bookId = currentPos.bookId
                 )
             )
         }

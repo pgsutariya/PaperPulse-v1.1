@@ -58,6 +58,8 @@ object SignalStopManager {
         val progress: SignalStopProgress
     )
 
+    private const val MAX_MONOTONIC_CACHE_ENTRIES = 400
+
     private val monotonicCache = ConcurrentHashMap<String, MonotonicEntry>()
 
     fun removeMonotonic(key: String) {
@@ -66,6 +68,18 @@ object SignalStopManager {
 
     fun clearMonotonicCache() {
         monotonicCache.clear()
+    }
+
+    private fun pruneMonotonicCacheOverflow() {
+        val excess = monotonicCache.size - MAX_MONOTONIC_CACHE_ENTRIES
+        if (excess <= 0) return
+        val iter = monotonicCache.keys.iterator()
+        var removed = 0
+        while (iter.hasNext() && removed < excess + 32) {
+            iter.next()
+            iter.remove()
+            removed++
+        }
     }
 
     /**
@@ -133,6 +147,9 @@ object SignalStopManager {
                 isLong = isLong,
                 progress = computed
             )
+        }
+        if (monotonicCache.size > MAX_MONOTONIC_CACHE_ENTRIES) {
+            pruneMonotonicCacheOverflow()
         }
         return result ?: evaluateTick(
             entry = entry,

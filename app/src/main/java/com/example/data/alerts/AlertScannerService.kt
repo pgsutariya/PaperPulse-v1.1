@@ -16,6 +16,8 @@ import com.example.domain.depth.MarketDepthRepository
 import com.example.domain.model.MarketSegment
 import com.example.domain.orderflow.OrderflowTapeRepository
 import com.example.domain.pattern.PatternType
+import com.example.domain.signal.MtfConfluenceEvaluator
+import com.example.domain.signal.MtfConfluenceStatus
 import com.example.domain.signal.RsiScannerFilterConfig
 import com.example.domain.signal.Timeframe
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +55,7 @@ class AlertScannerService @Inject constructor(
     private val latestPatternsByKey = MutableStateFlow<Map<String, Set<PatternType>>>(emptyMap())
     private val _recentScanHits = MutableStateFlow<List<AlertEvent>>(emptyList())
     private val _rsiFilterConfig = MutableStateFlow(RsiScannerFilterConfig())
+    private val _strictMtfConfluence = MutableStateFlow(false)
 
     val rules: Flow<List<AlertRule>> = alertRepository.rules
     val events: Flow<List<AlertEvent>> = alertRepository.events
@@ -82,6 +85,10 @@ class AlertScannerService @Inject constructor(
         if (!config.enabled) {
             engine.resetRsiFilteredCount()
         }
+    }
+
+    fun updateStrictMtfConfluence(enabled: Boolean) {
+        _strictMtfConfluence.value = enabled
     }
 
     init {
@@ -197,8 +204,21 @@ class AlertScannerService @Inject constructor(
 
     private suspend fun persistAndSurface(hits: List<AlertEvent>) {
         if (hits.isEmpty()) return
+        val filteredHits = if (_strictMtfConfluence.value) {
+            hits.filter { hit ->
+                val candlesByTf = candleAggregator.getCandles(hit.symbol, includeInProgress = false)
+                val res = MtfConfluenceEvaluator.evaluateForSymbol(
+                    directionIsLong = hit.suggestedSide == com.example.domain.model.OrderSide.BUY,
+                    candlesByTimeframe = candlesByTf
+                )
+                res.status != MtfConfluenceStatus.COUNTER_TREND
+            }
+        } else {
+            hits
+        }
+        if (filteredHits.isEmpty()) return
         val rulesById = latestRules.value.associateBy { it.id }
-        hits.forEach { hit ->
+        filteredHits.forEach { hit ->
             alertRepository.recordEvent(hit)
             val rule = rulesById[hit.ruleId]
             val wantsNotification = rule == null ||
@@ -212,6 +232,6 @@ class AlertScannerService @Inject constructor(
                 }
             }
         }
-        _recentScanHits.value = (hits + _recentScanHits.value).take(100)
+        _recentScanHits.value = (filteredHits + _recentScanHits.value).take(100)
     }
 }

@@ -74,8 +74,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.CapitalTransaction
+import com.example.domain.model.CustomSquareOffConfig
 import com.example.domain.model.InstrumentType
 import com.example.domain.model.OrderSide
+import com.example.domain.model.PaperBook
 import com.example.domain.model.ProductType
 import com.example.domain.model.TrailMode
 import androidx.compose.foundation.verticalScroll
@@ -86,11 +88,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.ui.components.AiSecondOpinionCard
+import com.example.ui.components.ChallengeBookProgressCard
 import com.example.ui.components.CompactTrailingSlRowIndicator
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.FeedHealthBadge
 import com.example.ui.components.FeedLostWarningBanner
 import com.example.ui.components.InstrumentTypeBadge
+import com.example.ui.components.PaperBookFilterStrip
 import com.example.ui.components.SegmentBadge
 import com.example.ui.components.TrailingSlHeaderBadge
 import com.example.ui.components.TrailingSlStatus
@@ -269,7 +273,12 @@ fun PositionsScreen(
                     ) {
                         Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Simulate Intraday Square-Off (15:15 Eq/Fut • 15:40 Opt)", style = MaterialTheme.typography.labelMedium)
+                        val sqLabel = if (state.customSquareOffConfig.enabled) {
+                            "Simulate Square-Off (${state.customSquareOffConfig.formatEqLabel()} • ${state.customSquareOffConfig.formatOptLabel()})"
+                        } else {
+                            "Simulate Intraday Square-Off (15:15 Eq/Fut • 15:40 Opt)"
+                        }
+                        Text(sqLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -287,19 +296,55 @@ fun PositionsScreen(
             }
 
             if (state.items.isEmpty()) {
+                if (state.challengeProgress.tradeCount > 0 || state.selectedBookFilter == PaperBook.CHALLENGE) {
+                    PaperBookFilterStrip(
+                        selectedBook = state.selectedBookFilter,
+                        countsByBook = state.countsByBook,
+                        totalCount = 0,
+                        onSelectBook = viewModel::selectBookFilter
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    ChallengeBookProgressCard(progress = state.challengeProgress)
+                    Spacer(Modifier.height(8.dp))
+                }
                 EmptyStatePanel(
                     icon = Icons.Rounded.AccountBalanceWallet,
                     title = "No open positions",
                     subtitle = "Select an instrument from the Watchlist to open an Intraday or Carry Forward paper position."
                 )
             } else {
-                val activeTslCount = state.items.count { it.position.isTslEnabled && it.position.activeSlPrice != null }
+                val displayedItems = state.filteredItems
+                val activeTslCount = displayedItems.count { it.position.isTslEnabled && it.position.activeSlPrice != null }
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    item(key = "positions_book_filter_strip") {
+                        PaperBookFilterStrip(
+                            selectedBook = state.selectedBookFilter,
+                            countsByBook = state.countsByBook,
+                            totalCount = state.items.size,
+                            onSelectBook = viewModel::selectBookFilter
+                        )
+                    }
+
+                    if (state.selectedBookFilter == PaperBook.CHALLENGE ||
+                        (state.countsByBook[PaperBook.CHALLENGE] ?: 0) > 0 ||
+                        state.challengeProgress.tradeCount > 0
+                    ) {
+                        item(key = "positions_challenge_progress") {
+                            ChallengeBookProgressCard(progress = state.challengeProgress)
+                        }
+                    }
+
+                    if (state.portfolioGreeks.hasExposure) {
+                        item(key = "positions_portfolio_greeks") {
+                            PortfolioGreeksSummaryCard(greeks = state.portfolioGreeks)
+                        }
+                    }
+
                     item(key = "positions_view_toolbar") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -367,10 +412,18 @@ fun PositionsScreen(
                         )
                     }
 
-                    if (viewMode == PositionsViewMode.TABLE) {
+                    if (displayedItems.isEmpty()) {
+                        item(key = "positions_filtered_book_empty") {
+                            EmptyStatePanel(
+                                icon = Icons.Rounded.AccountBalanceWallet,
+                                title = "No open positions in ${state.selectedBookFilter?.label ?: "selected"} book",
+                                subtitle = "Switch to All Books or place a new trade tagged to this paper trading book."
+                            )
+                        }
+                    } else if (viewMode == PositionsViewMode.TABLE) {
                         item(key = "positions_table_surface") {
                             PositionsTableCard(
-                                items = state.items,
+                                items = displayedItems,
                                 expandedPositionId = expandedTablePositionId,
                                 editingPositionId = riskEditorDraft?.positionId,
                                 onToggleExpand = { id ->
@@ -380,19 +433,28 @@ fun PositionsScreen(
                                 onOpenDetail = onOpenDetail,
                                 onAverage = { averagingPositionId = it },
                                 onConvertToCarryForward = viewModel::convertToCarryForward,
-                                onExitMarket = viewModel::exitPosition
+                                onExitMarket = viewModel::exitPosition,
+                                onQuickTslUpdate = viewModel::quickUpdateInlineTsl,
+                                onPartialExit = viewModel::partialClosePosition
                             )
                         }
                     } else {
-                        items(state.items, key = { it.position.id }) { item ->
+                        items(displayedItems, key = { it.position.id }) { item ->
                             PositionCard(
                                 item = item,
                                 isEditing = riskEditorDraft?.positionId == item.position.id,
+                                customSquareOffConfig = state.customSquareOffConfig,
                                 onOpenRiskEditor = { viewModel.openRiskEditor(item.position.id) },
                                 onOpenDetail = { onOpenDetail(item.position.symbol) },
                                 onAverage = { averagingPositionId = item.position.id },
                                 onConvertToCarryForward = { viewModel.convertToCarryForward(item.position.id) },
-                                onExitMarket = { viewModel.exitPosition(item.position.id) }
+                                onExitMarket = { viewModel.exitPosition(item.position.id) },
+                                onQuickTslUpdate = { enabled, slPrice, trailPct ->
+                                    viewModel.quickUpdateInlineTsl(item.position.id, enabled, slPrice, trailPct)
+                                },
+                                onPartialExit = { closeQty ->
+                                    viewModel.partialClosePosition(item.position.id, closeQty)
+                                }
                             )
                         }
                     }
@@ -469,7 +531,9 @@ private fun PositionsTableCard(
     onOpenDetail: (String) -> Unit,
     onAverage: (String) -> Unit,
     onConvertToCarryForward: (String) -> Unit,
-    onExitMarket: (String) -> Unit
+    onExitMarket: (String) -> Unit,
+    onQuickTslUpdate: (positionId: String, enabled: Boolean, slPrice: BigDecimal?, trailPct: BigDecimal) -> Unit,
+    onPartialExit: (positionId: String, closeQuantity: Int) -> Unit
 ) {
     val tradingColors = LocalTradingColors.current
 
@@ -727,6 +791,14 @@ private fun PositionsTableCard(
                                     trailValue = pos.tslTrailValue
                                 )
                             }
+                            PositionInlineRiskControls(
+                                position = pos,
+                                liveLtp = item.ltp,
+                                onQuickTslUpdate = { enabled, slPrice, trailPct ->
+                                    onQuickTslUpdate(pos.id, enabled, slPrice, trailPct)
+                                },
+                                onPartialExit = { closeQty -> onPartialExit(pos.id, closeQty) }
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -797,11 +869,14 @@ private fun PositionsTableCard(
 private fun PositionCard(
     item: PositionWithLivePnl,
     isEditing: Boolean,
+    customSquareOffConfig: CustomSquareOffConfig,
     onOpenRiskEditor: () -> Unit,
     onOpenDetail: () -> Unit,
     onAverage: () -> Unit,
     onConvertToCarryForward: () -> Unit,
-    onExitMarket: () -> Unit
+    onExitMarket: () -> Unit,
+    onQuickTslUpdate: (enabled: Boolean, slPrice: BigDecimal?, trailPct: BigDecimal) -> Unit,
+    onPartialExit: (closeQuantity: Int) -> Unit
 ) {
     val pos = item.position
     val tradingColors = LocalTradingColors.current
@@ -881,7 +956,7 @@ private fun PositionCard(
                     )
                     if (pos.productType == ProductType.INTRADAY) {
                         Text(
-                            text = "Auto Square-Off: ${MarketClock.intradaySquareOffLabel(pos.segment, pos.instrumentType)}",
+                            text = "Auto Square-Off: ${MarketClock.intradaySquareOffLabel(pos.segment, pos.instrumentType, customSquareOffConfig)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = tradingColors.amber
                         )
@@ -987,6 +1062,13 @@ private fun PositionCard(
                     trailValue = pos.tslTrailValue
                 )
             }
+
+            PositionInlineRiskControls(
+                position = pos,
+                liveLtp = item.ltp,
+                onQuickTslUpdate = onQuickTslUpdate,
+                onPartialExit = onPartialExit
+            )
 
             // Action Buttons Row 1: Average (+Lots) & Edit SL/Tgt
             Row(

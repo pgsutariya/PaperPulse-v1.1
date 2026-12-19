@@ -144,6 +144,25 @@ interface AiMarketRepository {
         globalMarkets: List<GlobalMarketQuote>,
         fiiDii: FiiDiiDashboardData?
     ): Flow<AiUiState<String>>
+
+    fun streamPostTradeCoachReview(
+        account: AccountState,
+        journalEntries: List<TradeJournalEntry>,
+        focusFilterTag: String? = null
+    ): Flow<AiUiState<String>>
+
+    fun streamMorningTradePlan(
+        account: AccountState,
+        positions: List<Position>,
+        instruments: List<Instrument>,
+        activeSignals: List<TradeSignal>
+    ): Flow<AiUiState<String>>
+
+    fun streamEodDebrief(
+        account: AccountState,
+        positions: List<Position>,
+        journalEntries: List<TradeJournalEntry>
+    ): Flow<AiUiState<String>>
 }
 
 @Singleton
@@ -224,7 +243,10 @@ class FirebaseAiMarketRepository @Inject constructor(
     private fun resolveFirebaseModelName(requested: String): String {
         val clean = requested.trim()
         return when {
-            clean.isBlank() || clean.startsWith("gemini-2.") || clean.startsWith("gemini-1.") -> MODEL_NAME
+            clean.isBlank() ||
+                clean.startsWith("gemini-2.") ||
+                clean.startsWith("gemini-1.") ||
+                clean.equals("gemini-4-hydrogen", ignoreCase = true) -> MODEL_NAME
             else -> clean
         }
     }
@@ -865,6 +887,199 @@ class FirebaseAiMarketRepository @Inject constructor(
         }
     }
 
+    override fun streamPostTradeCoachReview(
+        account: AccountState,
+        journalEntries: List<TradeJournalEntry>,
+        focusFilterTag: String?
+    ): Flow<AiUiState<String>> = flow {
+        val cfg = aiConfigStore.getCurrent()
+        val sample = journalEntries.take(25)
+        if (sample.isEmpty()) {
+            emit(AiUiState.Error("Close at least 1 paper trade to generate an AI post-trade review."))
+            return@flow
+        }
+        val wins = sample.count { it.netPnl > BigDecimal.ZERO }
+        val totalCharges = sample.fold(BigDecimal.ZERO) { acc, e -> acc.add(e.charges) }
+        val netTotal = sample.fold(BigDecimal.ZERO) { acc, e -> acc.add(e.netPnl) }
+        val tradeLines = sample.joinToString("\n") { j ->
+            val tagsStr = if (j.tags.isEmpty()) "untagged" else j.tags.joinToString(",")
+            "- ${j.symbol} (${j.segment.label}) ${j.side.name} Qty=${j.quantity} Entry=${RiskMath.formatPrice(j.entryPrice, j.segment)} Exit=${RiskMath.formatPrice(j.exitPrice, j.segment)} Net=${RiskMath.formatSignedCurrency(j.netPnl, j.segment)} Reason=${j.exitReason.label} Tags=[$tagsStr] Note=${j.notes.take(60)}"
+        }
+        val prompt = buildString {
+            appendLine("Conduct a structured Post-Trade Coach Review of the trader's recent closed paper trades:")
+            appendLine("Scope: ${focusFilterTag?.let { "Strategy #$it" } ?: "All Strategies"} | Sample=${sample.size} trades | Wins=$wins/${sample.size}")
+            appendLine("India Wallet Capital=${RiskMath.formatPortfolioInr(account.virtualCapital)} | Crypto Capital=${RiskMath.formatPortfolioUsd(account.cryptoVirtualCapital)}")
+            appendLine("Sample Combined Net (raw sum)=${netTotal.toPlainString()} | Total Charges=${totalCharges.toPlainString()}")
+            appendLine("Closed Trades:\n$tradeLines")
+            appendLine()
+            appendLine("Provide a crisp, actionable review with 4 short sections:")
+            appendLine("1. Setup & Strategy Edge: Which tags/symbols/timeframes outperformed vs bled expectancy.")
+            appendLine("2. Exit & Cost Leakage: Assess SL hits vs Target exits, premature exits, and brokerage/slippage drag.")
+            appendLine("3. Behavioral Pattern: Identify any overtrading, revenge trades, or size inconsistency.")
+            appendLine("4. Next-Session Action Plan: 3 specific measurable rules for the next trading session.")
+        }
+
+        streamPromptText(
+            prompt = prompt,
+            emptyError = "Gemini returned an empty post-trade review.",
+            timeoutError = "Post-trade review timed out after 60s. Please retry.",
+            externalErrorSuffix = "post-trade review"
+        ).collect { emit(it) }
+    }
+
+    override fun streamMorningTradePlan(
+        account: AccountState,
+        positions: List<Position>,
+        instruments: List<Instrument>,
+        activeSignals: List<TradeSignal>
+    ): Flow<AiUiState<String>> = flow {
+        val movers = instruments
+            .sortedByDescending { kotlin.math.abs(it.changePercent.toDouble()) }
+            .take(8)
+            .joinToString(" | ") { inst ->
+                "${inst.symbol}: ${RiskMath.formatPrice(inst.ltp, inst.segment)} (${inst.changePercent}%)"
+            }
+            .ifBlank { "Watchlist quotes syncing." }
+
+        val topSignals = activeSignals.take(6).joinToString("\n") { s ->
+            "- ${s.symbol} ${s.direction.name} [${s.strategy.shortLabel} ${s.timeframe.label}] Entry=${RiskMath.formatPrice(s.entryPrice, s.segment)} SL=${RiskMath.formatPrice(s.stopLoss, s.segment)} T1=${RiskMath.formatPrice(s.target1, s.segment)} R:R=1:${"%.1f".format(s.riskRewardRatio)} Conf=${s.confidence.label}"
+        }.ifBlank { "No active signals fired yet." }
+
+        val openCarry = positions.take(6).joinToString("\n") { p ->
+            "- ${p.symbol} ${p.side.name} x${p.quantity} (${p.paperBook.shortLabel}) Entry=${RiskMath.formatPrice(p.averageEntryPrice, p.segment)} SL=${p.activeSlPrice?.let { RiskMath.formatPrice(it, p.segment) } ?: "NONE"}"
+        }.ifBlank { "Flat / no open carryover risk." }
+
+        val prompt = buildString {
+            appendLine("Create a concise, actionable Morning Trade Plan for today's paper-trading session:")
+            appendLine("IST Time: ${MarketClock.formatCurrentIstClock()}")
+            appendLine("India Free Margin: ${RiskMath.formatPortfolioInr(account.availableMargin)} | Crypto Free Margin: ${RiskMath.formatPortfolioUsd(account.cryptoAvailableMargin)}")
+            appendLine("Top Watchlist Movers: $movers")
+            appendLine("Active Signal Candidates:\n$topSignals")
+            appendLine("Open Carryover Positions:\n$openCarry")
+            appendLine()
+            appendLine("Structure into 3 crisp bullets:")
+            appendLine("1. Market Regime & Directional Bias (what leads & what to avoid).")
+            appendLine("2. Top 2 Priority Setups with exact Trigger, SL, and Target 1 levels.")
+            appendLine("3. Daily Risk Budget & Discipline Rule (max loss / cooldown triggers).")
+        }
+        streamPromptText(
+            prompt = prompt,
+            emptyError = "Gemini returned an empty morning trade plan.",
+            timeoutError = "Morning trade plan timed out after 60s. Please retry.",
+            externalErrorSuffix = "morning plan"
+        ).collect { emit(it) }
+    }
+
+    override fun streamEodDebrief(
+        account: AccountState,
+        positions: List<Position>,
+        journalEntries: List<TradeJournalEntry>
+    ): Flow<AiUiState<String>> = flow {
+        val todayIst = MarketClock.currentIstDate()
+        val todayTrades = journalEntries.filter { entry ->
+            java.time.Instant.ofEpochMilli(entry.closedAtMillis).atZone(MarketClock.IST_ZONE).toLocalDate() == todayIst
+        }
+        val sample = todayTrades.ifEmpty { journalEntries.take(15) }
+        if (sample.isEmpty() && positions.isEmpty()) {
+            emit(AiUiState.Error("Close or hold at least 1 paper trade to generate an End-of-Day Debrief."))
+            return@flow
+        }
+        val wins = sample.count { it.netPnl > BigDecimal.ZERO }
+        val inrNet = sample.filter { !it.segment.isUsdDenominated }.fold(BigDecimal.ZERO) { a, e -> a.add(e.netPnl) }
+        val usdNet = sample.filter { it.segment.isUsdDenominated }.fold(BigDecimal.ZERO) { a, e -> a.add(e.netPnl) }
+        val lines = sample.take(18).joinToString("\n") { j ->
+            "- ${j.symbol} (${j.paperBook.shortLabel}) ${j.side.name} Net=${RiskMath.formatSignedCurrency(j.netPnl, j.segment)} Reason=${j.exitReason.label}"
+        }.ifBlank { "No closed trades in scope." }
+        val openLines = positions.take(6).joinToString("\n") { p ->
+            "- ${p.symbol} ${p.side.name} x${p.quantity} (${p.paperBook.shortLabel}) SL=${p.activeSlPrice?.let { RiskMath.formatPrice(it, p.segment) } ?: "MISSING"}"
+        }.ifBlank { "All flat at end of day." }
+
+        val prompt = buildString {
+            appendLine("Produce a sharp End-of-Day (EOD) Trading Debrief Card:")
+            appendLine("IST Time: ${MarketClock.formatCurrentIstClock()} | Scope: ${if (todayTrades.isNotEmpty()) "Today's ${todayTrades.size} closed trades" else "Latest ${sample.size} archived trades"}")
+            appendLine("Win Rate: $wins/${sample.size} | India Net=${RiskMath.formatPortfolioInr(inrNet, signed = true)} | Crypto Net=${RiskMath.formatPortfolioUsd(usdNet, signed = true)}")
+            appendLine("Trades:\n$lines")
+            appendLine("Open Overnight / Carry Positions:\n$openLines")
+            appendLine()
+            appendLine("Respond with 3 tight sections:")
+            appendLine("1. Session Execution Grade (A–F) & 1-sentence reason.")
+            appendLine("2. Best Discipline Call vs Costliest Mistake.")
+            appendLine("3. Tomorrow Pre-Market Checklist (2 concrete adjustments).")
+        }
+        streamPromptText(
+            prompt = prompt,
+            emptyError = "Gemini returned an empty EOD debrief.",
+            timeoutError = "EOD debrief timed out after 60s. Please retry.",
+            externalErrorSuffix = "EOD debrief"
+        ).collect { emit(it) }
+    }
+
+    private fun streamPromptText(
+        prompt: String,
+        emptyError: String,
+        timeoutError: String,
+        externalErrorSuffix: String
+    ): Flow<AiUiState<String>> = flow {
+        val cfg = aiConfigStore.getCurrent()
+        emit(AiUiState.Loading)
+
+        if (cfg.provider != AiProvider.FIREBASE_AI_LOGIC) {
+            try {
+                val startMs = System.currentTimeMillis()
+                val text = withTimeout(TIMEOUT_MS) {
+                    callExternalProvider(cfg, prompt, expectJson = false)
+                }
+                markConnected(cfg, System.currentTimeMillis() - startMs)
+                emit(AiUiState.Success(text))
+            } catch (e: TimeoutCancellationException) {
+                emit(AiUiState.Error("${cfg.provider.shortLabel} $externalErrorSuffix timed out after 60s."))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emit(AiUiState.Error(e.message ?: "${cfg.provider.shortLabel} $externalErrorSuffix failed."))
+            }
+            return@flow
+        }
+
+        if (!ensureFirebaseInitialized(context)) {
+            emit(AiUiState.Error(FIREBASE_NOT_INITIALIZED_MSG))
+            return@flow
+        }
+
+        val startMs = System.currentTimeMillis()
+        try {
+            val fullText = runFirebaseWithFallback(
+                primaryModelName = cfg.effectiveModel,
+                modelFactory = ::getCoachModel
+            ) { model ->
+                emit(AiUiState.Loading)
+                val acc = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    val piece = chunk.text.orEmpty()
+                    if (piece.isNotEmpty()) {
+                        acc.append(piece)
+                        emit(AiUiState.Streaming(acc.toString()))
+                    }
+                }
+                acc.toString()
+            }
+            if (fullText.isNotBlank()) {
+                markConnected(cfg, System.currentTimeMillis() - startMs)
+                emit(AiUiState.Success(fullText))
+            } else {
+                emit(AiUiState.Error(emptyError))
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "$externalErrorSuffix timed out", e)
+            emit(AiUiState.Error(timeoutError))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "$externalErrorSuffix failed", e)
+            emit(AiUiState.Error(friendlyAiError(e)))
+        }
+    }
+
     private suspend fun runStructuredAnalysis(
         prompt: String,
         referenceId: String,
@@ -1224,7 +1439,7 @@ class FirebaseAiMarketRepository @Inject constructor(
 
     companion object {
         private const val TAG = "FirebaseAiMarketRepo"
-        const val MODEL_NAME = "gemini-4-hydrogen"
+        const val MODEL_NAME = "gemini-4-neon"
         private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L

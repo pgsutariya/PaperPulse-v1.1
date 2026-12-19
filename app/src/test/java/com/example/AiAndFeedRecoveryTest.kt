@@ -534,4 +534,20 @@ class AiAndFeedRecoveryTest {
             com.example.data.feed.live.AngelScripMasterStore.canonicalUnderlying("Natural Gas")
         )
     }
+
+    @Test
+    fun `default firebase ai and news grounding models use gemini-4-neon and migrate hydrogen`() {
+        assertEquals("gemini-4-neon", com.example.data.ai.AiProvider.FIREBASE_AI_LOGIC.defaultModel)
+        assertTrue(com.example.data.ai.AiProvider.FIREBASE_AI_LOGIC.availableModels.contains("gemini-4-neon"))
+        assertFalse(com.example.data.ai.AiProvider.FIREBASE_AI_LOGIC.availableModels.contains("gemini-4-hydrogen"))
+        assertEquals("gemini-4-neon", FirebaseAiMarketRepository.MODEL_NAME)
+        assertEquals("gemini-4-neon", com.example.data.news.WatchlistNewsGroundingEngine.DEFAULT_GROUNDED_MODEL)
+        assertEquals(
+            "gemini-4-neon",
+            com.example.data.ai.AiProviderConfig(
+                provider = com.example.data.ai.AiProvider.FIREBASE_AI_LOGIC,
+                modelName = "gemini-4-hydrogen"
+            ).effectiveModel
+        )
+    }
 }

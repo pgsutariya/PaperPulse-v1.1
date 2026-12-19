@@ -19,11 +19,14 @@ import com.example.domain.model.TradeJournalEntry
 import com.example.domain.signal.AiUiState
 import com.example.domain.signal.TradeSignal
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -97,9 +100,9 @@ class AiStrategyCoachesViewModel @Inject constructor(
             globals = globals,
             fiiDii = fiiDii
         )
-    }.stateIn(
+    }.conflate().flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
-        started = SharingStarted.Eagerly,
+        started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = ContextSnapshot(
             account = AccountState(BigDecimal("1000000"), BigDecimal("1000000"), BigDecimal.ZERO),
             positions = emptyList(),

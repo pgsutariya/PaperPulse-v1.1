@@ -1,10 +1,28 @@
 package com.example.ui.screens.chart
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.core.graphics.toColorInt
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import com.example.data.alerts.PriceAlertCondition
+import com.example.domain.chart.ChartDragHelper
+import com.example.domain.chart.ChartDragReadout
+import com.example.domain.chart.ChartDraggableTarget
+import com.example.domain.chart.DraggableLineKind
+import com.example.domain.model.MarketSegment
+import com.example.domain.model.Position
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -33,12 +51,14 @@ import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.EngineeredPoolStatus
 import com.example.domain.chart.FibonacciLevels
 import com.example.domain.chart.LiquidityDeltaProfilerResult
+import com.example.domain.chart.Range26Result
 import com.example.domain.chart.TrendEmaState
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.chart.TtcMarkerKind
 import com.example.domain.engine.MarketClock
 import com.example.domain.orderflow.AmdPocAnalysis
 import com.example.domain.orderflow.AmdSetupStage
+import com.example.domain.pattern.OteFibonacciEvaluation
 import com.example.domain.signal.SignalDirection
 import java.time.Duration
 import java.util.Locale
@@ -203,6 +223,9 @@ fun PriceChartCanvas(
     onPinchZoom: (Float) -> Unit = {},
     onPanBars: (Int) -> Unit = {},
     tradeOverlayLines: List<ChartTradeOverlayLine> = emptyList(),
+    symbol: String = "",
+    isLiveStream: Boolean = true,
+    priceAlertLines: List<ChartPriceAlertLine> = emptyList(),
     pricePickActive: Boolean = false,
     onPriceTap: (Double) -> Unit = {},
     amdPocAnalysis: AmdPocAnalysis? = null,
@@ -211,14 +234,128 @@ fun PriceChartCanvas(
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     trendikaterrTtc: TrendikaterrTtcResult? = null,
     liquidityProfiler: LiquidityDeltaProfilerResult? = null,
+    oteEvaluation: OteFibonacciEvaluation? = null,
+    range26Result: Range26Result? = null,
     /** Demand/supply zones from [com.example.domain.zones.SupplyDemandZones], indexed into analysis.candles. */
-    sdZones: List<com.example.domain.zones.SupplyDemandZone> = emptyList()
+    sdZones: List<com.example.domain.zones.SupplyDemandZone> = emptyList(),
+    draggablePosition: Position? = null,
+    segment: MarketSegment = MarketSegment.NSE,
+    tickSize: Double = 0.05,
+    onMoveAlertLine: (alertId: String, newPrice: Double) -> Unit = { _, _ -> },
+    onMovePositionRiskLine: (isSl: Boolean, newPrice: Double) -> Unit = { _, _ -> },
+    onMoveDraftRiskLine: (isSl: Boolean, newPrice: Double) -> Unit = { _, _ -> }
 ) {
     val tm = rememberTextMeasurer()
     var crosshairIndex by remember(analysis.candles.size, measureMode) { mutableStateOf<Int?>(null) }
     val priceBoundsRef = remember { doubleArrayOf(0.0, 0.0, 0.0, 0.0) } // [hi, lo, topHudH, plotH]
+    var activeDragTarget by remember { mutableStateOf<ChartDraggableTarget?>(null) }
+    var activeDragReadout by remember { mutableStateOf<ChartDragReadout?>(null) }
+    val draggableTargets = remember(priceAlertLines, tradeOverlayLines) {
+        buildList {
+            priceAlertLines.filter { it.isActive }.forEach { al ->
+                add(ChartDraggableTarget(al.id, DraggableLineKind.ALERT, al.price, al.label, al.colorHex))
+            }
+            tradeOverlayLines.forEach { tl ->
+                when (tl.label) {
+                    "POS SL" -> add(ChartDraggableTarget("POS_SL", DraggableLineKind.POS_SL, tl.price, tl.label, tl.colorHex))
+                    "POS TGT" -> add(ChartDraggableTarget("POS_TGT", DraggableLineKind.POS_TARGET, tl.price, tl.label, tl.colorHex))
+                    "DRAFT SL" -> add(ChartDraggableTarget("DRAFT_SL", DraggableLineKind.DRAFT_SL, tl.price, tl.label, tl.colorHex))
+                    "DRAFT TGT" -> add(ChartDraggableTarget("DRAFT_TGT", DraggableLineKind.DRAFT_TARGET, tl.price, tl.label, tl.colorHex))
+                }
+            }
+        }
+    }
+    val latestTargets by rememberUpdatedState(draggableTargets)
+    val latestPos by rememberUpdatedState(draggablePosition)
+    val latestSegment by rememberUpdatedState(segment)
+    val latestTick by rememberUpdatedState(tickSize)
+    val latestMoveAlert by rememberUpdatedState(onMoveAlertLine)
+    val latestMovePos by rememberUpdatedState(onMovePositionRiskLine)
+    val latestMoveDraft by rememberUpdatedState(onMoveDraftRiskLine)
+
+    val lastVisibleAtRightEdge = analysis.candles.isNotEmpty() && window.end >= analysis.candles.size
+    val motionState = rememberLiveCandleMotionState(
+        seriesKey = "$symbol|${analysis.timeframe.name}",
+        lastCandle = analysis.candles.lastOrNull(),
+        enableLivePulse = isLiveStream && lastVisibleAtRightEdge
+    )
+    val anyAlertCrossed = remember(priceAlertLines) { priceAlertLines.any { it.isRecentlyCrossed } }
+    val alertCrossPulseState = if (anyAlertCrossed) {
+        val t = rememberInfiniteTransition(label = "canvas_alert_cross_pulse")
+        t.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 680, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "canvas_alert_cross_alpha"
+        )
+    } else {
+        remember { mutableStateOf(1f) }
+    }
 
     val interactiveModifier = modifier
+        .pointerInput(measureMode) {
+            if (!measureMode) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val targets = latestTargets
+                    val hi = priceBoundsRef[0]
+                    val lo = priceBoundsRef[1]
+                    val topHudH = priceBoundsRef[2].toFloat()
+                    val plotH = priceBoundsRef[3].toFloat()
+                    if (targets.isEmpty() || hi <= lo || plotH <= 10f) return@awaitEachGesture
+                    val slopPx = 20.dp.toPx()
+                    val hitTarget = targets.minByOrNull { target ->
+                        val lineY = topHudH + ((hi - target.price) / (hi - lo) * plotH).toFloat()
+                        abs(down.position.y - lineY)
+                    }?.takeIf { target ->
+                        val lineY = topHudH + ((hi - target.price) / (hi - lo) * plotH).toFloat()
+                        abs(down.position.y - lineY) <= slopPx
+                    } ?: return@awaitEachGesture
+
+                    val dragStart = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ ->
+                        change.consume()
+                    } ?: return@awaitEachGesture
+
+                    activeDragTarget = hitTarget
+                    fun priceAtY(y: Float): Double {
+                        val frac = ((y - topHudH) / plotH).coerceIn(0f, 1f)
+                        return hi - frac * (hi - lo)
+                    }
+                    activeDragReadout = ChartDragHelper.computeProjectedReadout(
+                        target = hitTarget,
+                        rawNewPrice = priceAtY(dragStart.position.y),
+                        position = latestPos,
+                        segment = latestSegment,
+                        tickSize = latestTick
+                    )
+                    val finished = verticalDrag(dragStart.id) { change ->
+                        change.consume()
+                        activeDragReadout = ChartDragHelper.computeProjectedReadout(
+                            target = hitTarget,
+                            rawNewPrice = priceAtY(change.position.y),
+                            position = latestPos,
+                            segment = latestSegment,
+                            tickSize = latestTick
+                        )
+                    }
+                    val committed = activeDragReadout
+                    if (finished && committed != null && committed.newPrice > 0.0) {
+                        when (hitTarget.kind) {
+                            DraggableLineKind.ALERT -> latestMoveAlert(hitTarget.id, committed.newPrice)
+                            DraggableLineKind.POS_SL -> latestMovePos(true, committed.newPrice)
+                            DraggableLineKind.POS_TARGET -> latestMovePos(false, committed.newPrice)
+                            DraggableLineKind.DRAFT_SL -> latestMoveDraft(true, committed.newPrice)
+                            DraggableLineKind.DRAFT_TARGET -> latestMoveDraft(false, committed.newPrice)
+                        }
+                    }
+                    activeDragTarget = null
+                    activeDragReadout = null
+                }
+            }
+        }
         .pointerInput(measureMode, pricePickActive, window.start, window.end, overlays.chartPatterns, analysis.chartPatterns) {
             detectTapGestures { offset ->
                 if (pricePickActive) {
@@ -291,12 +428,28 @@ fun PriceChartCanvas(
         drawLine(palette.axisDivider, Offset(chartW, 0f), Offset(chartW, size.height), strokeWidth = 1f)
         drawLine(palette.axisDivider, Offset(0f, plotBottom), Offset(size.width, plotBottom), strokeWidth = 1f)
 
+        val expectedSeriesKey = "$symbol|${analysis.timeframe.name}"
+        val rawTipTs = candles.lastOrNull()?.timestamp?.epochSecond
+        val hasAnimatedTip = candles.isNotEmpty() &&
+            (candles.lastIndex in window.start until window.end) &&
+            motionState.settledSeriesKeyState.value == expectedSeriesKey &&
+            motionState.settledTimestampSecState.value == rawTipTs &&
+            motionState.animClose.value > 0f &&
+            motionState.animHigh.value > 0f &&
+            motionState.animLow.value > 0f
+        val tipOpen = candles.lastOrNull()?.open ?: 0.0
+        val tipClose = if (hasAnimatedTip) motionState.animClose.value.toDouble() else (candles.lastOrNull()?.close ?: 0.0)
+        val tipHigh = if (hasAnimatedTip) max(motionState.animHigh.value.toDouble(), max(tipOpen, tipClose)) else (candles.lastOrNull()?.high ?: 0.0)
+        val tipLow = if (hasAnimatedTip) min(motionState.animLow.value.toDouble(), min(tipOpen, tipClose)) else (candles.lastOrNull()?.low ?: 0.0)
+
         var hi = Double.NEGATIVE_INFINITY
         var lo = Double.POSITIVE_INFINITY
         var maxVol = 0.0
         for (i in window.start until window.end) {
-            hi = max(hi, candles[i].high)
-            lo = min(lo, candles[i].low)
+            val cHigh = if (hasAnimatedTip && i == candles.lastIndex) tipHigh else candles[i].high
+            val cLow = if (hasAnimatedTip && i == candles.lastIndex) tipLow else candles[i].low
+            hi = max(hi, cHigh)
+            lo = min(lo, cLow)
             maxVol = max(maxVol, candles[i].volume)
         }
         if (!hi.isFinite() || !lo.isFinite()) return@Canvas
@@ -444,6 +597,85 @@ fun PriceChartCanvas(
                     hLine(yy, 0f, chartW, col.copy(alpha = 0.78f), if (name == "Fib P") 1.6f else 1.1f, dashed = name != "Fib P")
                     safeText(tm, "$name ${fmtPrice(level)}", 6f, yy - 11f, col, sizeSp = 8, bold = name == "Fib P")
                 }
+            }
+        }
+
+        // OTE Fibonacci 5m (0.618 - 0.790 Golden Zone + 0.705 sweet spot + 1.00 SL + BoS + Targets)
+        if (overlays.oteFib && oteEvaluation != null) {
+            val ote = oteEvaluation
+            val fromIdx = ote.originBarIndex.coerceIn(window.start, (window.end - 1).coerceAtLeast(window.start))
+            val startX = xOf(fromIdx)
+            val zoneTopPrice = max(ote.level618, ote.level790)
+            val zoneBotPrice = min(ote.level618, ote.level790)
+            val topY = yOf(zoneTopPrice).coerceIn(topHudH, plotBottom)
+            val botY = yOf(zoneBotPrice).coerceIn(topY + 2f, plotBottom)
+            drawRect(
+                color = palette.amber.copy(alpha = 0.16f),
+                topLeft = Offset(startX, topY),
+                size = Size((chartW - startX).coerceAtLeast(12f), (botY - topY).coerceAtLeast(2f))
+            )
+            drawRect(
+                color = palette.amber.copy(alpha = 0.65f),
+                topLeft = Offset(startX, topY),
+                size = Size((chartW - startX).coerceAtLeast(12f), (botY - topY).coerceAtLeast(2f)),
+                style = Stroke(1.0f)
+            )
+            val oteLevels = listOf(
+                Triple(ote.level618, palette.amber, "0.618" to true),
+                Triple(ote.level705, Color(0xFFFFD54F), "0.705 OTE" to false),
+                Triple(ote.level790, palette.amber, "0.790" to true),
+                Triple(ote.brokenLevel, palette.cyan, "BoS" to true),
+                Triple(ote.stopLoss, palette.bear, "1.00 SL" to true),
+                Triple(ote.entryPrice, palette.primary, "OTE ENT" to false),
+                Triple(ote.target1, palette.bull, "OTE T1" to true),
+                Triple(ote.target2, palette.bull, "OTE T2" to true)
+            )
+            oteLevels.forEach { (price, col, tagDash) ->
+                if (!price.isFinite()) return@forEach
+                val yy = yOf(price)
+                if (yy !in topHudH..plotBottom) return@forEach
+                hLine(yy, startX, chartW, col.copy(alpha = 0.90f), width = if (tagDash.second) 1.2f else 1.7f, dashed = tagDash.second)
+                safeText(tm, "${tagDash.first} ${fmtPrice(price)}", startX + 4f, yy - 11f, col, sizeSp = 8, bold = !tagDash.second)
+            }
+            drawAxisPricePill(tm, chartW, axisW, yOf(ote.stopLoss).coerceIn(topHudH + 6f, plotBottom - 6f), "SL ${fmtPrice(ote.stopLoss)}", palette.bear)
+            drawAxisPricePill(tm, chartW, axisW, yOf(ote.target1).coerceIn(topHudH + 6f, plotBottom - 6f), "T1 ${fmtPrice(ote.target1)}", palette.bull, Color.Black)
+        }
+
+        // Automated 2.6 Range Calculator (Anchor range / 2.6 step projections)
+        if (overlays.range26 && range26Result != null) {
+            val r26 = range26Result
+            val fromIdx = r26.anchorIndex.coerceIn(window.start, (window.end - 1).coerceAtLeast(window.start))
+            val startX = xOf(fromIdx)
+            val topY = yOf(r26.anchorHigh).coerceIn(topHudH, plotBottom)
+            val botY = yOf(r26.anchorLow).coerceIn(topY + 2f, plotBottom)
+            val accent26 = palette.cyan
+            drawRect(
+                color = accent26.copy(alpha = 0.12f),
+                topLeft = Offset(startX, topY),
+                size = Size((chartW - startX).coerceAtLeast(12f), (botY - topY).coerceAtLeast(2f))
+            )
+            drawRect(
+                color = accent26.copy(alpha = 0.65f),
+                topLeft = Offset(startX, topY),
+                size = Size((chartW - startX).coerceAtLeast(12f), (botY - topY).coerceAtLeast(2f)),
+                style = Stroke(1.0f)
+            )
+            val r26Levels = listOf(
+                Triple(r26.bullLevel26, palette.bull, "2.6x +100%"),
+                Triple(r26.bullLevel2, palette.bull.copy(alpha = 0.85f), "+2/2.6"),
+                Triple(r26.bullLevel1, palette.cyan, "+1/2.6"),
+                Triple(r26.anchorHigh, accent26, "R2.6 HI"),
+                Triple(r26.anchorLow, accent26, "R2.6 LO"),
+                Triple(r26.bearLevel1, palette.amber, "-1/2.6"),
+                Triple(r26.bearLevel2, palette.bear.copy(alpha = 0.85f), "-2/2.6"),
+                Triple(r26.bearLevel26, palette.bear, "-2.6x -100%")
+            )
+            r26Levels.forEach { (price, col, tag) ->
+                if (!price.isFinite()) return@forEach
+                val yy = yOf(price)
+                if (yy !in topHudH..plotBottom) return@forEach
+                hLine(yy, startX, chartW, col.copy(alpha = 0.88f), width = 1.2f, dashed = true)
+                safeText(tm, "$tag ${fmtPrice(price)}", startX + 4f, yy - 11f, col, sizeSp = 8, bold = false)
             }
         }
 
@@ -621,16 +853,39 @@ fun PriceChartCanvas(
                 }
         }
 
-        // Candles
+        // Candles (smoothed on the rightmost forming bar + subtle flash on live tick update)
         val bodyW = (barW * 0.7f).coerceAtLeast(1f)
+        val tickFlash = if (isLiveStream && window.end == candles.size) motionState.tickFlash.value else 0f
+        val tickDir = motionState.tickDirectionState.value
         for (i in window.start until window.end) {
             val c = candles[i]
-            val bull = c.close >= c.open
+            val isTip = hasAnimatedTip && i == candles.lastIndex
+            val cClose = if (isTip) tipClose else c.close
+            val cHigh = if (isTip) tipHigh else c.high
+            val cLow = if (isTip) tipLow else c.low
+            val bull = cClose >= c.open
             val col = if (bull) palette.bull else palette.bear
             val cx = xOf(i)
-            drawLine(col, Offset(cx, yOf(c.high)), Offset(cx, yOf(c.low)), strokeWidth = 1f)
-            val top = yOf(max(c.open, c.close))
-            val bottom = yOf(min(c.open, c.close))
+            val yHi = yOf(cHigh)
+            val yLo = yOf(cLow)
+            val top = yOf(max(c.open, cClose))
+            val bottom = yOf(min(c.open, cClose))
+            if (isTip && tickFlash > 0.01f) {
+                val glowCol = when {
+                    tickDir > 0 -> palette.bull
+                    tickDir < 0 -> palette.bear
+                    else -> col
+                }
+                val glowTop = min(yHi, top) - 3f
+                val glowBot = max(yLo, bottom) + 3f
+                drawRoundRect(
+                    color = glowCol.copy(alpha = 0.24f * tickFlash),
+                    topLeft = Offset(cx - bodyW * 0.9f, glowTop),
+                    size = Size((bodyW * 1.8f).coerceAtLeast(8f), (glowBot - glowTop).coerceAtLeast(6f)),
+                    cornerRadius = CornerRadius(4f, 4f)
+                )
+            }
+            drawLine(col, Offset(cx, yHi), Offset(cx, yLo), strokeWidth = 1f)
             drawRect(col, Offset(cx - bodyW / 2f, top), Size(bodyW, (bottom - top).coerceAtLeast(1f)))
         }
 
@@ -1473,34 +1728,133 @@ fun PriceChartCanvas(
         }
 
         // Trade-on-Chart horizontal lines (open position avg, active/draft Entry, SL, Target)
+        val dragState = activeDragReadout
         tradeOverlayLines.forEach { tLine ->
-            if (tLine.price.isFinite() && tLine.price > 0.0) {
-                val ty = yOf(tLine.price)
+            val dragOverridePrice = when {
+                dragState?.kind == DraggableLineKind.POS_SL && tLine.label == "POS SL" -> dragState.newPrice
+                dragState?.kind == DraggableLineKind.POS_TARGET && tLine.label == "POS TGT" -> dragState.newPrice
+                dragState?.kind == DraggableLineKind.DRAFT_SL && tLine.label == "DRAFT SL" -> dragState.newPrice
+                dragState?.kind == DraggableLineKind.DRAFT_TARGET && tLine.label == "DRAFT TGT" -> dragState.newPrice
+                else -> null
+            }
+            val effectivePrice = dragOverridePrice ?: tLine.price
+            if (effectivePrice.isFinite() && effectivePrice > 0.0) {
+                val ty = yOf(effectivePrice)
                 if (ty in (topHudH + 2f)..(plotBottom - 2f)) {
                     val lineCol = runCatching { Color(tLine.colorHex.toColorInt()) }
                         .getOrDefault(palette.primary)
-                    hLine(ty, 0f, chartW, lineCol, width = tLine.lineWidth, dashed = tLine.dashed)
-                    val badgeW = (tLine.label.length * 5.6f + 12f).coerceIn(48f, chartW * 0.65f)
+                    val isDraggingThis = dragOverridePrice != null
+                    hLine(ty, 0f, chartW, lineCol, width = if (isDraggingThis) tLine.lineWidth + 1.2f else tLine.lineWidth, dashed = tLine.dashed && !isDraggingThis)
+                    val badgeText = if (isDraggingThis) "↕ ${tLine.label}" else tLine.label
+                    val badgeW = (badgeText.length * 5.6f + 12f).coerceIn(48f, chartW * 0.65f)
                     val badgeY = (ty - 17f).coerceIn(topHudH + 2f, (plotBottom - 18f).coerceAtLeast(topHudH + 2f))
                     drawRoundRect(
-                        color = lineCol.copy(alpha = 0.92f),
+                        color = lineCol.copy(alpha = 0.94f),
                         topLeft = Offset(6f, badgeY),
                         size = Size(badgeW, 15f),
                         cornerRadius = CornerRadius(4f, 4f)
                     )
-                    safeText(tm, tLine.label, 10f, badgeY + 2f, Color.White, sizeSp = 8, bold = true)
-                    drawAxisPricePill(tm, chartW, axisW, ty, fmtPrice(tLine.price), lineCol)
+                    safeText(tm, badgeText, 10f, badgeY + 2f, Color.White, sizeSp = 8, bold = true)
+                    drawAxisPricePill(tm, chartW, axisW, ty, fmtPrice(effectivePrice), lineCol)
                 }
             }
         }
 
-        // Last price TradingView dashed line + colored bull/bear axis pill
+        // Custom Price Alert horizontal levels + crossed visual highlight
+        val crossPulse = alertCrossPulseState.value
+        priceAlertLines.forEach { aLine ->
+            val dragOverridePrice = if (dragState?.kind == DraggableLineKind.ALERT && dragState.lineId == aLine.id) {
+                dragState.newPrice
+            } else null
+            val effectivePrice = dragOverridePrice ?: aLine.price
+            if (effectivePrice.isFinite() && effectivePrice > 0.0) {
+                val ay = yOf(effectivePrice)
+                if (ay in (topHudH + 2f)..(plotBottom - 2f)) {
+                    val baseCol = runCatching { Color(aLine.colorHex.toColorInt()) }
+                        .getOrDefault(palette.amber)
+                    val isDraggingThis = dragOverridePrice != null
+                    val lineAlpha = if (aLine.isRecentlyCrossed || isDraggingThis) 1f else 0.92f
+                    if (aLine.isRecentlyCrossed) {
+                        drawRect(
+                            color = baseCol.copy(alpha = 0.14f * crossPulse),
+                            topLeft = Offset(0f, (ay - 6f).coerceAtLeast(topHudH)),
+                            size = Size(chartW, 12f)
+                        )
+                    }
+                    hLine(
+                        yPos = ay,
+                        fromX = 0f,
+                        toX = chartW,
+                        color = if (aLine.isRecentlyCrossed) baseCol.copy(alpha = crossPulse) else baseCol.copy(alpha = lineAlpha),
+                        width = if (aLine.isRecentlyCrossed || isDraggingThis) 2.5f else 1.6f,
+                        dashed = !aLine.isRecentlyCrossed && !isDraggingThis
+                    )
+                    val labelText = if (isDraggingThis) "↕ ${aLine.label}" else aLine.label
+                    val badgeW = (labelText.length * 5.6f + 12f).coerceIn(56f, chartW * 0.72f)
+                    val badgeY = (ay - 17f).coerceIn(topHudH + 2f, (plotBottom - 18f).coerceAtLeast(topHudH + 2f))
+                    val textCol = if (aLine.condition == PriceAlertCondition.ABOVE || aLine.isRecentlyCrossed) Color.Black else Color.White
+                    drawRoundRect(
+                        color = baseCol.copy(alpha = 0.94f),
+                        topLeft = Offset(6f, badgeY),
+                        size = Size(badgeW, 15f),
+                        cornerRadius = CornerRadius(4f, 4f)
+                    )
+                    safeText(tm, labelText, 10f, badgeY + 2f, textCol, sizeSp = 8, bold = true)
+                    drawAxisPricePill(tm, chartW, axisW, ay, fmtPrice(effectivePrice), baseCol, textCol)
+                }
+            }
+        }
+
+        // Live Dragging HUD Badge showing new price + projected PnL + R:R
+        if (dragState != null) {
+            val hudCol = runCatching { Color(dragState.colorHex.toColorInt()) }.getOrDefault(palette.primary)
+            val summary = buildString {
+                append("${dragState.label} @ ${dragState.formattedPrice}")
+                dragState.pnlText?.let { append(" • $it") }
+                dragState.rrText?.let { append(" • $it") }
+            }
+            val hudW = (summary.length * 5.8f + 18f).coerceIn(130f, (chartW - 12f).coerceAtLeast(130f))
+            val hudX = ((chartW - hudW) * 0.5f).coerceAtLeast(6f)
+            val hudY = topHudH + 6f
+            drawRoundRect(
+                color = palette.canvasBg.copy(alpha = 0.95f),
+                topLeft = Offset(hudX, hudY),
+                size = Size(hudW, 20f),
+                cornerRadius = CornerRadius(6f, 6f)
+            )
+            drawRoundRect(
+                color = hudCol,
+                topLeft = Offset(hudX, hudY),
+                size = Size(hudW, 20f),
+                cornerRadius = CornerRadius(6f, 6f),
+                style = Stroke(1.5f)
+            )
+            safeText(tm, summary, hudX + 8f, hudY + 4f, palette.text, sizeSp = 9, bold = true)
+        }
+
+        // Last price TradingView dashed line + pulsing live beacon + colored bull/bear axis pill
         val lastCandle = candles[window.end - 1]
-        val last = lastCandle.close
-        val lastBull = lastCandle.close >= lastCandle.open
+        val isShowingTip = hasAnimatedTip && (window.end - 1 == candles.lastIndex)
+        val last = if (isShowingTip) tipClose else lastCandle.close
+        val lastBull = last >= lastCandle.open
         val lastColor = if (lastBull) palette.bull else palette.bear
         val lastY = yOf(last).coerceIn(topHudH + 6f, plotBottom - 6f)
-        hLine(lastY, 0f, chartW, lastColor.copy(alpha = 0.7f), 1.1f, dashed = true)
+        hLine(
+            yPos = lastY,
+            fromX = 0f,
+            toX = chartW,
+            color = lastColor.copy(alpha = (0.70f + 0.30f * tickFlash).coerceAtMost(1f)),
+            width = 1.1f + 0.9f * tickFlash,
+            dashed = true
+        )
+        if (isLiveStream && window.end == candles.size) {
+            val beaconPhase = motionState.ambientPulseState.value
+            val tipX = xOf(window.end - 1).coerceIn(4f, (chartW - 4f).coerceAtLeast(4f))
+            val pulseRadius = 4.5f + beaconPhase * 5.5f + tickFlash * 4.5f
+            val pulseAlpha = ((1f - beaconPhase) * 0.28f + tickFlash * 0.38f).coerceIn(0f, 0.72f)
+            drawCircle(color = lastColor.copy(alpha = pulseAlpha), radius = pulseRadius, center = Offset(tipX, lastY))
+            drawCircle(color = lastColor, radius = 3.2f + tickFlash * 1.2f, center = Offset(tipX, lastY))
+        }
         drawAxisPricePill(tm, chartW, axisW, lastY, fmtPrice(last), lastColor)
 
         // Interactive Tap Crosshair (TradingView style)

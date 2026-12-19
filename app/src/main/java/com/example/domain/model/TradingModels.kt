@@ -191,7 +191,10 @@ data class Order(
     val sebiCharges: BigDecimal = BigDecimal.ZERO,
     val stampDuty: BigDecimal = BigDecimal.ZERO,
     val gst: BigDecimal = BigDecimal.ZERO,
-    val totalCharges: BigDecimal = BigDecimal.ZERO
+    val totalCharges: BigDecimal = BigDecimal.ZERO,
+    val strategyTag: String? = null,
+    val bookId: String = PaperBook.MAIN.id,
+    val scheduledActivationMillis: Long? = null
 )
 
 data class Position(
@@ -224,8 +227,12 @@ data class Position(
     val expiresAtMillis: Long,
     val openedAtMillis: Long,
     val updatedAtMillis: Long,
-    val lotSize: Int = 1
-)
+    val lotSize: Int = 1,
+    val strategyTag: String? = null,
+    val bookId: String = PaperBook.MAIN.id
+) {
+    val paperBook: PaperBook get() = PaperBook.fromId(bookId)
+}
 
 data class TradeJournalEntry(
     val id: String,
@@ -251,8 +258,11 @@ data class TradeJournalEntry(
     val sebiCharges: BigDecimal = BigDecimal.ZERO,
     val stampDuty: BigDecimal = BigDecimal.ZERO,
     val gst: BigDecimal = BigDecimal.ZERO,
-    val tags: List<String> = emptyList()
-)
+    val tags: List<String> = emptyList(),
+    val bookId: String = PaperBook.MAIN.id
+) {
+    val paperBook: PaperBook get() = PaperBook.fromId(bookId)
+}
 
 enum class CapitalTransactionType(val label: String) {
     ADD("Add Funds"),
@@ -318,5 +328,8 @@ data class OrderPlacementRequest(
     val gtdDateMillis: Long? = null,
     val targetEntryPrice: BigDecimal? = null,
     val slippageTolerancePercent: Double = 0.35,
-    val priceAwareGuardEnabled: Boolean = false
+    val priceAwareGuardEnabled: Boolean = false,
+    val strategyTag: String? = null,
+    val bookId: String = PaperBook.MAIN.id,
+    val scheduledActivationMillis: Long? = null
 )

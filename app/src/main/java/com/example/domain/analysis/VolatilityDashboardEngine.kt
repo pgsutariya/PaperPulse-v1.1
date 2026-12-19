@@ -1,5 +1,6 @@
 package com.example.domain.analysis
 
+import com.example.domain.model.MarketSegment
 import com.example.domain.signal.Candle
 import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.signal.Timeframe
@@ -18,11 +19,41 @@ data class PullbackSniperConfig(
 )
 
 /**
+ * Tunable parameters for the 5m OTE Fibonacci + Engulfing setup & walk-forward backtester.
+ */
+data class OteFibConfig(
+    val fibLow: Double = 0.618,
+    val fibMid: Double = 0.705,
+    val fibHigh: Double = 0.790,
+    val riskRewardRatio: Double = 2.0,
+    val requireTrendFilter: Boolean = true,
+    val minEngulfingBodyRatio: Double = 0.45,
+    val lookbackDays: Int = 5
+) {
+    fun sanitized(): OteFibConfig {
+        val cleanLow = fibLow.coerceIn(0.50, 0.70)
+        val cleanHigh = fibHigh.coerceIn(cleanLow + 0.05, 0.88)
+        val isDefaultBand = kotlin.math.abs(cleanLow - 0.618) < 0.002 &&
+            kotlin.math.abs(cleanHigh - 0.790) < 0.002
+        val cleanMid = if (isDefaultBand) 0.705 else (cleanLow + cleanHigh) / 2.0
+        return copy(
+            fibLow = cleanLow,
+            fibMid = cleanMid,
+            fibHigh = cleanHigh,
+            riskRewardRatio = riskRewardRatio.coerceIn(1.5, 4.0),
+            minEngulfingBodyRatio = minEngulfingBodyRatio.coerceIn(0.25, 0.75),
+            lookbackDays = lookbackDays.coerceIn(1, 30)
+        )
+    }
+}
+
+/**
  * Shared live calibration state driving both live Signal Generation and the Strategy Backtester.
  */
 data class StrategyCalibrationConfig(
     val renkoConfig: AiRenkoConfig = AiRenkoConfig(),
-    val sniperConfig: PullbackSniperConfig = PullbackSniperConfig()
+    val sniperConfig: PullbackSniperConfig = PullbackSniperConfig(),
+    val oteFibConfig: OteFibConfig = OteFibConfig()
 )
 
 enum class VolatilityRegimeBand(val label: String, val shortLabel: String) {
@@ -65,7 +96,8 @@ data class VolatilityDashboardSnapshot(
     val squeezeBarCount: Int = 0,
     val regime: VolatilityRegimeBand = VolatilityRegimeBand.NORMAL,
     val calibrationNote: String = "Select an instrument to analyze real-time ATR & volatility spread.",
-    val recommendedCalibration: StrategyCalibrationConfig = StrategyCalibrationConfig()
+    val recommendedCalibration: StrategyCalibrationConfig = StrategyCalibrationConfig(),
+    val multiEstimator: MultiEstimatorVolSnapshot? = null
 )
 
 /**
@@ -79,7 +111,8 @@ object VolatilityDashboardEngine {
         symbol: String,
         timeframe: Timeframe,
         candles: List<Candle>,
-        maxPoints: Int = 90
+        maxPoints: Int = 90,
+        segment: MarketSegment = MarketSegment.NSE
     ): VolatilityDashboardSnapshot {
         if (candles.size < 24) {
             return VolatilityDashboardSnapshot(
@@ -213,6 +246,13 @@ object VolatilityDashboardEngine {
         }
 
         val (recommended, note) = recommendCalibration(regime, percentile, spreadRatio, squeezeCount)
+        val multiEstimator = VrpVolatilityEngine.computeMultiEstimator(
+            symbol = symbol,
+            segment = segment,
+            timeframe = timeframe,
+            candles = candles,
+            window = 20
+        )
 
         return VolatilityDashboardSnapshot(
             symbol = symbol,
@@ -231,7 +271,8 @@ object VolatilityDashboardEngine {
             squeezeBarCount = squeezeCount,
             regime = regime,
             calibrationNote = note,
-            recommendedCalibration = recommended
+            recommendedCalibration = recommended,
+            multiEstimator = multiEstimator
         )
     }
 

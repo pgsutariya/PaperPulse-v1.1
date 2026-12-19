@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">PaperPulse</string>
+    <string name="widget_description">Live PaperPulse portfolio PnL, active Paper Book, and top watchlist ticks</string>
 </resources>

@@ -9,17 +9,26 @@ import com.example.data.engine.ExecutionEngine
 import com.example.data.notifications.PriceBreakoutAudioMonitor
 import com.example.data.notifications.TradeNotificationManager
 import com.example.data.notifications.WebAudioCueEngine
+import com.example.data.pattern.AutoPaperTradeCoordinator
 import com.example.data.pattern.PatternSignalService
+import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingPreferencesRepository
+import com.example.data.repository.TradingRepository
 import com.example.data.scan.MarketScanScheduler
 import com.example.data.scan.MarketScanService
 import com.example.data.scan.ScheduledScanRunner
 import com.example.data.signal.SignalRepository
+import com.example.widget.PaperPulseWidgetProvider
+import com.example.widget.WidgetRefreshWorker
+import com.example.widget.WidgetSnapshotStore
 import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -44,6 +53,9 @@ class PaperPulseApplication : Application(), Configuration.Provider {
     lateinit var patternSignalService: Lazy<PatternSignalService>
 
     @Inject
+    lateinit var autoPaperTradeCoordinator: Lazy<AutoPaperTradeCoordinator>
+
+    @Inject
     lateinit var alertScannerService: Lazy<AlertScannerService>
 
     @Inject
@@ -60,6 +72,12 @@ class PaperPulseApplication : Application(), Configuration.Provider {
 
     @Inject
     lateinit var tradingPreferencesRepository: Lazy<TradingPreferencesRepository>
+
+    @Inject
+    lateinit var marketDataRepository: Lazy<MarketDataRepository>
+
+    @Inject
+    lateinit var tradingRepository: Lazy<TradingRepository>
 
     @Inject
     lateinit var signalRepository: Lazy<SignalRepository>
@@ -102,18 +120,43 @@ class PaperPulseApplication : Application(), Configuration.Provider {
                     notifManager.updateCachedPreferences(prefs)
                 }
             }
+            appScope.launch {
+                prefsRepo.strictMtfConfluenceFlow.collect { enabled ->
+                    alertScanner.updateStrictMtfConfluence(enabled)
+                }
+            }
 
             executionEngine.get().start()
             priceAlertRepository.get().startMonitoring()
             patternSignalService.get().ensureStarted()
+            autoPaperTradeCoordinator.get().ensureStarted()
             alertScanner.ensureStarted()
             priceBreakoutAudioMonitor.get().start()
             scheduledScanRunner.get().startLiveBridge(appScope)
             // Register the watchdog, then start scanning straight away if a market is already open:
             // WorkManager's first periodic run can be up to its interval away.
             marketScanScheduler.get().ensureScheduled()
+            WidgetRefreshWorker.schedulePeriodic(this@PaperPulseApplication)
             MarketScanService.startIfMarketOpen(this@PaperPulseApplication)
             webAudioCueEngine.get().warmUp()
+
+            appScope.launch(Dispatchers.Default) {
+                @OptIn(kotlinx.coroutines.FlowPreview::class)
+                combine(
+                    prefsRepo.activePaperBookFlow,
+                    tradingRepository.get().positions,
+                    marketDataRepository.get().instruments
+                ) { book, positions, instruments ->
+                    WidgetSnapshotStore.computeSnapshot(
+                        activeBook = book,
+                        positions = positions,
+                        instruments = instruments
+                    )
+                }.sample(15_000L).collectLatest { snap ->
+                    WidgetSnapshotStore.save(this@PaperPulseApplication, snap)
+                    PaperPulseWidgetProvider.pushUpdateToAllWidgets(this@PaperPulseApplication)
+                }
+            }
         }
     }
 }

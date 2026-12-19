@@ -282,7 +282,7 @@ class WatchlistNewsGroundingEngine @Inject constructor(
 
     companion object {
         private const val TAG = "WatchlistNewsGrounding"
-        const val DEFAULT_GROUNDED_MODEL = "gemini-4-hydrogen"
+        const val DEFAULT_GROUNDED_MODEL = "gemini-4-neon"
         private const val FALLBACK_GROUNDED_MODEL = "gemini-3.5-flash-lite"
         private const val PRIMARY_GROUNDING_TIMEOUT_MS = 25_000L
         private const val FALLBACK_GROUNDING_TIMEOUT_MS = 35_000L

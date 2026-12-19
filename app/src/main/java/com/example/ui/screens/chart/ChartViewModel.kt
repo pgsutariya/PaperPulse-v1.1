@@ -1,11 +1,18 @@
 package com.example.ui.screens.chart
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
 import com.example.data.ai.AiConnectionStatus
 import com.example.data.ai.AiMarketRepository
+import com.example.data.alerts.AlertTriggerKind
+import com.example.data.alerts.PriceAlert
+import com.example.data.alerts.PriceAlertCondition
+import com.example.data.alerts.PriceAlertRepository
+import com.example.data.alerts.TriggeredPriceAlertEvent
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.repository.TradingRepository
@@ -20,6 +27,8 @@ import com.example.domain.analysis.MarketAnalyzer
 import com.example.domain.analysis.MdrState
 import com.example.domain.analysis.RenkoPriceSource
 import com.example.domain.analysis.SmcAnalyzer
+import com.example.domain.chart.BarReplayEngine
+import com.example.domain.chart.BarReplayState
 import com.example.domain.chart.CamarillaLevels
 import com.example.domain.chart.ChartIndicator
 import com.example.domain.chart.ChartIndicatorPreset
@@ -30,6 +39,9 @@ import com.example.domain.chart.LiquidityDeltaProfilerConfig
 import com.example.domain.chart.LiquidityDeltaProfilerEngine
 import com.example.domain.chart.LiquidityDeltaProfilerResult
 import com.example.domain.chart.PivotLevelsCalculator
+import com.example.domain.chart.Range26Calculator
+import com.example.domain.chart.Range26Result
+import com.example.domain.chart.ReplaySpeed
 import com.example.domain.chart.TrendikaterrTtcEngine
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.depth.DepthCapability
@@ -48,6 +60,7 @@ import com.example.domain.model.OrderType
 import com.example.domain.model.Position
 import com.example.domain.model.ProductType
 import com.example.domain.model.RiskInputMode
+import com.example.domain.model.TrailMode
 import com.example.domain.model.ValidityType
 import com.example.domain.options.OptionChainEligibility
 import com.example.domain.options.SeededOptionChainGenerator
@@ -70,6 +83,8 @@ import com.example.domain.orderflow.ProfileCalculator
 import com.example.domain.orderflow.VolumeProfileResult
 import com.example.domain.orderflow.WhalePivotAnalysis
 import com.example.domain.orderflow.WhalePivotDeltaFlipEngine
+import com.example.domain.pattern.OteFibonacciAnalyzer
+import com.example.domain.pattern.OteFibonacciEvaluation
 import com.example.domain.signal.AiSignalSecondOpinion
 import com.example.domain.signal.AiUiState
 import com.example.domain.signal.SignalDirection
@@ -93,9 +108,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
@@ -146,7 +163,9 @@ data class ChartOverlays(
     val fibonacciLevels: Boolean = false,
     val engineeredLiquidity: Boolean = false,
     val trendikaterrTtc: Boolean = false,
-    val liquidityDeltaProfiler: Boolean = false
+    val liquidityDeltaProfiler: Boolean = false,
+    val oteFib: Boolean = false,
+    val range26: Boolean = false
 ) {
     companion object {
         fun fromPreset(preset: ChartIndicatorPreset): ChartOverlays = ChartOverlays(
@@ -166,11 +185,14 @@ data class ChartOverlays(
             macd = preset.isEnabled(ChartIndicator.MACD),
             atr = preset.isEnabled(ChartIndicator.ATR),
             stochastic = preset.isEnabled(ChartIndicator.STOCHASTIC),
+            pivots = preset.isEnabled(ChartIndicator.PIVOTS),
             camarillaLevels = preset.isEnabled(ChartIndicator.CAMARILLA_LEVELS),
             fibonacciLevels = preset.isEnabled(ChartIndicator.FIBONACCI_LEVELS),
             engineeredLiquidity = preset.isEnabled(ChartIndicator.ENGINEERED_LIQUIDITY),
             trendikaterrTtc = preset.isEnabled(ChartIndicator.TRENDIKATERR_TTC),
-            liquidityDeltaProfiler = preset.isEnabled(ChartIndicator.LIQUIDITY_DELTA_PROFILER)
+            liquidityDeltaProfiler = preset.isEnabled(ChartIndicator.LIQUIDITY_DELTA_PROFILER),
+            oteFib = preset.isEnabled(ChartIndicator.OTE_FIB),
+            range26 = preset.isEnabled(ChartIndicator.RANGE_2_6)
         )
     }
 }
@@ -202,7 +224,9 @@ enum class OverlayKey(val label: String) {
     FIBONACCI("Fibonacci"),
     ENGINEERED_LIQUIDITY("Eng. Liquidity"),
     TRENDIKATERR_TTC("Trendikaterr 11 EMA"),
-    LIQUIDITY_DELTA_PROFILER("Uni Liq-Delta + HTF v6")
+    LIQUIDITY_DELTA_PROFILER("Uni Liq-Delta + HTF v6"),
+    OTE_FIB("OTE Fib 5m"),
+    RANGE_2_6("2.6 Range")
 }
 
 enum class LowerPane(val label: String) {
@@ -263,6 +287,7 @@ data class ChartUiState(
     val optionChainModal: OptionChainModalState = OptionChainModalState(),
     val modalStatusMessage: String? = null,
     val spotIndices: List<Instrument> = emptyList(),
+    val quickWatchlistSymbols: List<Instrument> = emptyList(),
     val openPosition: Position? = null,
     val pendingOrders: List<Order> = emptyList(),
     val tradeOnChart: TradeOnChartState = TradeOnChartState(expanded = true),
@@ -278,7 +303,15 @@ data class ChartUiState(
     val engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     val trendikaterrTtc: TrendikaterrTtcResult? = null,
     val liquidityProfilerConfig: LiquidityDeltaProfilerConfig = LiquidityDeltaProfilerConfig(),
-    val liquidityDeltaProfiler: LiquidityDeltaProfilerResult? = null
+    val liquidityDeltaProfiler: LiquidityDeltaProfilerResult? = null,
+    val oteFibEvaluation: OteFibonacciEvaluation? = null,
+    val range26Result: Range26Result? = null,
+    val replayState: BarReplayState = BarReplayState(),
+    val replaySpeed: ReplaySpeed = ReplaySpeed.NORMAL,
+    val priceAlerts: List<PriceAlert> = emptyList(),
+    val triggeredAlertBanner: TriggeredPriceAlertEvent? = null,
+    val recentlyCrossedAlertIds: Set<String> = emptySet(),
+    val hasNotificationPermission: Boolean = true
 )
 
 private data class OrderflowComputed(
@@ -303,7 +336,9 @@ private data class ComputedFrame(
     val fibonacciLevels: FibonacciLevels? = null,
     val engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     val trendikaterrTtc: TrendikaterrTtcResult? = null,
-    val liquidityDeltaProfiler: LiquidityDeltaProfilerResult? = null
+    val liquidityDeltaProfiler: LiquidityDeltaProfilerResult? = null,
+    val oteFibEvaluation: OteFibonacciEvaluation? = null,
+    val range26Result: Range26Result? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -316,7 +351,8 @@ class ChartViewModel @Inject constructor(
     private val signalRepository: SignalRepository,
     private val aiMarketRepository: AiMarketRepository,
     private val marketDepthRepository: MarketDepthRepository,
-    private val orderflowTapeRepository: OrderflowTapeRepository
+    private val orderflowTapeRepository: OrderflowTapeRepository,
+    private val priceAlertRepository: PriceAlertRepository
 ) : ViewModel() {
 
     private val route = savedStateHandle.toRoute<ChartRoute>()
@@ -351,22 +387,33 @@ class ChartViewModel @Inject constructor(
     private val _tradeOnChart = MutableStateFlow(TradeOnChartState(expanded = true))
     private val _indicesStopChart = MutableStateFlow(IndicesStopChartState())
     private val _selectedPanelTab = MutableStateFlow(ChartPanelTab.CHART)
+    private val _replayState = MutableStateFlow(BarReplayState())
+    private val _replaySpeed = MutableStateFlow(ReplaySpeed.NORMAL)
+    private val _triggeredAlertBanner = MutableStateFlow<TriggeredPriceAlertEvent?>(null)
+    private val _recentlyCrossedAlertIds = MutableStateFlow<Set<String>>(emptySet())
     private val allInstrumentsState: StateFlow<List<Instrument>> = marketDataRepository.instruments.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.Eagerly,
+        started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = emptyList()
     )
 
+    private val isRecomputing = java.util.concurrent.atomic.AtomicBoolean(false)
     private var refreshJob: Job? = null
     private var optionChainJob: Job? = null
     private var stopChartJob: Job? = null
+    private var replayPlayJob: Job? = null
+    private var alertBannerJob: Job? = null
 
     private val viewSettings = combine(_timeframe, _htf, _overlays, _pane, _visibleBars) { tf, htf, ov, pane, bars ->
         ViewSettings(tf, htf, ov, pane, bars)
     }
 
-    private val statusFlow = combine(_pan, _loading, _historyNote, _riskPercent, _interactive) { pan, loading, note, risk, inter ->
-        StatusBits(pan, loading, note, risk, inter)
+    private val baseStatusFlow = combine(_pan, _loading, _historyNote, _riskPercent, _interactive) { pan, loading, note, risk, inter ->
+        BaseStatusBits(pan, loading, note, risk, inter)
+    }
+
+    private val statusFlow = combine(baseStatusFlow, _replayState, _replaySpeed) { base, replay, speed ->
+        StatusBits(base.pan, base.loading, base.note, base.risk, base.interactive, replay, speed)
     }
 
     private val aiFlow = combine(_aiChartState, aiMarketRepository.connectionStatus, _patternAiStates) { aiState, conn, patMap ->
@@ -412,28 +459,72 @@ class ChartViewModel @Inject constructor(
         }
         .distinctUntilChanged()
 
+    private val quickWatchlistFlow = marketDataRepository.instruments
+        .map { allInsts ->
+            val priority = listOf("RELIANCE", "HDFCBANK", "ICICIBANK", "TCS", "INFY", "SBIN", "TATAMOTORS", "BTCUSDT", "ETHUSDT")
+            val bySym = allInsts.associateBy { it.symbol.uppercase() }
+            val prioritized = priority.mapNotNull { bySym[it] }
+            val extra = allInsts.filter { it.symbol.uppercase() !in spotIndexSymbolSet && it.symbol.uppercase() !in priority }
+                .take(8)
+            (prioritized + extra).distinctBy { it.symbol }.take(12)
+        }
+        .distinctUntilChanged()
+
     private val tradeOnChartBundleFlow = combine(
         _symbol,
         spotIndexInstrumentsFlow,
+        quickWatchlistFlow,
         tradingRepository.positions,
         tradingRepository.orders,
         _tradeOnChart
-    ) { sym, spots, positions, orders, toc ->
+    ) { arr ->
+        val sym = arr[0] as String
+        @Suppress("UNCHECKED_CAST")
+        val spots = arr[1] as List<Instrument>
+        @Suppress("UNCHECKED_CAST")
+        val quickList = arr[2] as List<Instrument>
+        @Suppress("UNCHECKED_CAST")
+        val positions = arr[3] as List<Position>
+        @Suppress("UNCHECKED_CAST")
+        val orders = arr[4] as List<Order>
+        val toc = arr[5] as TradeOnChartState
         val pos = positions.firstOrNull { it.symbol.equals(sym, ignoreCase = true) }
         val pending = orders.filter { it.symbol.equals(sym, ignoreCase = true) && it.status == OrderStatus.PENDING }
-        TradeOnChartBundle(sym, spots, pos, pending, toc)
+        TradeOnChartBundle(sym, spots, quickList, pos, pending, toc)
+    }.distinctUntilChanged()
+
+    private val symbolPriceAlertsFlow = combine(
+        _symbol,
+        priceAlertRepository.allAlerts
+    ) { sym, alerts ->
+        alerts.filter { it.symbol.equals(sym, ignoreCase = true) }
+            .sortedWith(compareByDescending<PriceAlert> { it.isActive }.thenByDescending { it.createdAtMillis })
+    }.distinctUntilChanged()
+
+    private val alertOverlayBundleFlow = combine(
+        symbolPriceAlertsFlow,
+        _triggeredAlertBanner,
+        _recentlyCrossedAlertIds
+    ) { alerts, banner, crossedIds ->
+        AlertOverlayBundle(
+            alerts = alerts,
+            triggeredBanner = banner,
+            recentlyCrossedIds = crossedIds
+        )
     }.distinctUntilChanged()
 
     private val stopChartAndPerfFlow = combine(
         _indicesStopChart,
         _selectedPanelTab,
         _symbol,
-        tradingRepository.journalEntries
-    ) { stopChart, panelTab, sym, journalEntries ->
+        tradingRepository.journalEntries,
+        alertOverlayBundleFlow
+    ) { stopChart, panelTab, sym, journalEntries, alertBundle ->
         StopChartAndPerfBundle(
             indicesStopChart = stopChart,
             selectedPanelTab = panelTab,
-            instrumentPerformance = computeInstrumentJournalPerformance(sym, journalEntries)
+            instrumentPerformance = computeInstrumentJournalPerformance(sym, journalEntries),
+            alertBundle = alertBundle
         )
     }.distinctUntilChanged()
 
@@ -451,7 +542,8 @@ class ChartViewModel @Inject constructor(
             tradeBundle = tocBundle,
             indicesStopChart = stopAndPerf.indicesStopChart,
             selectedPanelTab = stopAndPerf.selectedPanelTab,
-            instrumentPerformance = stopAndPerf.instrumentPerformance
+            instrumentPerformance = stopAndPerf.instrumentPerformance,
+            alertBundle = stopAndPerf.alertBundle
         )
     }
 
@@ -502,12 +594,35 @@ class ChartViewModel @Inject constructor(
             cotAvailability = CotAvailability.forSegment(segment),
             isOrderflowEstimated = computed.orderflow.isEstimated
         )
+        val baseAnalysis = computed.analysis
+        val liveLtp = inst?.ltp?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
+        val patchedAnalysis = if (
+            baseAnalysis != null &&
+            liveLtp != null &&
+            inst.symbol.equals(activeSymbol, ignoreCase = true) &&
+            !status.replayState.isActive &&
+            baseAnalysis.candles.isNotEmpty()
+        ) {
+            val lastBar = baseAnalysis.candles.last()
+            if (lastBar.close != liveLtp) {
+                val updatedLast = lastBar.copy(
+                    close = liveLtp,
+                    high = maxOf(lastBar.high, liveLtp),
+                    low = minOf(lastBar.low, liveLtp)
+                )
+                baseAnalysis.copy(candles = baseAnalysis.candles.dropLast(1) + updatedLast)
+            } else {
+                baseAnalysis
+            }
+        } else {
+            baseAnalysis
+        }
         ChartUiState(
             symbol = activeSymbol,
             instrument = inst,
             timeframe = view.tf,
             higherTimeframe = view.htf,
-            analysis = computed.analysis,
+            analysis = patchedAnalysis,
             amdFrames = computed.amd,
             mdrFrames = computed.mdr,
             overlays = view.overlays,
@@ -546,6 +661,7 @@ class ChartViewModel @Inject constructor(
             optionChainModal = analyticalAndTrade.optionChainModal,
             modalStatusMessage = analyticalAndTrade.statusMessage,
             spotIndices = analyticalAndTrade.tradeBundle.spotIndices,
+            quickWatchlistSymbols = analyticalAndTrade.tradeBundle.quickWatchlistSymbols,
             openPosition = analyticalAndTrade.tradeBundle.openPosition,
             pendingOrders = analyticalAndTrade.tradeBundle.pendingOrders,
             tradeOnChart = analyticalAndTrade.tradeBundle.tradeOnChart,
@@ -565,9 +681,17 @@ class ChartViewModel @Inject constructor(
             engineeredLiquidity = computed.engineeredLiquidity,
             trendikaterrTtc = computed.trendikaterrTtc,
             liquidityProfilerConfig = status.interactive.liquidityProfilerConfig,
-            liquidityDeltaProfiler = computed.liquidityDeltaProfiler
+            liquidityDeltaProfiler = computed.liquidityDeltaProfiler,
+            oteFibEvaluation = computed.oteFibEvaluation,
+            range26Result = computed.range26Result,
+            replayState = status.replayState,
+            replaySpeed = status.replaySpeed,
+            priceAlerts = analyticalAndTrade.alertBundle.alerts,
+            triggeredAlertBanner = analyticalAndTrade.alertBundle.triggeredBanner,
+            recentlyCrossedAlertIds = analyticalAndTrade.alertBundle.recentlyCrossedIds,
+            hasNotificationPermission = priceAlertRepository.hasSystemNotificationPermission()
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChartUiState(symbol = route.symbol))
+    }.conflate().flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChartUiState(symbol = route.symbol))
 
     init {
         viewModelScope.launch {
@@ -610,16 +734,39 @@ class ChartViewModel @Inject constructor(
             it.equals(route.symbol, ignoreCase = true)
         } ?: "NIFTY"
         loadIndicesStopChart(initialStopIndex)
+        priceAlertRepository.startMonitoring()
+        viewModelScope.launch {
+            priceAlertRepository.triggeredEvents.collect { event ->
+                if (event.alert.symbol.equals(_symbol.value, ignoreCase = true)) {
+                    _triggeredAlertBanner.value = event
+                    _recentlyCrossedAlertIds.update { it + event.alert.id }
+                    alertBannerJob?.cancel()
+                    alertBannerJob = viewModelScope.launch {
+                        delay(10_000L)
+                        if (_triggeredAlertBanner.value?.alert?.id == event.alert.id) {
+                            _triggeredAlertBanner.value = null
+                        }
+                        delay(6_000L)
+                        _recentlyCrossedAlertIds.update { it - event.alert.id }
+                    }
+                }
+            }
+        }
         startRefreshLoop(loadHistoryFirst = true)
     }
 
     fun selectSymbol(newSymbol: String) {
         val clean = newSymbol.trim().uppercase()
         if (clean.isBlank() || clean.equals(_symbol.value, ignoreCase = true)) return
+        replayPlayJob?.cancel()
+        _replayState.value = BarReplayState()
         _symbol.value = clean
         _pan.value = 0
         _aiChartState.value = AiUiState.Idle
         _patternAiStates.value = emptyMap()
+        alertBannerJob?.cancel()
+        _triggeredAlertBanner.value = null
+        _recentlyCrossedAlertIds.value = emptySet()
         _tradeOnChart.update {
             it.copy(
                 draftLimitPrice = null,
@@ -634,6 +781,175 @@ class ChartViewModel @Inject constructor(
             loadIndicesStopChart(clean)
         }
         startRefreshLoop(loadHistoryFirst = true)
+    }
+
+    fun createPriceAlert(
+        targetPrice: BigDecimal,
+        condition: PriceAlertCondition,
+        note: String
+    ) {
+        val curSym = _symbol.value
+        val curInst = uiState.value.instrument ?: run {
+            val seg = if (curSym.contains("USD", ignoreCase = true)) MarketSegment.CRYPTO else MarketSegment.NSE
+            val fallbackLtp = BigDecimal.valueOf(uiState.value.analysis?.lastClose ?: targetPrice.toDouble())
+                .setScale(2, RoundingMode.HALF_UP)
+            Instrument(
+                symbol = curSym,
+                displayName = curSym,
+                segment = seg,
+                type = InstrumentType.STOCK,
+                lotSize = 1,
+                tickSize = BigDecimal("0.05"),
+                ltp = fallbackLtp,
+                previousClose = fallbackLtp,
+                dayHigh = fallbackLtp,
+                dayLow = fallbackLtp,
+                volume = 0L
+            )
+        }
+        viewModelScope.launch {
+            priceAlertRepository.startMonitoring()
+            val result = priceAlertRepository.createAlert(
+                instrument = curInst,
+                targetPrice = targetPrice,
+                condition = condition,
+                note = note
+            )
+            result.onFailure { err ->
+                _modalStatusMessage.value = err.message ?: "Unable to create price alert."
+            }
+        }
+    }
+
+    fun deletePriceAlert(alertId: String) {
+        viewModelScope.launch {
+            priceAlertRepository.deleteAlert(alertId)
+            _recentlyCrossedAlertIds.update { it - alertId }
+            if (_triggeredAlertBanner.value?.alert?.id == alertId) {
+                _triggeredAlertBanner.value = null
+            }
+        }
+    }
+
+    fun rearmPriceAlert(alert: PriceAlert) {
+        viewModelScope.launch {
+            val ltp = uiState.value.instrument?.ltp ?: alert.targetPrice
+            priceAlertRepository.rearmAlert(alert, ltp)
+            _recentlyCrossedAlertIds.update { it - alert.id }
+            if (_triggeredAlertBanner.value?.alert?.id == alert.id) {
+                _triggeredAlertBanner.value = null
+            }
+        }
+    }
+
+    fun createIndicatorAlert(
+        kind: AlertTriggerKind,
+        note: String
+    ) {
+        val curSym = _symbol.value
+        val curInst = uiState.value.instrument ?: run {
+            val seg = if (curSym.contains("USD", ignoreCase = true)) MarketSegment.CRYPTO else MarketSegment.NSE
+            val fallbackLtp = BigDecimal.valueOf(uiState.value.analysis?.lastClose ?: 100.0)
+                .setScale(2, RoundingMode.HALF_UP)
+            Instrument(
+                symbol = curSym,
+                displayName = curSym,
+                segment = seg,
+                type = InstrumentType.STOCK,
+                lotSize = 1,
+                tickSize = BigDecimal("0.05"),
+                ltp = fallbackLtp,
+                previousClose = fallbackLtp,
+                dayHigh = fallbackLtp,
+                dayLow = fallbackLtp,
+                volume = 0L
+            )
+        }
+        viewModelScope.launch {
+            priceAlertRepository.startMonitoring()
+            val result = priceAlertRepository.createAlert(
+                instrument = curInst,
+                targetPrice = curInst.ltp,
+                condition = kind.defaultCondition,
+                note = note,
+                triggerKind = kind
+            )
+            result.onSuccess {
+                _modalStatusMessage.value = "${kind.label} alert armed for $curSym"
+            }.onFailure { err ->
+                _modalStatusMessage.value = err.message ?: "Unable to create indicator alert."
+            }
+        }
+    }
+
+    fun moveAlertLine(alertId: String, rawNewPrice: Double) {
+        if (!rawNewPrice.isFinite() || rawNewPrice <= 0.0) return
+        val tick = uiState.value.instrument?.tickSize ?: BigDecimal("0.05")
+        val snapped = RiskMath.roundToTick(BigDecimal.valueOf(rawNewPrice), tick)
+        val curLtp = uiState.value.instrument?.ltp ?: snapped
+        viewModelScope.launch {
+            priceAlertRepository.updateAlertTargetPrice(alertId, snapped, curLtp)
+                .onSuccess {
+                    _modalStatusMessage.value = "Alert moved to ${RiskMath.formatPrice(snapped, uiState.value.instrument?.segment ?: MarketSegment.NSE)}"
+                }
+        }
+    }
+
+    fun movePositionRiskLine(isSl: Boolean, rawNewPrice: Double) {
+        val pos = uiState.value.openPosition ?: return
+        if (!rawNewPrice.isFinite() || rawNewPrice <= 0.0) return
+        val tick = uiState.value.instrument?.tickSize ?: BigDecimal("0.05")
+        val snapped = RiskMath.roundToTick(BigDecimal.valueOf(rawNewPrice), tick)
+        val newSl = if (isSl) snapped else pos.activeSlPrice
+        val newTgt = if (!isSl) snapped else pos.activeTargetPrice
+        viewModelScope.launch {
+            tradingRepository.updatePositionRiskControls(
+                positionId = pos.id,
+                newSlPrice = newSl,
+                newTargetPrice = newTgt,
+                isTslEnabled = pos.isTslEnabled,
+                tslMode = pos.tslTrailMode,
+                tslValue = pos.tslTrailValue,
+                isTrailingTargetEnabled = pos.isTrailingTargetEnabled,
+                trailingTargetMode = pos.trailingTargetTrailMode,
+                trailingTargetValue = pos.trailingTargetTrailValue
+            ).fold(
+                onSuccess = {
+                    val label = if (isSl) "SL" else "Target"
+                    _tradeOnChart.update {
+                        it.copy(
+                            statusMessage = "$label updated to ${RiskMath.formatPrice(snapped, pos.segment)}",
+                            statusIsError = false
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _tradeOnChart.update {
+                        it.copy(
+                            statusMessage = err.message ?: "Cannot move risk line",
+                            statusIsError = true
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun moveDraftRiskLine(isSl: Boolean, rawNewPrice: Double) {
+        if (!rawNewPrice.isFinite() || rawNewPrice <= 0.0) return
+        val tick = uiState.value.instrument?.tickSize ?: BigDecimal("0.05")
+        val snapped = RiskMath.roundToTick(BigDecimal.valueOf(rawNewPrice), tick).toDouble()
+        _tradeOnChart.update { cur ->
+            if (isSl) {
+                cur.copy(draftSlPrice = snapped, statusMessage = "Draft SL moved to $snapped", statusIsError = false)
+            } else {
+                cur.copy(draftTargetPrice = snapped, statusMessage = "Draft Target moved to $snapped", statusIsError = false)
+            }
+        }
+    }
+
+    fun clearTriggeredAlertBanner() {
+        _triggeredAlertBanner.value = null
     }
 
     fun toggleTradeDock() {
@@ -1099,6 +1415,8 @@ class ChartViewModel @Inject constructor(
             return
         }
         if (tf == _timeframe.value) return
+        replayPlayJob?.cancel()
+        _replayState.value = BarReplayState()
         _timeframe.value = tf
         _htf.value = tf.higherTimeframes.firstOrNull()
         _pan.value = 0
@@ -1156,6 +1474,154 @@ class ChartViewModel @Inject constructor(
         applyIndicatorSetToLiveChart(ChartIndicatorPreset.GROWTHVISTA_ANALYTICAL_ENABLED)
         _pane.value = LowerPane.MACD
         _showConfluenceSidePanel.value = true
+    }
+
+    /** One-tap preset: 11 EMA (3-color Trendikaterr) + VWAP + Standard & Camarilla Pivots + Volume. */
+    fun applyScalp11EmaVwapPivotsPreset() {
+        applyIndicatorSetToLiveChart(ChartIndicatorPreset.SCALP_11EMA_VWAP_PIVOTS)
+        _pane.value = LowerPane.VOLUME
+        recomputeSoon()
+    }
+
+    /** One-tap preset: 5m OTE Fibonacci Golden Zone (0.618/0.705/0.79) + EMA 21/50 + Volume. */
+    fun applyOteFibPreset(switchToFiveMinute: Boolean = true) {
+        if (switchToFiveMinute && _timeframe.value != Timeframe.M5) {
+            setTimeframe(Timeframe.M5)
+        }
+        applyIndicatorSetToLiveChart(ChartIndicatorPreset.OTE_FIB_5M)
+        _pane.value = LowerPane.VOLUME
+        recomputeSoon()
+    }
+
+    // ---------------------------------------------------------------- Bar-by-Bar Replay & Virtual Practice
+
+    fun toggleReplayMode() {
+        if (_replayState.value.isActive) {
+            replayJumpToLive()
+            return
+        }
+        viewModelScope.launch {
+            val curSym = _symbol.value
+            val tf = _timeframe.value
+            val inst = signalRepository.getInstrumentSnapshot(curSym) ?: uiState.value.instrument
+            val raw = signalRepository.getRecentCandles(curSym, tf)
+            val source = if (raw.size >= 40) raw else FallbackCandleSynthesizer.synthesize(curSym, tf, inst, count = 110)
+            if (source.size < 20) return@launch
+            replayPlayJob?.cancel()
+            _pan.value = 0
+            _replayState.value = BarReplayEngine.start(
+                candles = source,
+                selectedDateMillis = null,
+                dataSourceLabel = "${tf.label} Practice Replay"
+            )
+            recomputeSoon()
+        }
+    }
+
+    fun replayStepForward() {
+        val current = _replayState.value
+        if (!current.isActive) return
+        val next = BarReplayEngine.stepForwardWithVirtualTrade(current)
+        if (!next.canStepForward) {
+            replayPlayJob?.cancel()
+        }
+        _replayState.value = next
+        recomputeSoon()
+    }
+
+    fun replayStepBack() {
+        replayPlayJob?.cancel()
+        val current = _replayState.value
+        if (!current.isActive) return
+        _replayState.value = BarReplayEngine.stepBackward(current)
+        recomputeSoon()
+    }
+
+    fun replayTogglePlay() {
+        val current = _replayState.value
+        if (!current.isActive) return
+        if (current.isPlaying) {
+            replayPlayJob?.cancel()
+            _replayState.update { it.copy(isPlaying = false) }
+            return
+        }
+        if (!current.canStepForward) return
+        _replayState.update { it.copy(isPlaying = true) }
+        replayPlayJob?.cancel()
+        replayPlayJob = viewModelScope.launch {
+            while (isActive) {
+                delay(_replaySpeed.value.delayMs)
+                val snap = _replayState.value
+                if (!snap.isActive || !snap.isPlaying || !snap.canStepForward) {
+                    _replayState.update { it.copy(isPlaying = false) }
+                    break
+                }
+                val stepped = BarReplayEngine.stepForwardWithVirtualTrade(snap)
+                _replayState.value = if (!stepped.canStepForward) stepped.copy(isPlaying = false) else stepped
+                recompute()
+                if (!stepped.canStepForward) break
+            }
+        }
+    }
+
+    fun cycleReplaySpeed() {
+        val all = ReplaySpeed.entries
+        val nextIdx = (all.indexOf(_replaySpeed.value) + 1) % all.size
+        _replaySpeed.value = all[nextIdx]
+    }
+
+    fun replayJumpToLive() {
+        replayPlayJob?.cancel()
+        _replayState.value = BarReplayState()
+        recomputeSoon()
+    }
+
+    fun virtualReplayBuy() {
+        openVirtualReplaySide(OrderSide.BUY)
+    }
+
+    fun virtualReplaySell() {
+        openVirtualReplaySide(OrderSide.SELL)
+    }
+
+    fun virtualReplayClose() {
+        _replayState.update { BarReplayEngine.closeVirtualTrade(it) }
+    }
+
+    fun virtualReplayReset() {
+        _replayState.update { BarReplayEngine.resetVirtualTrades(it) }
+    }
+
+    private fun openVirtualReplaySide(side: OrderSide) {
+        val replay = _replayState.value
+        if (!replay.isActive) return
+        val bar = replay.currentCandle ?: return
+        val entry = bar.close
+        val ote = _computed.value.oteFibEvaluation
+        val isLong = side == OrderSide.BUY
+        val useOte = _overlays.value.oteFib && ote != null &&
+            ((isLong && ote.side == com.example.domain.pattern.TradeSide.LONG) ||
+                (!isLong && ote.side == com.example.domain.pattern.TradeSide.SHORT))
+        val sl: Double
+        val target: Double
+        if (useOte && ote != null) {
+            sl = ote.stopLoss
+            target = ote.target1
+        } else {
+            val atrApprox = (bar.high - bar.low).coerceAtLeast(entry * 0.004)
+            sl = if (isLong) entry - atrApprox * 1.2 else entry + atrApprox * 1.2
+            target = if (isLong) entry + atrApprox * 2.4 else entry - atrApprox * 2.4
+        }
+        val lotQty = (uiState.value.instrument?.lotSize ?: 1).coerceAtLeast(1)
+        _replayState.update {
+            BarReplayEngine.openVirtualTrade(
+                state = it,
+                side = side,
+                quantity = lotQty,
+                stopLoss = sl,
+                targetPrice = target
+            )
+        }
     }
 
     fun toggleConfluenceSidePanel() {
@@ -1327,11 +1793,14 @@ class ChartViewModel @Inject constructor(
                 macd = ChartIndicator.MACD in indicators,
                 atr = ChartIndicator.ATR in indicators,
                 stochastic = ChartIndicator.STOCHASTIC in indicators,
+                pivots = ChartIndicator.PIVOTS in indicators,
                 camarillaLevels = ChartIndicator.CAMARILLA_LEVELS in indicators,
                 fibonacciLevels = ChartIndicator.FIBONACCI_LEVELS in indicators,
                 engineeredLiquidity = ChartIndicator.ENGINEERED_LIQUIDITY in indicators,
                 trendikaterrTtc = ChartIndicator.TRENDIKATERR_TTC in indicators,
-                liquidityDeltaProfiler = ChartIndicator.LIQUIDITY_DELTA_PROFILER in indicators
+                liquidityDeltaProfiler = ChartIndicator.LIQUIDITY_DELTA_PROFILER in indicators,
+                oteFib = ChartIndicator.OTE_FIB in indicators,
+                range26 = ChartIndicator.RANGE_2_6 in indicators
             )
         }
         val turnedOn = toggled != null && toggled in indicators
@@ -1404,7 +1873,11 @@ class ChartViewModel @Inject constructor(
                 }
                 OverlayKey.VWAP_BANDS -> o.copy(vwapBands = !o.vwapBands)
                 OverlayKey.HTF -> o.copy(htfShadow = !o.htfShadow)
-                OverlayKey.PIVOTS -> o.copy(pivots = !o.pivots)
+                OverlayKey.PIVOTS -> {
+                    val next = !o.pivots
+                    syncIndicatorFlag(ChartIndicator.PIVOTS, next)
+                    o.copy(pivots = next)
+                }
                 OverlayKey.SMC -> o.copy(smcZones = !o.smcZones)
                 OverlayKey.LIQUIDITY -> o.copy(liquidity = !o.liquidity)
                 OverlayKey.STRUCTURE -> o.copy(structure = !o.structure)
@@ -1438,6 +1911,16 @@ class ChartViewModel @Inject constructor(
                     val next = !o.liquidityDeltaProfiler
                     syncIndicatorFlag(ChartIndicator.LIQUIDITY_DELTA_PROFILER, next)
                     o.copy(liquidityDeltaProfiler = next)
+                }
+                OverlayKey.OTE_FIB -> {
+                    val next = !o.oteFib
+                    syncIndicatorFlag(ChartIndicator.OTE_FIB, next)
+                    o.copy(oteFib = next)
+                }
+                OverlayKey.RANGE_2_6 -> {
+                    val next = !o.range26
+                    syncIndicatorFlag(ChartIndicator.RANGE_2_6, next)
+                    o.copy(range26 = next)
                 }
             }
         }
@@ -1785,23 +2268,43 @@ class ChartViewModel @Inject constructor(
                 _loading.value = false
             }
             while (isActive) {
-                recompute()
+                val appStarted = runCatching {
+                    ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                }.getOrDefault(true)
+                if (appStarted) {
+                    recompute()
+                }
                 delay(REFRESH_MS)
             }
         }
     }
 
     private suspend fun recompute() {
+        if (!isRecomputing.compareAndSet(false, true)) return
+        try {
+            recomputeInternal()
+        } finally {
+            isRecomputing.set(false)
+        }
+    }
+
+    private suspend fun recomputeInternal() {
         val curSym = _symbol.value
         val tf = _timeframe.value
         val htf = _htf.value
         val instrumentSnapshot = signalRepository.getInstrumentSnapshot(curSym) ?: uiState.value.instrument
         val segment: MarketSegment? = instrumentSnapshot?.segment
         val rawCandles = signalRepository.getRecentCandles(curSym, tf)
-        val candles = if (rawCandles.size >= 30) {
+        val fullCandles = if (rawCandles.size >= 30) {
             rawCandles
         } else {
             FallbackCandleSynthesizer.synthesize(curSym, tf, instrumentSnapshot, count = 90)
+        }
+        val replaySnap = _replayState.value
+        val candles = if (replaySnap.isActive && replaySnap.replayedCandles.isNotEmpty()) {
+            replaySnap.replayedCandles
+        } else {
+            fullCandles
         }
         val h1 = signalRepository.getRecentCandles(curSym, Timeframe.H1)
         val h4 = signalRepository.getRecentCandles(curSym, Timeframe.H4)
@@ -1992,6 +2495,12 @@ class ChartViewModel @Inject constructor(
                     config = profCfg
                 )
             }.getOrNull()
+            val oteFibEval = runCatching {
+                OteFibonacciAnalyzer.findMostRecent(candles, maxLookbackBars = 24)
+            }.getOrNull()
+            val range26Eval = runCatching {
+                Range26Calculator.computeLatest(candles, lookbackBars = 24)
+            }.getOrNull()
 
             ComputedFrame(
                 analysis = analysis,
@@ -2005,10 +2514,31 @@ class ChartViewModel @Inject constructor(
                 fibonacciLevels = fibonacci,
                 engineeredLiquidity = engLiquidity,
                 trendikaterrTtc = trendikaterr,
-                liquidityDeltaProfiler = liquidityProfiler
+                liquidityDeltaProfiler = liquidityProfiler,
+                oteFibEvaluation = oteFibEval,
+                range26Result = range26Eval
             )
         }
         _computed.value = computed
+        if (!replaySnap.isActive && candles.size >= 2) {
+            val prevIdx = candles.lastIndex - 1
+            val currIdx = candles.lastIndex
+            val prevClose = candles[prevIdx].close
+            val currClose = candles[currIdx].close
+            val prevEma11 = computed.trendikaterrTtc?.ema11?.getOrNull(prevIdx)
+            val currEma11 = computed.trendikaterrTtc?.ema11?.getOrNull(currIdx)
+            val prevVwap = computed.analysis?.vwap?.getOrNull(prevIdx)?.vwap
+            val currVwap = computed.analysis?.vwap?.getOrNull(currIdx)?.vwap
+            priceAlertRepository.evaluateIndicatorCrosses(
+                symbol = curSym,
+                prevClose = prevClose,
+                currClose = currClose,
+                prevEma11 = prevEma11,
+                currEma11 = currEma11,
+                prevVwap = prevVwap,
+                currVwap = currVwap
+            )
+        }
     }
 
     private data class ViewSettings(
@@ -2038,12 +2568,22 @@ class ChartViewModel @Inject constructor(
         val liquidityProfilerConfig: LiquidityDeltaProfilerConfig = LiquidityDeltaProfilerConfig()
     )
 
-    private data class StatusBits(
+    private data class BaseStatusBits(
         val pan: Int,
         val loading: Boolean,
         val note: String,
         val risk: Double,
         val interactive: InteractiveChartState
+    )
+
+    private data class StatusBits(
+        val pan: Int,
+        val loading: Boolean,
+        val note: String,
+        val risk: Double,
+        val interactive: InteractiveChartState,
+        val replayState: BarReplayState,
+        val replaySpeed: ReplaySpeed
     )
 
     private data class LiveOrderflowStreams(
@@ -2056,15 +2596,23 @@ class ChartViewModel @Inject constructor(
     private data class TradeOnChartBundle(
         val symbol: String,
         val spotIndices: List<Instrument>,
+        val quickWatchlistSymbols: List<Instrument>,
         val openPosition: Position?,
         val pendingOrders: List<Order>,
         val tradeOnChart: TradeOnChartState
     )
 
+    private data class AlertOverlayBundle(
+        val alerts: List<PriceAlert>,
+        val triggeredBanner: TriggeredPriceAlertEvent?,
+        val recentlyCrossedIds: Set<String>
+    )
+
     private data class StopChartAndPerfBundle(
         val indicesStopChart: IndicesStopChartState,
         val selectedPanelTab: ChartPanelTab,
-        val instrumentPerformance: InstrumentJournalPerformance
+        val instrumentPerformance: InstrumentJournalPerformance,
+        val alertBundle: AlertOverlayBundle
     )
 
     private data class AnalyticalAndTradeBundle(
@@ -2074,7 +2622,8 @@ class ChartViewModel @Inject constructor(
         val tradeBundle: TradeOnChartBundle,
         val indicesStopChart: IndicesStopChartState,
         val selectedPanelTab: ChartPanelTab,
-        val instrumentPerformance: InstrumentJournalPerformance
+        val instrumentPerformance: InstrumentJournalPerformance,
+        val alertBundle: AlertOverlayBundle
     )
 
     companion object {

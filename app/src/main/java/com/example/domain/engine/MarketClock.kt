@@ -1,5 +1,6 @@
 package com.example.domain.engine
 
+import com.example.domain.model.CustomSquareOffConfig
 import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.ValidityType
@@ -50,6 +51,10 @@ object MarketClock {
         return Instant.ofEpochMilli(nowMillis).atZone(IST_ZONE)
     }
 
+    fun currentIstDate(nowMillis: Long = System.currentTimeMillis()): LocalDate {
+        return nowIst(nowMillis).toLocalDate()
+    }
+
     /** Same instant seen from the US exchange floor; handles EST/EDT automatically. */
     fun nowNewYork(nowMillis: Long = System.currentTimeMillis()): ZonedDateTime {
         return Instant.ofEpochMilli(nowMillis).atZone(NEW_YORK_ZONE)
@@ -71,7 +76,8 @@ object MarketClock {
     fun isIntradaySquareOffTime(
         segment: MarketSegment,
         instrumentType: InstrumentType,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        customSquareOff: CustomSquareOffConfig? = null
     ): Boolean {
         val time = nowIst(nowMillis).toLocalTime()
         return when (segment) {
@@ -85,14 +91,16 @@ object MarketClock {
                     ny.toLocalTime() >= US_SQUARE_OFF_ET &&
                     ny.toLocalTime() <= US_SESSION_CLOSE_ET
             }
-            MarketSegment.NSE, MarketSegment.BSE ->
+            MarketSegment.NSE, MarketSegment.BSE -> {
+                val custom = customSquareOff?.takeIf { it.enabled }?.sanitized()
                 if (instrumentType == InstrumentType.OPTIONS) {
-                    // India Options remain tradable until 15:40 IST and auto square-off at 15:40 IST
-                    time >= OPTIONS_SQUARE_OFF_TIME && time <= OPTIONS_SESSION_CLOSE_TIME
+                    val start = custom?.toIndiaOptionsLocalTime() ?: OPTIONS_SQUARE_OFF_TIME
+                    time >= start && time <= OPTIONS_SESSION_CLOSE_TIME
                 } else {
-                    // India Equity & Futures square-off at 15:15 IST
-                    time >= INTRADAY_SQUARE_OFF_TIME && time <= SESSION_CLOSE_TIME
+                    val start = custom?.toIndiaEqLocalTime() ?: INTRADAY_SQUARE_OFF_TIME
+                    time >= start && time <= SESSION_CLOSE_TIME
                 }
+            }
         }
     }
 
@@ -196,12 +204,21 @@ object MarketClock {
     private fun isWeekday(day: DayOfWeek): Boolean =
         day != DayOfWeek.SATURDAY && day != DayOfWeek.SUNDAY
 
-    fun intradaySquareOffLabel(segment: MarketSegment, instrumentType: InstrumentType): String {
+    fun intradaySquareOffLabel(
+        segment: MarketSegment,
+        instrumentType: InstrumentType,
+        customSquareOff: CustomSquareOffConfig? = null
+    ): String {
+        val custom = customSquareOff?.takeIf { it.enabled }?.sanitized()
         return when (segment) {
             MarketSegment.CRYPTO -> "23:55 IST (24/7)"
             MarketSegment.MCX -> "23:15 IST"
             MarketSegment.NSE, MarketSegment.BSE ->
-                if (instrumentType == InstrumentType.OPTIONS) "15:40 IST (Options)" else "15:15 IST"
+                if (instrumentType == InstrumentType.OPTIONS) {
+                    custom?.formatOptLabel() ?: "15:40 IST (Options)"
+                } else {
+                    custom?.formatEqLabel() ?: "15:15 IST"
+                }
             MarketSegment.US_STOCK -> "15:45 ET (US Close)"
             MarketSegment.FOREX -> "23:55 IST (24/5 FX)"
         }

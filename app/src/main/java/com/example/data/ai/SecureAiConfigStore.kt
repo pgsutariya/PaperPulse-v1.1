@@ -30,9 +30,9 @@ enum class AiProvider(
     FIREBASE_AI_LOGIC(
         label = "Firebase AI Logic (Built-in)",
         shortLabel = "Firebase",
-        defaultModel = "gemini-4-hydrogen",
+        defaultModel = "gemini-4-neon",
         availableModels = listOf(
-            "gemini-4-hydrogen",
+            "gemini-4-neon",
             "gemini-3.5-flash-lite",
             "gemini-3.8-flash",
             "gemini-4-argon"
@@ -47,6 +47,7 @@ enum class AiProvider(
         defaultModel = "gemini-3.8-flash",
         availableModels = listOf(
             "gemini-3.8-flash",
+            "gemini-4-neon",
             "gemini-3.5-flash-lite",
             "gemini-4-argon",
             "gemini-2.5-pro",
@@ -109,6 +110,9 @@ data class AiProviderConfig(
     val effectiveModel: String
         get() {
             val raw = modelName.trim()
+            if (raw.equals("gemini-4-hydrogen", ignoreCase = true)) {
+                return "gemini-4-neon"
+            }
             if (provider == AiProvider.FIREBASE_AI_LOGIC && raw.startsWith("gemini-2.")) {
                 return provider.defaultModel
             }
@@ -179,6 +183,9 @@ class SecureAiConfigStore @Inject constructor(
 
     fun getSavedModelFor(provider: AiProvider): String {
         val raw = prefs.getString(modelForProvider(provider), null)?.trim().orEmpty()
+        if (raw.equals("gemini-4-hydrogen", ignoreCase = true)) {
+            return "gemini-4-neon"
+        }
         if (provider == AiProvider.FIREBASE_AI_LOGIC && raw.startsWith("gemini-2.")) {
             return provider.defaultModel
         }
@@ -193,10 +200,11 @@ class SecureAiConfigStore @Inject constructor(
     fun save(newConfig: AiProviderConfig) {
         updatedByUser.set(true)
         val rawModel = newConfig.modelName.trim()
-        val safeModel = if (newConfig.provider == AiProvider.FIREBASE_AI_LOGIC && rawModel.startsWith("gemini-2.")) {
-            newConfig.provider.defaultModel
-        } else {
-            rawModel.ifBlank { newConfig.provider.defaultModel }
+        val safeModel = when {
+            rawModel.equals("gemini-4-hydrogen", ignoreCase = true) -> "gemini-4-neon"
+            newConfig.provider == AiProvider.FIREBASE_AI_LOGIC && rawModel.startsWith("gemini-2.") ->
+                newConfig.provider.defaultModel
+            else -> rawModel.ifBlank { newConfig.provider.defaultModel }
         }
         val sanitized = AiProviderConfig(
             provider = newConfig.provider,
@@ -257,10 +265,11 @@ class SecureAiConfigStore @Inject constructor(
         val storedModelRaw = prefs.getString(modelForProvider(provider), null)
             ?: prefs.getString(KEY_MODEL, "")
             ?: ""
-        val migratedModel = if (provider == AiProvider.FIREBASE_AI_LOGIC && storedModelRaw.startsWith("gemini-2.")) {
-            provider.defaultModel
-        } else {
-            storedModelRaw.ifBlank { provider.defaultModel }
+        val migratedModel = when {
+            storedModelRaw.equals("gemini-4-hydrogen", ignoreCase = true) -> "gemini-4-neon"
+            provider == AiProvider.FIREBASE_AI_LOGIC && storedModelRaw.startsWith("gemini-2.") ->
+                provider.defaultModel
+            else -> storedModelRaw.ifBlank { provider.defaultModel }
         }
         val storedBaseUrl = prefs.getString(baseUrlForProvider(provider), null)
             ?: prefs.getString(KEY_BASE_URL, "")

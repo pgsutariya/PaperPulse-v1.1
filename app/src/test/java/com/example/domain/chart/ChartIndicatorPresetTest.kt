@@ -56,7 +56,10 @@ class ChartIndicatorPresetTest {
             ChartIndicator.FIBONACCI_LEVELS,
             ChartIndicator.ENGINEERED_LIQUIDITY,
             ChartIndicator.TRENDIKATERR_TTC,
-            ChartIndicator.LIQUIDITY_DELTA_PROFILER
+            ChartIndicator.LIQUIDITY_DELTA_PROFILER,
+            ChartIndicator.PIVOTS,
+            ChartIndicator.OTE_FIB,
+            ChartIndicator.RANGE_2_6
         )
 
         expectedOff.forEach { indicator ->
@@ -105,6 +108,7 @@ class ChartIndicatorPresetTest {
         assertFalse(overlays.engineeredLiquidity)
         assertFalse(overlays.trendikaterrTtc)
         assertFalse(overlays.liquidityDeltaProfiler)
+        assertFalse(overlays.range26)
     }
 
     @Test

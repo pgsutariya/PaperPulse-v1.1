@@ -51,6 +51,7 @@ import com.example.domain.chart.DrawingToolType
 import com.example.domain.model.MarketSegment
 import com.example.domain.options.OptionChainEligibility
 import com.example.domain.signal.Timeframe
+import com.example.ui.components.LiveFloatingPnlPill
 
 /**
  * Dedicated GoCharting Open-Source Chart screen added ALONGSIDE (never replacing) TradingView
@@ -185,6 +186,11 @@ fun GoChartingScreen(
                 .padding(padding)
                 .navigationBarsPadding()
         ) {
+            LiveFloatingPnlPill(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
+            )
             // Indices Spot Strip strictly ABOVE the WebView
             IndicesSpotChartStrip(
                 spotInstruments = state.spotIndices,

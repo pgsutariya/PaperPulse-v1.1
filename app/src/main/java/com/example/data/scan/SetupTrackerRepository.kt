@@ -149,6 +149,8 @@ class SetupTrackerRepository @Inject constructor(
         return updated
     }
 
+    private val trailGuard = com.example.domain.score.SetupTrailGuard()
+
     /**
      * Immediately advances an open [SetupStatus.AT_T1] or [SetupStatus.AT_T2] setup's trailing
      * stop-loss (or an [SetupStatus.ACTIVE] setup whose live price has already crossed T1) to
@@ -164,12 +166,17 @@ class SetupTrackerRepository @Inject constructor(
             (setup.status == SetupStatus.ACTIVE && setup.direction * (livePrice - setup.target1) >= 0.0)
         if (!eligible) return null
         val newStop = SetupTracker.trailedStopAfterT1(setup, livePrice)
-        val tightened = setup.direction * (newStop - setup.stop) > 1e-6
-        if (!tightened) return null
-        val bestR = round(max(setup.mfe, setup.rAt(livePrice)) * 100.0) / 100.0
-        val updated = setup.copy(stop = newStop, mfe = bestR)
-        dao.upsertSetups(listOf(updated.toEntity()))
-        return updated
+        if (!trailGuard.tryAcquireTrail(setup, newStop)) return null
+        var committed = false
+        return try {
+            val bestR = round(max(setup.mfe, setup.rAt(livePrice)) * 100.0) / 100.0
+            val updated = setup.copy(stop = newStop, mfe = bestR)
+            dao.upsertSetups(listOf(updated.toEntity()))
+            committed = true
+            updated
+        } finally {
+            trailGuard.finishTrail(setup.id, succeeded = committed)
+        }
     }
 
     /** Drops journal entries older than [retentionDays]. */

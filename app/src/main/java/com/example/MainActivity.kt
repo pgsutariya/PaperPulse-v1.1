@@ -53,16 +53,26 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.automirrored.rounded.ViewQuilt
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -76,6 +86,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -120,7 +131,9 @@ import com.example.domain.model.Instrument
 import com.example.domain.model.OrderSide
 import com.example.domain.model.OrderStatus
 import com.example.domain.voice.ParsedVoiceOrder
+import com.example.ui.components.GlobalAppToolId
 import com.example.ui.components.GlobalHotkeyGuard
+import com.example.ui.components.GlobalSearchSheet
 import com.example.ui.components.KeyboardHotkeysDialog
 import com.example.ui.components.LocalGlobalHotkeyGuard
 import com.example.ui.components.MarketSentimentDashboardBar
@@ -129,6 +142,7 @@ import com.example.ui.components.VoiceOrderBottomSheet
 import com.example.ui.components.VoiceOrderExecutionFeedback
 import com.example.ui.components.observeGlobalImeVisibility
 import com.example.ui.navigation.ChartRoute
+import com.example.ui.navigation.DualScalpChartRoute
 import com.example.ui.navigation.FeedSettingsRoute
 import com.example.ui.navigation.GlobalInstrumentDetailRoute
 import com.example.ui.navigation.GoChartingRoute
@@ -155,6 +169,7 @@ import androidx.navigation.toRoute
 import androidx.compose.material.icons.rounded.School
 import com.example.ui.navigation.WatchlistRoute
 import com.example.ui.screens.chart.ChartScreen
+import com.example.ui.screens.chart.DualScalpChartScreen
 import com.example.ui.screens.chart.GoChartingScreen
 import com.example.ui.screens.chart.LipiScriptStudioScreen
 import com.example.ui.screens.chart.MultiChartScreen
@@ -230,10 +245,15 @@ class MainShellViewModel @Inject constructor(
     signalRepository: SignalRepository,
     setupTrackerRepository: com.example.data.scan.SetupTrackerRepository,
     executionEngine: ExecutionEngine,
-    priceAlertRepository: com.example.data.alerts.PriceAlertRepository
+    priceAlertRepository: com.example.data.alerts.PriceAlertRepository,
+    private val googleAuthManager: com.example.data.cloud.GoogleAuthManager,
+    private val cloudBackupRepository: com.example.data.cloud.CloudBackupRepository
 ) : ViewModel() {
     val engineEvents = executionEngine.engineEvents
     val priceAlertEvents = priceAlertRepository.triggeredEvents
+    val cloudSyncSummary: StateFlow<com.example.data.cloud.CloudSyncSummary> = cloudBackupRepository.syncSummary
+    private val _cloudAuthBusy = MutableStateFlow(false)
+    val cloudAuthBusy: StateFlow<Boolean> = _cloudAuthBusy.asStateFlow()
 
     val instruments: StateFlow<List<Instrument>> = marketDataRepository.instruments
         .stateIn(
@@ -254,15 +274,20 @@ class MainShellViewModel @Inject constructor(
     val isRefreshingSentiment: StateFlow<Boolean> = marketIntelligenceRepository.isRefreshing
     val sentimentSyncLabel: StateFlow<String> = marketIntelligenceRepository.lastSyncLabel
 
+    private fun isAppStarted(): Boolean = runCatching {
+        androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.currentState
+            .isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+    }.getOrDefault(true)
+
     init {
         viewModelScope.launch(Dispatchers.Default) {
             marketDataRepository.instruments
                 .conflate()
                 .collect { liveList ->
-                    if (liveList.isNotEmpty()) {
+                    if (liveList.isNotEmpty() && isAppStarted()) {
                         marketIntelligenceRepository.mergeWatchlistInstruments(liveList)
-                        delay(2_500L)
                     }
+                    delay(3_000L)
                 }
         }
     }
@@ -288,7 +313,7 @@ class MainShellViewModel @Inject constructor(
                     it.tier == com.example.domain.score.SetupTier.HERO_ZERO
             }
         )
-    }.stateIn(
+    }.conflate().flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = ShellBadgeState()
@@ -326,6 +351,68 @@ class MainShellViewModel @Inject constructor(
                 }
             )
         }
+    }
+
+    fun signInCloudWithGoogle(activityContext: android.content.Context) {
+        if (_cloudAuthBusy.value) return
+        viewModelScope.launch {
+            _cloudAuthBusy.value = true
+            try {
+                val res = googleAuthManager.signInInteractive(activityContext)
+                res.onSuccess {
+                    cloudBackupRepository.syncUserProfile()
+                }.onFailure { err ->
+                    cloudBackupRepository.reportError(err.message ?: "Google sign-in failed")
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+            }
+        }
+    }
+
+    fun switchCloudGoogleAccount(activityContext: android.content.Context) {
+        if (_cloudAuthBusy.value) return
+        viewModelScope.launch {
+            _cloudAuthBusy.value = true
+            try {
+                val res = googleAuthManager.switchAccount(activityContext)
+                res.onSuccess {
+                    cloudBackupRepository.syncUserProfile()
+                }.onFailure { err ->
+                    cloudBackupRepository.reportError(err.message ?: "Google account switch failed")
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+            }
+        }
+    }
+
+    fun signOutCloud() {
+        if (_cloudAuthBusy.value) return
+        viewModelScope.launch {
+            _cloudAuthBusy.value = true
+            try {
+                googleAuthManager.signOut()
+            } finally {
+                _cloudAuthBusy.value = false
+            }
+        }
+    }
+
+    fun backupToCloud(profileName: String) {
+        viewModelScope.launch { cloudBackupRepository.backupAllLocalData(profileName) }
+    }
+
+    fun restoreFromCloud() {
+        viewModelScope.launch { cloudBackupRepository.restoreFromCloud() }
+    }
+
+    fun activateCloudProfile(profile: com.example.data.cloud.StrategySyncProfileDoc) {
+        viewModelScope.launch { cloudBackupRepository.activateCloudProfile(profile) }
+    }
+
+    fun setAutoCloudSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch { cloudBackupRepository.setAutoSyncEnabled(enabled) }
     }
 }
 
@@ -527,12 +614,17 @@ fun PaperPulseApp(
     val marketSentiment by shellViewModel.marketSentiment.collectAsStateWithLifecycle()
     val isRefreshingSentiment by shellViewModel.isRefreshingSentiment.collectAsStateWithLifecycle()
     val sentimentSyncLabel by shellViewModel.sentimentSyncLabel.collectAsStateWithLifecycle()
+    val cloudSyncSummary by shellViewModel.cloudSyncSummary.collectAsStateWithLifecycle()
+    val cloudAuthBusy by shellViewModel.cloudAuthBusy.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
     var showVoiceModal by rememberSaveable { mutableStateOf(false) }
     var showHotkeysDialog by rememberSaveable { mutableStateOf(false) }
     var showSentimentDialog by rememberSaveable { mutableStateOf(false) }
+    var showTopOverflowSheet by rememberSaveable { mutableStateOf(false) }
+    var showCloudSyncSheet by rememberSaveable { mutableStateOf(false) }
+    var showGlobalSearchSheet by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         shellViewModel.engineEvents.collect { msg ->
@@ -573,13 +665,6 @@ fun PaperPulseApp(
                 testTag = "nav_watchlist"
             ),
             TopLevelDestination(
-                label = "Heatmaps",
-                route = HeatmapsRoute,
-                selectedIcon = Icons.Filled.GridView,
-                unselectedIcon = Icons.Outlined.GridView,
-                testTag = "nav_heatmaps"
-            ),
-            TopLevelDestination(
                 label = "Signals",
                 route = SignalsRoute,
                 selectedIcon = Icons.Filled.Bolt,
@@ -599,13 +684,6 @@ fun PaperPulseApp(
                 selectedIcon = Icons.AutoMirrored.Filled.ReceiptLong,
                 unselectedIcon = Icons.AutoMirrored.Outlined.ReceiptLong,
                 testTag = "nav_orders"
-            ),
-            TopLevelDestination(
-                label = "Data Dash",
-                route = SetupsRoute,
-                selectedIcon = Icons.Filled.Bolt,
-                unselectedIcon = Icons.Outlined.Bolt,
-                testTag = "nav_setups"
             ),
             TopLevelDestination(
                 label = "Journal",
@@ -632,7 +710,7 @@ fun PaperPulseApp(
 
     SideEffect {
         hotkeyGuard.isRouteOrModalSuppressed =
-            !showTopLevelChrome || showVoiceModal || showHotkeysDialog || showSentimentDialog
+            !showTopLevelChrome || showVoiceModal || showHotkeysDialog || showSentimentDialog || showTopOverflowSheet || showCloudSyncSheet || showGlobalSearchSheet
     }
 
     val navigateTopLevel: (Any, Boolean) -> Unit = { target, force ->
@@ -690,11 +768,11 @@ fun PaperPulseApp(
                     showHotkeysDialog = !showHotkeysDialog
                 }
                 TradingHotkey.TAB_1 -> navigateTopLevel(WatchlistRoute, false)
-                TradingHotkey.TAB_2 -> navigateTopLevel(HeatmapsRoute, false)
-                TradingHotkey.TAB_3 -> navigateTopLevel(SignalsRoute, false)
-                TradingHotkey.TAB_4 -> navigateTopLevel(PositionsRoute, false)
-                TradingHotkey.TAB_5 -> navigateTopLevel(OrdersRoute, false)
-                TradingHotkey.TAB_6 -> navigateTopLevel(JournalRoute, false)
+                TradingHotkey.TAB_2 -> navigateTopLevel(SignalsRoute, false)
+                TradingHotkey.TAB_3 -> navigateTopLevel(PositionsRoute, false)
+                TradingHotkey.TAB_4 -> navigateTopLevel(OrdersRoute, false)
+                TradingHotkey.TAB_5 -> navigateTopLevel(JournalRoute, false)
+                TradingHotkey.TAB_6 -> navigateTopLevel(HeatmapsRoute, false)
             }
         }
     }
@@ -710,7 +788,6 @@ fun PaperPulseApp(
             topBar = {
                 if (showTopLevelChrome) {
                     Column {
-                        var showTopOverflowMenu by remember { mutableStateOf(false) }
                         TopAppBar(
                             title = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -748,6 +825,24 @@ fun PaperPulseApp(
                                 }
                             },
                             actions = {
+                                IconButton(
+                                    onClick = { showGlobalSearchSheet = true },
+                                    modifier = Modifier.testTag("topbar_global_search_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = "Global Search across Symbols and Tools"
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { navController.navigate(DualScalpChartRoute(activeSymbol)) },
+                                    modifier = Modifier.testTag("topbar_dual_scalp_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Splitscreen,
+                                        contentDescription = "Dual Spot + Option Scalp"
+                                    )
+                                }
                                 IconButton(
                                     onClick = {
                                         shellViewModel.resetVoiceOrderFeedback()
@@ -829,102 +924,14 @@ fun PaperPulseApp(
                                     )
                                 }
                                 if (!useRail) {
-                                    Box {
-                                        IconButton(
-                                            onClick = { showTopOverflowMenu = true },
-                                            modifier = Modifier.testTag("topbar_more_tools_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.MoreVert,
-                                                contentDescription = "More Trading Tools"
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = showTopOverflowMenu,
-                                            onDismissRequest = { showTopOverflowMenu = false }
-                                        ) {
-                                            DropdownMenuItem(
-                                                text = { Text("Quant, Growthvista & Ratio Desk") },
-                                                leadingIcon = { Icon(Icons.Rounded.AutoGraph, contentDescription = null) },
-                                                onClick = {
-                                                    showTopOverflowMenu = false
-                                                    navController.navigate(QuantDeskRoute(initialTab = 0, symbol = activeSymbol))
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Options, Basket & Scalper Pro") },
-                                                leadingIcon = { Icon(Icons.Rounded.GridOn, contentDescription = null) },
-                                                onClick = {
-                                                    showTopOverflowMenu = false
-                                                    navController.navigate(OptionChainRoute("NIFTY"))
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("GoCharting OSS Chart") },
-                                                leadingIcon = { Icon(Icons.Rounded.CandlestickChart, contentDescription = null) },
-                                                onClick = {
-                                                    showTopOverflowMenu = false
-                                                    navController.navigate(GoChartingRoute(activeSymbol))
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Lipi Script & 32+ Indicators") },
-                                                leadingIcon = { Icon(Icons.Rounded.Code, contentDescription = null) },
-                                                onClick = {
-                                                    showTopOverflowMenu = false
-                                                    navController.navigate(LipiScriptRoute(activeSymbol))
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Multi-Chart (2×2)") },
-                                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.ViewQuilt, contentDescription = null) },
-                                                onClick = {
-                                                    showTopOverflowMenu = false
-                                                    navController.navigate(MultiChartRoute())
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Market Pulse") },
-                                                leadingIcon = { Icon(Icons.Rounded.Insights, contentDescription = null) },
-                                                onClick = {
-                                                    showTopOverflowMenu = false
-                                                    navController.navigate(MarketPulseRoute(initialTab = 0))
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Strategy Workbench") },
-                                                leadingIcon = { Icon(Icons.Rounded.Science, contentDescription = null) },
-                                                onClick = {
-                                                    showTopOverflowMenu = false
-                                                    navController.navigate(StrategyWorkbenchRoute)
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Calculators, zone scan & lessons") },
-                                                leadingIcon = { Icon(Icons.Rounded.School, contentDescription = null) },
-                                                onClick = {
-                                                    showTopOverflowMenu = false
-                                                    navController.navigate(StudyHubRoute())
-                                                },
-                                                modifier = Modifier.testTag("menu_study_hub")
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("AI Strategy Coaches") },
-                                                leadingIcon = { Icon(Icons.Rounded.Psychology, contentDescription = null) },
-                                                onClick = {
-                                                    showTopOverflowMenu = false
-                                                    navController.navigate(StrategyCoachesRoute)
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Keyboard Shortcuts") },
-                                                leadingIcon = { Icon(Icons.Rounded.Keyboard, contentDescription = null) },
-                                                onClick = {
-                                                    showTopOverflowMenu = false
-                                                    showHotkeysDialog = true
-                                                }
-                                            )
-                                        }
+                                    IconButton(
+                                        onClick = { showTopOverflowSheet = true },
+                                        modifier = Modifier.testTag("topbar_more_tools_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "More Trading Tools"
+                                        )
                                     }
                                 }
                             },
@@ -1257,6 +1264,9 @@ fun PaperPulseApp(
                                 shellViewModel.setActiveSymbol(route.symbol)
                                 navController.navigate(route)
                             },
+                            onOpenDualScalpChart = { underlying ->
+                                navController.navigate(DualScalpChartRoute(underlying))
+                            },
                             onOpenFeedSettings = {
                                 navController.navigate(FeedSettingsRoute)
                             }
@@ -1272,8 +1282,17 @@ fun PaperPulseApp(
                                 shellViewModel.setActiveSymbol(symbol)
                                 navController.navigate(ChartRoute(symbol, timeframe))
                             },
+                            onOpenOptionChain = { underlying, tab ->
+                                navController.navigate(OptionChainRoute(underlying, tab))
+                            },
+                            onOpenDualScalp = { underlying ->
+                                navController.navigate(DualScalpChartRoute(underlying))
+                            },
                             onOpenFeedSettings = {
                                 navController.navigate(FeedSettingsRoute)
+                            },
+                            onShowMessage = { msg ->
+                                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                             }
                         )
                     }
@@ -1328,9 +1347,17 @@ fun PaperPulseApp(
                                 val counterpart = if (symbol.equals("NIFTY", ignoreCase = true)) "BANKNIFTY" else "NIFTY"
                                 navController.navigate(SpreadChartRoute(symbolA = symbol, symbolB = counterpart))
                             },
+                            onOpenDualScalpChart = { symbol ->
+                                navController.navigate(DualScalpChartRoute(symbol))
+                            },
                             onOpenFeedSettings = {
                                 navController.navigate(FeedSettingsRoute)
                             }
+                        )
+                    }
+                    composable<DualScalpChartRoute> {
+                        DualScalpChartScreen(
+                            onBack = { navController.popBackStack() }
                         )
                     }
                     composable<SpreadChartRoute> {
@@ -1467,6 +1494,326 @@ fun PaperPulseApp(
                 onOpenScreener = { navController.navigate(MarketPulseRoute(initialTab = 4)) },
                 onDismiss = { showSentimentDialog = false }
             )
+        }
+
+        if (showTopOverflowSheet) {
+            CategorizedToolsOverflowSheet(
+                activeSymbol = activeSymbol,
+                cloudUserEmail = cloudSyncSummary.user?.email,
+                onDismiss = { showTopOverflowSheet = false },
+                onOpenDualScalp = {
+                    showTopOverflowSheet = false
+                    navController.navigate(DualScalpChartRoute(activeSymbol))
+                },
+                onOpenGoCharting = {
+                    showTopOverflowSheet = false
+                    navController.navigate(GoChartingRoute(activeSymbol))
+                },
+                onOpenLipiScript = {
+                    showTopOverflowSheet = false
+                    navController.navigate(LipiScriptRoute(activeSymbol))
+                },
+                onOpenMultiChart = {
+                    showTopOverflowSheet = false
+                    navController.navigate(MultiChartRoute())
+                },
+                onOpenHeatmaps = {
+                    showTopOverflowSheet = false
+                    navigateTopLevel(HeatmapsRoute, false)
+                },
+                onOpenDataDash = {
+                    showTopOverflowSheet = false
+                    navigateTopLevel(SetupsRoute, false)
+                },
+                onOpenOptionChain = {
+                    showTopOverflowSheet = false
+                    navController.navigate(OptionChainRoute("NIFTY"))
+                },
+                onOpenMarketPulse = {
+                    showTopOverflowSheet = false
+                    navController.navigate(MarketPulseRoute(initialTab = 0))
+                },
+                onOpenQuantDesk = {
+                    showTopOverflowSheet = false
+                    navController.navigate(QuantDeskRoute(initialTab = 0, symbol = activeSymbol))
+                },
+                onOpenStrategyWorkbench = {
+                    showTopOverflowSheet = false
+                    navController.navigate(StrategyWorkbenchRoute)
+                },
+                onOpenCoaches = {
+                    showTopOverflowSheet = false
+                    navController.navigate(StrategyCoachesRoute)
+                },
+                onOpenStudyHub = {
+                    showTopOverflowSheet = false
+                    navController.navigate(StudyHubRoute())
+                },
+                onOpenHotkeys = {
+                    showTopOverflowSheet = false
+                    showHotkeysDialog = true
+                },
+                onOpenCloudSync = {
+                    showTopOverflowSheet = false
+                    showCloudSyncSheet = true
+                }
+            )
+        }
+
+        if (showCloudSyncSheet) {
+            com.example.ui.screens.settings.CloudSyncBottomSheet(
+                summary = cloudSyncSummary,
+                authBusy = cloudAuthBusy,
+                onDismiss = { showCloudSyncSheet = false },
+                onSignIn = { ctx -> shellViewModel.signInCloudWithGoogle(ctx) },
+                onSwitchGoogleAccount = { ctx -> shellViewModel.switchCloudGoogleAccount(ctx) },
+                onSignOut = { shellViewModel.signOutCloud() },
+                onBackupNow = { name -> shellViewModel.backupToCloud(name) },
+                onRestoreNow = { shellViewModel.restoreFromCloud() },
+                onActivateProfile = { profile -> shellViewModel.activateCloudProfile(profile) },
+                onToggleAutoSync = { enabled -> shellViewModel.setAutoCloudSyncEnabled(enabled) }
+            )
+        }
+
+        if (showGlobalSearchSheet) {
+            GlobalSearchSheet(
+                instruments = instruments,
+                onDismiss = { showGlobalSearchSheet = false },
+                onOpenChart = { sym ->
+                    shellViewModel.setActiveSymbol(sym)
+                    navController.navigate(ChartRoute(sym))
+                },
+                onOpenOrderTicket = { sym ->
+                    shellViewModel.setActiveSymbol(sym)
+                    navController.navigate(InstrumentDetailRoute(sym))
+                },
+                onSelectIndicator = { _ ->
+                    navController.navigate(ChartRoute(activeSymbol))
+                },
+                onSelectTool = { toolId ->
+                    when (toolId) {
+                        GlobalAppToolId.DUAL_SCALP -> navController.navigate(DualScalpChartRoute(activeSymbol))
+                        GlobalAppToolId.OPTION_CHAIN -> navController.navigate(OptionChainRoute("NIFTY"))
+                        GlobalAppToolId.STRATEGY_WORKBENCH -> navController.navigate(StrategyWorkbenchRoute)
+                        GlobalAppToolId.QUANT_DESK -> navController.navigate(QuantDeskRoute(initialTab = 0, symbol = activeSymbol))
+                        GlobalAppToolId.SIGNALS -> navigateTopLevel(SignalsRoute, false)
+                        GlobalAppToolId.JOURNAL -> navigateTopLevel(JournalRoute, false)
+                        GlobalAppToolId.HEATMAPS -> navigateTopLevel(HeatmapsRoute, false)
+                        GlobalAppToolId.DATA_DASH -> navigateTopLevel(SetupsRoute, false)
+                        GlobalAppToolId.LIPI_STUDIO -> navController.navigate(LipiScriptRoute(activeSymbol))
+                        GlobalAppToolId.MULTI_CHART -> navController.navigate(MultiChartRoute())
+                        GlobalAppToolId.STUDY_HUB -> navController.navigate(StudyHubRoute())
+                        GlobalAppToolId.AI_COACHES -> navController.navigate(StrategyCoachesRoute)
+                        GlobalAppToolId.MARKET_PULSE -> navController.navigate(MarketPulseRoute(initialTab = 0))
+                        GlobalAppToolId.FEED_SETTINGS -> navController.navigate(FeedSettingsRoute)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CategorizedToolsOverflowSheet(
+    activeSymbol: String,
+    cloudUserEmail: String?,
+    onDismiss: () -> Unit,
+    onOpenDualScalp: () -> Unit,
+    onOpenGoCharting: () -> Unit,
+    onOpenLipiScript: () -> Unit,
+    onOpenMultiChart: () -> Unit,
+    onOpenHeatmaps: () -> Unit,
+    onOpenDataDash: () -> Unit,
+    onOpenOptionChain: () -> Unit,
+    onOpenMarketPulse: () -> Unit,
+    onOpenQuantDesk: () -> Unit,
+    onOpenStrategyWorkbench: () -> Unit,
+    onOpenCoaches: () -> Unit,
+    onOpenStudyHub: () -> Unit,
+    onOpenHotkeys: () -> Unit,
+    onOpenCloudSync: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        modifier = Modifier.testTag("topbar_overflow_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Trading Desk & Tools",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+
+            OverflowCategoryHeader("Charts & Execution")
+            OverflowToolRow(
+                title = "Dual Spot + Option Scalp",
+                subtitle = "Synced 2-chart scalper for $activeSymbol + replay & 1-tap exit",
+                icon = Icons.Rounded.Splitscreen,
+                onClick = onOpenDualScalp,
+                testTag = "menu_dual_scalp_chart"
+            )
+            OverflowToolRow(
+                title = "GoCharting OSS Chart",
+                subtitle = "Full web charting with custom drawing tools",
+                icon = Icons.Rounded.CandlestickChart,
+                onClick = onOpenGoCharting
+            )
+            OverflowToolRow(
+                title = "Lipi Script & 32+ Indicators",
+                subtitle = "Script editor & advanced indicator studio",
+                icon = Icons.Rounded.Code,
+                onClick = onOpenLipiScript
+            )
+            OverflowToolRow(
+                title = "Multi-Chart (2×2)",
+                subtitle = "4-pane synchronized market monitor",
+                icon = Icons.AutoMirrored.Rounded.ViewQuilt,
+                onClick = onOpenMultiChart
+            )
+
+            HorizontalDivider()
+            OverflowCategoryHeader("Market Breadth & Options")
+            OverflowToolRow(
+                title = "Market Heatmaps",
+                subtitle = "Sector breadth & intraday gainers/losers map",
+                icon = Icons.Filled.GridView,
+                onClick = onOpenHeatmaps,
+                testTag = "menu_heatmaps"
+            )
+            OverflowToolRow(
+                title = "F&O Data Dash (Direct)",
+                subtitle = "Live PCR, OI change, max pain & sniper setups",
+                icon = Icons.Filled.Bolt,
+                onClick = onOpenDataDash,
+                testTag = "menu_data_dash"
+            )
+            OverflowToolRow(
+                title = "Options, Basket & Scalper Pro",
+                subtitle = "Option chain strikes, payoff builder & basket legs",
+                icon = Icons.Rounded.GridOn,
+                onClick = onOpenOptionChain
+            )
+            OverflowToolRow(
+                title = "Market Pulse",
+                subtitle = "Global indices, FII/DII institutional flow & breadth",
+                icon = Icons.Rounded.Insights,
+                onClick = onOpenMarketPulse
+            )
+
+            HorizontalDivider()
+            OverflowCategoryHeader("Quant, AI & Study")
+            OverflowToolRow(
+                title = "Quant, Growthvista & Ratio Desk",
+                subtitle = "Pair ratios, factor screens & divergence models",
+                icon = Icons.Rounded.AutoGraph,
+                onClick = onOpenQuantDesk
+            )
+            OverflowToolRow(
+                title = "Strategy Workbench",
+                subtitle = "Custom rule builder & OTE Fibonacci tuning",
+                icon = Icons.Rounded.Science,
+                onClick = onOpenStrategyWorkbench
+            )
+            OverflowToolRow(
+                title = "AI Strategy Coaches",
+                subtitle = "Multi-persona Gemini coaching & portfolio audit",
+                icon = Icons.Rounded.Psychology,
+                onClick = onOpenCoaches
+            )
+            OverflowToolRow(
+                title = "Calculators, zone scan & lessons",
+                subtitle = "2.6 range, pivot, position sizer & strategy modules",
+                icon = Icons.Rounded.School,
+                onClick = onOpenStudyHub,
+                testTag = "menu_study_hub"
+            )
+            OverflowToolRow(
+                title = "Keyboard Shortcuts",
+                subtitle = "Hardware keyboard bindings for fast execution",
+                icon = Icons.Rounded.Keyboard,
+                onClick = onOpenHotkeys
+            )
+
+            HorizontalDivider()
+            OverflowCategoryHeader("Cloud Backup & Account")
+            OverflowToolRow(
+                title = "Cloud Sync & Strategy Profiles",
+                subtitle = cloudUserEmail?.let { "Signed in as $it" } ?: "Sign in with Google to sync journal & presets",
+                icon = Icons.Rounded.CloudDone,
+                onClick = onOpenCloudSync,
+                testTag = "menu_cloud_sync"
+            )
+
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun OverflowCategoryHeader(title: String) {
+    Text(
+        text = title.uppercase(java.util.Locale.US),
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary
+    )
+}
+
+@Composable
+private fun OverflowToolRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    testTag: String? = null
+) {
+    val rowMod = Modifier
+        .fillMaxWidth()
+        .defaultMinSize(minHeight = 48.dp)
+        .clickable(onClick = onClick)
+        .let { if (testTag != null) it.testTag(testTag) else it }
+
+    Surface(
+        modifier = rowMod,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

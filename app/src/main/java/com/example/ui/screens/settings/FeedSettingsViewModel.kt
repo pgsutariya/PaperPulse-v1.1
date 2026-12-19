@@ -14,6 +14,13 @@ import com.example.data.feed.live.FeedType
 import com.example.data.feed.live.LiveConnectionStatus
 import com.example.data.feed.live.SegmentFeedConfig
 import com.example.data.feed.live.SegmentFeedStatus
+import android.content.Context
+import com.example.data.cloud.CloudBackupRepository
+import com.example.data.cloud.CloudSyncSummary
+import com.example.data.cloud.GoogleAuthManager
+import com.example.data.cloud.StrategySyncProfileDoc
+import com.example.data.notifications.TelegramAlertClient
+import com.example.data.notifications.TelegramAlertConfig
 import com.example.data.notifications.WebAudioCueEngine
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingPreferencesRepository
@@ -23,10 +30,14 @@ import com.example.domain.audio.AudioCueSettings
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.AccountState
 import com.example.domain.model.CapitalTransaction
+import com.example.domain.model.ChallengeBookConfig
+import com.example.domain.model.CustomSquareOffConfig
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.TradingConfig
 import com.example.domain.notifications.NotificationPreferences
+import com.example.domain.strategy.RiskGuardrailConfig
+import com.example.domain.strategy.RiskGuardrailStatus
 import com.example.ui.screens.chart.ChartLibrary
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -64,7 +75,14 @@ data class FeedSettingsUiState(
     val angelDiagnosticResult: String? = null,
     val audioCueSettings: AudioCueSettings = AudioCueSettings.DEFAULT,
     val audioEngineStatus: String = "Web Audio API Ready",
-    val notificationPreferences: NotificationPreferences = NotificationPreferences.DEFAULT
+    val notificationPreferences: NotificationPreferences = NotificationPreferences.DEFAULT,
+    val riskGuardrailConfig: RiskGuardrailConfig = RiskGuardrailConfig.DEFAULT,
+    val indiaGuardrailStatus: RiskGuardrailStatus = RiskGuardrailStatus(),
+    val cryptoGuardrailStatus: RiskGuardrailStatus = RiskGuardrailStatus(),
+    val cloudSyncSummary: CloudSyncSummary = CloudSyncSummary(),
+    val cloudAuthBusy: Boolean = false,
+    val customSquareOffConfig: CustomSquareOffConfig = CustomSquareOffConfig.DEFAULT,
+    val challengeBookConfig: ChallengeBookConfig = ChallengeBookConfig.DEFAULT
 )
 
 @HiltViewModel
@@ -75,13 +93,18 @@ class FeedSettingsViewModel @Inject constructor(
     private val angelOnePriceFeed: AngelOnePriceFeed,
     private val aiConfigStore: SecureAiConfigStore,
     private val aiMarketRepository: AiMarketRepository,
-    private val webAudioCueEngine: WebAudioCueEngine
+    private val webAudioCueEngine: WebAudioCueEngine,
+    private val googleAuthManager: GoogleAuthManager,
+    private val cloudBackupRepository: CloudBackupRepository,
+    private val telegramAlertClient: TelegramAlertClient
 ) : ViewModel() {
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private val _angelDiagnosticState = MutableStateFlow<Pair<Boolean, String?>>(false to null)
+    private val _cloudAuthBusy = MutableStateFlow(false)
+    private val _cloudAuthError = MutableStateFlow<String?>(null)
     private var autoConnectJob: Job? = null
 
     init {
@@ -134,13 +157,56 @@ class FeedSettingsViewModel @Inject constructor(
         )
     }
 
+    private val guardrailAndDiagFlow = combine(
+        _angelDiagnosticState,
+        prefsRepository.riskGuardrailConfigFlow,
+        tradingRepository.observeRiskGuardrailStatus(isUsdBook = false),
+        tradingRepository.observeRiskGuardrailStatus(isUsdBook = true),
+        prefsRepository.customSquareOffConfigFlow,
+        prefsRepository.challengeBookConfigFlow
+    ) { arr ->
+        @Suppress("UNCHECKED_CAST")
+        val diag = arr[0] as Pair<Boolean, String?>
+        GuardrailAndDiagSnapshot(
+            angelDiagnosticLoading = diag.first,
+            angelDiagnosticResult = diag.second,
+            riskGuardrailConfig = arr[1] as RiskGuardrailConfig,
+            indiaGuardrailStatus = arr[2] as RiskGuardrailStatus,
+            cryptoGuardrailStatus = arr[3] as RiskGuardrailStatus,
+            customSquareOff = arr[4] as CustomSquareOffConfig,
+            challengeBook = arr[5] as ChallengeBookConfig
+        )
+    }
+
+    private val cloudStateFlow = combine(
+        cloudBackupRepository.syncSummary,
+        _cloudAuthBusy,
+        _cloudAuthError
+    ) { summary, busy, authErr ->
+        val mergedSummary = if (authErr != null && summary.errorMessage.isNullOrBlank()) {
+            summary.copy(errorMessage = authErr)
+        } else {
+            summary
+        }
+        mergedSummary to busy
+    }
+
     val uiState: StateFlow<FeedSettingsUiState> = combine(
         configAndAiFlow,
         liveFeedStateFlow,
         safetyStateFlow,
         marketDataRepository.instruments,
-        _angelDiagnosticState
-    ) { cfgAudio, live, safety, instruments, diag ->
+        guardrailAndDiagFlow,
+        cloudStateFlow
+    ) { values ->
+        val cfgAudio = values[0] as ConfigAndAudioSnapshot
+        val live = values[1] as LiveFeedSnapshot
+        val safety = values[2] as SafetyAndCapitalSnapshot
+        @Suppress("UNCHECKED_CAST")
+        val instruments = values[3] as List<Instrument>
+        val guardDiag = values[4] as GuardrailAndDiagSnapshot
+        @Suppress("UNCHECKED_CAST")
+        val cloudPair = values[5] as Pair<CloudSyncSummary, Boolean>
         FeedSettingsUiState(
             config = cfgAudio.config,
             brokerSettings = live.settings,
@@ -156,17 +222,111 @@ class FeedSettingsViewModel @Inject constructor(
             instruments = instruments,
             accountState = safety.account,
             capitalTransactions = safety.capitalTransactions,
-            angelDiagnosticLoading = diag.first,
-            angelDiagnosticResult = diag.second,
+            angelDiagnosticLoading = guardDiag.angelDiagnosticLoading,
+            angelDiagnosticResult = guardDiag.angelDiagnosticResult,
             audioCueSettings = cfgAudio.audioSettings,
             audioEngineStatus = cfgAudio.audioStatus,
-            notificationPreferences = cfgAudio.notificationPreferences
+            notificationPreferences = cfgAudio.notificationPreferences,
+            riskGuardrailConfig = guardDiag.riskGuardrailConfig,
+            indiaGuardrailStatus = guardDiag.indiaGuardrailStatus,
+            cryptoGuardrailStatus = guardDiag.cryptoGuardrailStatus,
+            cloudSyncSummary = cloudPair.first,
+            cloudAuthBusy = cloudPair.second,
+            customSquareOffConfig = guardDiag.customSquareOff,
+            challengeBookConfig = guardDiag.challengeBook
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = FeedSettingsUiState()
     )
+
+    fun signInWithGoogle(context: Context) {
+        if (_cloudAuthBusy.value) return
+        viewModelScope.launch {
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            cloudBackupRepository.clearFeedback()
+            val result = googleAuthManager.signInInteractive(context)
+            _cloudAuthBusy.value = false
+            result.onSuccess { user ->
+                _messages.emit("Signed in as ${user.displayName}")
+            }.onFailure { err ->
+                val msg = err.message ?: "Google Sign-In failed."
+                _cloudAuthError.value = msg
+                _messages.emit(msg)
+            }
+        }
+    }
+
+    fun switchGoogleAccount(context: Context) {
+        if (_cloudAuthBusy.value) return
+        viewModelScope.launch {
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            cloudBackupRepository.clearFeedback()
+            val result = googleAuthManager.switchAccount(context)
+            _cloudAuthBusy.value = false
+            result.onSuccess { user ->
+                _messages.emit("Switched Google account to ${user.email.ifBlank { user.displayName }}")
+            }.onFailure { err ->
+                val msg = err.message ?: "Account switch cancelled."
+                _cloudAuthError.value = msg
+                _messages.emit(msg)
+            }
+        }
+    }
+
+    fun signOutGoogle() {
+        viewModelScope.launch {
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            cloudBackupRepository.clearFeedback()
+            googleAuthManager.signOut()
+            _cloudAuthBusy.value = false
+            _messages.emit("Signed out of Google Cloud Sync")
+        }
+    }
+
+    fun backupCloudData(profileName: String) {
+        viewModelScope.launch {
+            val res = cloudBackupRepository.backupAllLocalData(profileName)
+            res.onSuccess { count ->
+                _messages.emit("Cloud backup synced ($count trades)")
+            }.onFailure { err ->
+                _messages.emit(err.message ?: "Cloud backup failed")
+            }
+        }
+    }
+
+    fun restoreCloudData() {
+        viewModelScope.launch {
+            val res = cloudBackupRepository.restoreFromCloud()
+            res.onSuccess { restored ->
+                _messages.emit("Restored ${restored.restoredJournalEntries} trades from Cloud")
+            }.onFailure { err ->
+                _messages.emit(err.message ?: "Cloud restore failed")
+            }
+        }
+    }
+
+    fun activateCloudProfile(profile: StrategySyncProfileDoc) {
+        viewModelScope.launch {
+            val res = cloudBackupRepository.activateCloudProfile(profile)
+            res.onSuccess {
+                _messages.emit("Activated profile \"${profile.profileName}\"")
+            }.onFailure { err ->
+                _messages.emit(err.message ?: "Profile switch failed")
+            }
+        }
+    }
+
+    fun setAutoCloudSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            cloudBackupRepository.setAutoSyncEnabled(enabled)
+            _messages.emit(if (enabled) "Real-time cloud sync enabled" else "Real-time cloud sync paused")
+        }
+    }
 
     fun loadSavedDraftForAgent(provider: AiProvider): AiProviderConfig {
         val current = aiConfigStore.getCurrent()
@@ -419,6 +579,45 @@ class FeedSettingsViewModel @Inject constructor(
         }
     }
 
+    fun updateRiskGuardrailConfig(updated: RiskGuardrailConfig) {
+        viewModelScope.launch {
+            prefsRepository.updateRiskGuardrailConfig(updated)
+        }
+    }
+
+    fun grantRiskGuardrailOverride15m() {
+        viewModelScope.launch {
+            prefsRepository.grantRiskGuardrailOverride(15)
+            _messages.emit("15-minute Daily Risk Guardrail override granted")
+        }
+    }
+
+    fun clearRiskGuardrailOverride() {
+        viewModelScope.launch {
+            prefsRepository.clearRiskGuardrailOverride()
+            _messages.emit("Daily Risk Guardrail lock restored")
+        }
+    }
+
+    fun updateCustomSquareOffConfig(updated: CustomSquareOffConfig) {
+        viewModelScope.launch {
+            prefsRepository.updateCustomSquareOffConfig(updated)
+            _messages.emit(
+                if (updated.enabled) {
+                    "Custom auto square-off: ${updated.formatEqLabel()} Eq • ${updated.formatOptLabel()}"
+                } else {
+                    "Auto square-off reset to exchange default (15:15 Eq • 15:40 Opt)"
+                }
+            )
+        }
+    }
+
+    fun updateChallengeBookConfig(updated: ChallengeBookConfig) {
+        viewModelScope.launch {
+            prefsRepository.updateChallengeBookConfig(updated)
+        }
+    }
+
     fun setFeedForSegment(segment: MarketSegment, feedType: FeedType) {
         marketDataRepository.setFeedForSegment(segment, feedType)
         viewModelScope.launch {
@@ -520,6 +719,35 @@ class FeedSettingsViewModel @Inject constructor(
         }
     }
 
+    fun updateTelegramSettings(enabled: Boolean, botToken: String, chatId: String) {
+        viewModelScope.launch {
+            val current = marketDataRepository.brokerSettings.value
+            marketDataRepository.updateBrokerSettings(
+                current.copy(
+                    telegramAlertsEnabled = enabled,
+                    telegramBotToken = botToken.trim(),
+                    telegramChatId = chatId.trim()
+                )
+            )
+            _messages.emit(if (enabled) "Telegram Big 10 alerts saved & enabled." else "Telegram alerts saved (paused).")
+        }
+    }
+
+    fun sendTestTelegramAlert(botToken: String, chatId: String) {
+        viewModelScope.launch {
+            val cfg = TelegramAlertConfig(enabled = true, botToken = botToken.trim(), chatId = chatId.trim())
+            telegramAlertClient.sendAlert(
+                config = cfg,
+                title = "Test Connection OK",
+                body = "Big 3, Big 10 Conviction, Trap Divergence & Cross-Market Radar alerts are active."
+            ).onSuccess {
+                _messages.emit("Test Telegram alert sent successfully!")
+            }.onFailure { err ->
+                _messages.emit(err.message ?: "Telegram test failed.")
+            }
+        }
+    }
+
     private data class LiveFeedSnapshot(
         val settings: BrokerFeedSettings,
         val segConfigs: Map<MarketSegment, SegmentFeedConfig>,
@@ -543,5 +771,15 @@ class FeedSettingsViewModel @Inject constructor(
         val audioSettings: AudioCueSettings,
         val audioStatus: String,
         val notificationPreferences: NotificationPreferences
+    )
+
+    private data class GuardrailAndDiagSnapshot(
+        val angelDiagnosticLoading: Boolean,
+        val angelDiagnosticResult: String?,
+        val riskGuardrailConfig: RiskGuardrailConfig,
+        val indiaGuardrailStatus: RiskGuardrailStatus,
+        val cryptoGuardrailStatus: RiskGuardrailStatus,
+        val customSquareOff: CustomSquareOffConfig,
+        val challengeBook: ChallengeBookConfig
     )
 }

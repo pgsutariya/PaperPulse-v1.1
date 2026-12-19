@@ -5,7 +5,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
 import com.example.data.market.MarketIntelligenceRepository
+import com.example.data.notifications.TelegramAlertClient
+import com.example.data.notifications.TelegramAlertConfig
+import com.example.data.notifications.TradeNotificationManager
 import com.example.data.repository.MarketDataRepository
+import com.example.data.repository.TradingPreferencesRepository
+import com.example.domain.analysis.AlignmentAlertState
+import com.example.domain.analysis.BreadthFilterConfig
+import com.example.domain.analysis.BreadthRadarBundle
+import com.example.domain.analysis.BreadthSnapshotBuilder
+import com.example.domain.analysis.IndexBreadthAlignmentEngine
+import com.example.domain.analysis.TrackedIndianIndex
 import com.example.domain.market.FiiDiiDashboardData
 import com.example.domain.market.GlobalMarketQuote
 import com.example.domain.market.GlobalRegion
@@ -35,6 +45,7 @@ import javax.inject.Inject
 enum class MarketPulseTab(val label: String) {
     MOVERS("Movers"),
     HEATMAP("Heatmap"),
+    RADAR("Radar"),
     FII_DII("Market Flow"),
     GLOBAL("Global"),
     SCREENER("Screener")
@@ -67,14 +78,20 @@ data class MarketPulseUiState(
     val selectedFundamentalDetails: LiveFundamentalDetails? = null,
     val isLoadingFundamentalDetails: Boolean = false,
     val isRefreshing: Boolean = false,
-    val lastSyncLabel: String = ""
+    val lastSyncLabel: String = "",
+    val breadthRadar: BreadthRadarBundle = BreadthRadarBundle(),
+    val selectedRadarIndex: TrackedIndianIndex = TrackedIndianIndex.NIFTY,
+    val breadthFilterConfig: BreadthFilterConfig = BreadthFilterConfig.DEFAULT
 )
 
 @HiltViewModel
 class MarketPulseViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val intelligenceRepository: MarketIntelligenceRepository,
-    private val marketDataRepository: MarketDataRepository
+    private val marketDataRepository: MarketDataRepository,
+    private val prefsRepository: TradingPreferencesRepository,
+    private val notificationManager: TradeNotificationManager,
+    private val telegramAlertClient: TelegramAlertClient
 ) : ViewModel() {
 
     private val route = runCatching { savedStateHandle.toRoute<MarketPulseRoute>() }
@@ -90,6 +107,8 @@ class MarketPulseViewModel @Inject constructor(
     private val _selectedFundamentalSymbol = MutableStateFlow<String?>(null)
     private val _fundamentalDetailsMap = MutableStateFlow<Map<String, LiveFundamentalDetails>>(emptyMap())
     private val _isLoadingFundamentalDetails = MutableStateFlow(false)
+    private val _selectedRadarIndex = MutableStateFlow(TrackedIndianIndex.NIFTY)
+    private var alignmentAlertState = AlignmentAlertState()
 
     private val selectionFlow = combine(
         _selectedTab,
@@ -116,11 +135,20 @@ class MarketPulseViewModel @Inject constructor(
         _isLoadingFundamentalDetails
     ) { map, loading -> map to loading }
 
+    private val radarExtrasFlow = combine(
+        marketDataRepository.instruments,
+        prefsRepository.breadthFilterConfigFlow,
+        _selectedRadarIndex
+    ) { insts, cfg, idx ->
+        RadarExtras(insts, cfg, idx)
+    }
+
     val uiState: StateFlow<MarketPulseUiState> = combine(
         selectionFlow,
         dataFlow,
-        detailsFlow
-    ) { sel, data, detailsPair ->
+        detailsFlow,
+        radarExtrasFlow
+    ) { sel, data, detailsPair, radar ->
         val movers = StockScreenerEngine.computeMovers(
             universe = data.stocks,
             category = sel.moverCategory,
@@ -141,6 +169,13 @@ class MarketPulseViewModel @Inject constructor(
         val selectedDetails = selectedStock?.let { detailsPair.first[it.symbol.uppercase()] }
 
         val sectorSummary = StockScreenerEngine.computeSectorHeatmap(data.stocks)
+        val breadthBundle = BreadthSnapshotBuilder.build(
+            instruments = radar.instruments,
+            stocks = data.stocks,
+            globals = data.globals,
+            config = radar.config
+        )
+        dispatchAlignmentAlertsIfNeeded(breadthBundle, radar.config)
 
         MarketPulseUiState(
             selectedTab = sel.tab,
@@ -161,7 +196,10 @@ class MarketPulseViewModel @Inject constructor(
             selectedFundamentalDetails = selectedDetails,
             isLoadingFundamentalDetails = detailsPair.second,
             isRefreshing = data.isRefreshing,
-            lastSyncLabel = data.lastSyncLabel
+            lastSyncLabel = data.lastSyncLabel,
+            breadthRadar = breadthBundle,
+            selectedRadarIndex = radar.selectedIndex,
+            breadthFilterConfig = radar.config
         )
     }.stateIn(
         scope = viewModelScope,
@@ -170,6 +208,72 @@ class MarketPulseViewModel @Inject constructor(
             selectedTab = initialTab,
             availableSectors = intelligenceRepository.availableSectors
         )
+    )
+
+    private fun dispatchAlignmentAlertsIfNeeded(bundle: BreadthRadarBundle, config: BreadthFilterConfig) {
+        if (!config.alertsEnabled) return
+        val candidates = mutableListOf<Triple<String, String, Pair<com.example.domain.analysis.AlignmentDirection, String>>>()
+        bundle.indexSnapshots[TrackedIndianIndex.NIFTY]?.takeIf { it.liveCount >= 3 }?.let { n ->
+            candidates.add(Triple("NIFTY_BIG3", "NIFTY Big 3", n.primaryGroup.direction to n.primaryGroup.summaryText))
+            n.secondaryGroup?.let { big10 ->
+                if (big10.totalCount >= 5) {
+                    candidates.add(Triple("NIFTY_BIG10", "NIFTY Big 10 Conviction", big10.direction to "${big10.summaryText} | WB ${"%.1f".format(n.weightedBreadthPct)}%"))
+                }
+            }
+            if (n.isTrapDivergence) {
+                candidates.add(Triple("NIFTY_TRAP", "NIFTY Narrow Trap", com.example.domain.analysis.AlignmentDirection.BEARISH to n.regimeHeadline))
+            }
+        }
+        bundle.indexSnapshots[TrackedIndianIndex.BANKNIFTY]?.takeIf { it.liveCount >= 2 }?.let { b ->
+            candidates.add(Triple("BANKNIFTY_BIG2", "BANKNIFTY Big 2", b.primaryGroup.direction to b.primaryGroup.summaryText))
+        }
+        bundle.crypto?.let { c ->
+            candidates.add(Triple("CRYPTO_BIG3", "Crypto Big 3", c.direction to c.regimeLabel))
+        }
+        bundle.forex?.takeIf { it.isHighConvictionSession }?.let { fx ->
+            candidates.add(Triple("FX_USD", "FX USD Basket", fx.direction to fx.regimeLabel))
+        }
+        val brokerCfg = marketDataRepository.brokerSettings.value
+        val tgCfg = TelegramAlertConfig(
+            enabled = brokerCfg.telegramAlertsEnabled,
+            botToken = brokerCfg.telegramBotToken,
+            chatId = brokerCfg.telegramChatId
+        )
+        for ((key, label, pair) in candidates) {
+            val (event, nextState) = IndexBreadthAlignmentEngine.evaluateAlertTransition(
+                alertKey = key,
+                titleLabel = label,
+                direction = pair.first,
+                detailLine = pair.second,
+                state = alignmentAlertState,
+                config = config
+            )
+            alignmentAlertState = nextState
+            if (event != null) {
+                runCatching { notificationManager.notifyPriceAlert(event.title, event.body) }
+                if (tgCfg.isReady) {
+                    viewModelScope.launch {
+                        telegramAlertClient.sendAlert(tgCfg, event.title, event.body)
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectRadarIndex(index: TrackedIndianIndex) {
+        _selectedRadarIndex.value = index
+    }
+
+    fun updateBreadthFilterConfig(config: BreadthFilterConfig) {
+        viewModelScope.launch {
+            prefsRepository.updateBreadthFilterConfig(config)
+        }
+    }
+
+    private data class RadarExtras(
+        val instruments: List<com.example.domain.model.Instrument>,
+        val config: BreadthFilterConfig,
+        val selectedIndex: TrackedIndianIndex
     )
 
     init {

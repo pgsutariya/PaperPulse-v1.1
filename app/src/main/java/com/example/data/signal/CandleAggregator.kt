@@ -11,12 +11,16 @@ import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -62,6 +66,16 @@ class CandleAggregator @Inject constructor(
 
     private val _completedCandles = MutableSharedFlow<CompletedCandleEvent>(extraBufferCapacity = 256)
     val completedCandles: SharedFlow<CompletedCandleEvent> = _completedCandles.asSharedFlow()
+
+    private data class PersistItem(
+        val symbol: String,
+        val timeframe: Timeframe,
+        val candle: Candle
+    )
+
+    private val pendingPersistQueue = ConcurrentLinkedQueue<PersistItem>()
+    private val lastPruneByKey = ConcurrentHashMap<String, Long>()
+    private val flushLoopStarted = AtomicBoolean(false)
 
     constructor() : this(candleDao = null, appScope = null)
 
@@ -413,13 +427,53 @@ class CandleAggregator @Inject constructor(
     }
 
     private fun persistCandleAsync(symbol: String, tf: Timeframe, candle: Candle) {
+        if (candleDao == null || appScope == null) return
+        if (pendingPersistQueue.size > MAX_PERSIST_QUEUE_SIZE) {
+            pendingPersistQueue.poll()
+        }
+        pendingPersistQueue.offer(PersistItem(symbol, tf, candle))
+        ensureFlushLoopStarted()
+    }
+
+    private fun ensureFlushLoopStarted() {
         val dao = candleDao ?: return
         val scope = appScope ?: return
+        if (!flushLoopStarted.compareAndSet(false, true)) return
         scope.launch(Dispatchers.IO) {
-            runCatching {
-                dao.upsert(candle.toEntity(symbol, tf))
-                val cutoff = candle.timestamp.toEpochMilli() - (MAX_BARS_PER_TF.toLong() * tf.durationMillis)
-                dao.pruneOlderThan(symbol, tf, cutoff)
+            while (isActive) {
+                delay(PERSIST_FLUSH_INTERVAL_MS)
+                val drained = ArrayList<PersistItem>(128)
+                while (drained.size < 256) {
+                    val item = pendingPersistQueue.poll() ?: break
+                    drained.add(item)
+                }
+                if (drained.isEmpty()) continue
+                runCatching {
+                    val deduped = LinkedHashMap<String, PersistItem>(drained.size)
+                    drained.forEach { item ->
+                        deduped["${item.symbol}|${item.timeframe.name}|${item.candle.timestamp.toEpochMilli()}"] = item
+                    }
+                    dao.upsertAll(deduped.values.map { it.candle.toEntity(it.symbol, it.timeframe) })
+
+                    val now = System.currentTimeMillis()
+                    val latestPerKey = HashMap<String, PersistItem>()
+                    deduped.values.forEach { item ->
+                        val k = "${item.symbol}|${item.timeframe.name}"
+                        val prev = latestPerKey[k]
+                        if (prev == null || item.candle.timestamp > prev.candle.timestamp) {
+                            latestPerKey[k] = item
+                        }
+                    }
+                    latestPerKey.forEach { (k, latest) ->
+                        val lastPrune = lastPruneByKey[k] ?: 0L
+                        if (now - lastPrune >= PRUNE_MIN_INTERVAL_MS) {
+                            lastPruneByKey[k] = now
+                            val cutoff = latest.candle.timestamp.toEpochMilli() -
+                                (MAX_BARS_PER_TF.toLong() * latest.timeframe.durationMillis)
+                            dao.pruneOlderThan(latest.symbol, latest.timeframe, cutoff)
+                        }
+                    }
+                }
             }
         }
     }
@@ -428,5 +482,8 @@ class CandleAggregator @Inject constructor(
         const val MAX_BARS_PER_TF = 500
         const val WARMUP_MIN_BARS = 60
         const val BOOTSTRAP_BARS = 260
+        private const val MAX_PERSIST_QUEUE_SIZE = 1024
+        private const val PERSIST_FLUSH_INTERVAL_MS = 2_000L
+        private const val PRUNE_MIN_INTERVAL_MS = 60_000L
     }
 }

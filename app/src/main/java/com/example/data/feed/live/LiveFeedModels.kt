@@ -60,6 +60,18 @@ enum class FeedType(
         coveredSegments = setOf(MarketSegment.FOREX),
         defaultDepthCapability = DepthCapability.NONE,
         isDelayedByDefault = true
+    ),
+    CRYPTO_FO_LIVE(
+        label = "Crypto F&O Multi-WS",
+        description = "Unified Binance Spot/USD-M + Bybit V5 + Deribit Options/Perps WS (no key)",
+        coveredSegments = setOf(MarketSegment.CRYPTO),
+        defaultDepthCapability = DepthCapability.L2
+    ),
+    MCX_MULTI_WS(
+        label = "MCX Commodities Multi-WS",
+        description = "Angel One SmartStream MCX WS + 24/7 PAXG/COMEX INR parity bridge",
+        coveredSegments = setOf(MarketSegment.MCX),
+        defaultDepthCapability = DepthCapability.L1_ONLY
     );
 
     fun supportsSegment(segment: MarketSegment): Boolean = segment in coveredSegments
@@ -110,7 +122,10 @@ data class BrokerFeedSettings(
     val upstoxAccessToken: String = "",
     val kiteApiKey: String = "",
     val kiteAccessToken: String = "",
-    val simulatedTickIntervalMs: Long = 1000L
+    val simulatedTickIntervalMs: Long = 1000L,
+    val telegramAlertsEnabled: Boolean = false,
+    val telegramBotToken: String = "",
+    val telegramChatId: String = ""
 ) {
     fun hasAngelOneCredentials(): Boolean =
         angelOneApiKey.isNotBlank() &&
@@ -121,6 +136,9 @@ data class BrokerFeedSettings(
     fun hasUpstoxCredentials(): Boolean = upstoxAccessToken.isNotBlank()
 
     fun hasKiteCredentials(): Boolean = kiteApiKey.isNotBlank() && kiteAccessToken.isNotBlank()
+
+    fun hasTelegramCredentials(): Boolean =
+        telegramBotToken.isNotBlank() && telegramChatId.isNotBlank()
 
     companion object {
         fun defaultSegmentConfigs(hasAngelOneCreds: Boolean = false): Map<MarketSegment, SegmentFeedConfig> {

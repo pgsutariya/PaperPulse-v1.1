@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -95,6 +96,7 @@ import com.example.domain.model.MarketSegment
 import com.example.ui.components.DepthCapabilityBadge
 import com.example.ui.components.FeedHealthBadge
 import com.example.ui.components.FeedLostWarningBanner
+import com.example.ui.components.RiskDisciplineCard
 import com.example.ui.components.SegmentBadge
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceSmall
@@ -154,6 +156,10 @@ fun FeedSettingsScreen(
     var upstoxToken by remember(saved.upstoxAccessToken) { mutableStateOf(saved.upstoxAccessToken) }
     var kiteApiKey by remember(saved.kiteApiKey) { mutableStateOf(saved.kiteApiKey) }
     var kiteToken by remember(saved.kiteAccessToken) { mutableStateOf(saved.kiteAccessToken) }
+    var telegramEnabled by remember(saved.telegramAlertsEnabled) { mutableStateOf(saved.telegramAlertsEnabled) }
+    var telegramBotToken by remember(saved.telegramBotToken) { mutableStateOf(saved.telegramBotToken) }
+    var telegramChatId by remember(saved.telegramChatId) { mutableStateOf(saved.telegramChatId) }
+    var showTelegramToken by remember { mutableStateOf(false) }
 
     val savedAi = state.aiConfig
     var selectedAiProvider by remember(savedAi.provider) { mutableStateOf(savedAi.provider) }
@@ -214,6 +220,18 @@ fun FeedSettingsScreen(
                     onSwitchToSimulated = viewModel::switchSuspendedToSimulated
                 )
             }
+
+            CloudSyncSectionCard(
+                summary = state.cloudSyncSummary,
+                authBusy = state.cloudAuthBusy,
+                onSignIn = viewModel::signInWithGoogle,
+                onSwitchGoogleAccount = viewModel::switchGoogleAccount,
+                onSignOut = viewModel::signOutGoogle,
+                onBackupNow = viewModel::backupCloudData,
+                onRestoreNow = viewModel::restoreCloudData,
+                onActivateProfile = viewModel::activateCloudProfile,
+                onToggleAutoSync = viewModel::setAutoCloudSyncEnabled
+            )
 
             // 0. One-Click Broker Login & Free Public Market Data
             Surface(
@@ -1034,6 +1052,24 @@ fun FeedSettingsScreen(
                 }
             }
 
+            // 2a. Daily Max-Loss Lock & Cooldown Guardrails
+            RiskDisciplineCard(
+                config = state.riskGuardrailConfig,
+                indiaStatus = state.indiaGuardrailStatus,
+                cryptoStatus = state.cryptoGuardrailStatus,
+                onUpdateConfig = viewModel::updateRiskGuardrailConfig,
+                onGrantOverride15m = viewModel::grantRiskGuardrailOverride15m,
+                onClearOverride = viewModel::clearRiskGuardrailOverride
+            )
+
+            // 2b. Custom Intraday Auto Square-Off Timer & Challenge Book Targets
+            CustomSquareOffAndChallengeCard(
+                squareOff = state.customSquareOffConfig,
+                challenge = state.challengeBookConfig,
+                onUpdateSquareOff = viewModel::updateCustomSquareOffConfig,
+                onUpdateChallenge = viewModel::updateChallengeBookConfig
+            )
+
             // 3. Slippage & Charges
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -1258,6 +1294,76 @@ fun FeedSettingsScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = tradingColors.bearish, contentColor = Color.White)
                     ) {
                         Text("Reset Paper Account (India ₹ + Crypto $)")
+                    }
+                }
+            }
+
+            // Telegram Big 10 & Radar Alerts (encrypted on-device)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, tradingColors.border),
+                modifier = Modifier.testTag("settings_telegram_alerts_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("TELEGRAM BIG 10 & RADAR ALERTS", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "Mirror NIFTY Big 3, Big 10 Conviction & Trap alerts to Telegram.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = telegramEnabled,
+                            onCheckedChange = { telegramEnabled = it },
+                            modifier = Modifier.testTag("telegram_alerts_switch")
+                        )
+                    }
+                    OutlinedTextField(
+                        value = telegramBotToken,
+                        onValueChange = { telegramBotToken = it },
+                        label = { Text("Bot Token (from @BotFather)") },
+                        singleLine = true,
+                        visualTransformation = if (showTelegramToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showTelegramToken = !showTelegramToken }) {
+                                Icon(
+                                    if (showTelegramToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showTelegramToken) "Hide token" else "Show token"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("telegram_bot_token_input")
+                    )
+                    OutlinedTextField(
+                        value = telegramChatId,
+                        onValueChange = { telegramChatId = it },
+                        label = { Text("Chat / Channel ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("telegram_chat_id_input")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { viewModel.updateTelegramSettings(telegramEnabled, telegramBotToken, telegramChatId) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("telegram_save_button"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Save")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.sendTestTelegramAlert(telegramBotToken, telegramChatId) },
+                            enabled = telegramBotToken.isNotBlank() && telegramChatId.isNotBlank(),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("telegram_test_button"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Send Test")
+                        }
                     }
                 }
             }

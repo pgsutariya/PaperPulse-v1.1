@@ -50,15 +50,22 @@ import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.CapitalTransaction
 import com.example.domain.model.CapitalTransactionType
+import com.example.domain.model.PaperBook
 import com.example.domain.model.TradeJournalEntry
 import com.example.domain.signal.InstrumentTradePerformance
 import com.example.ui.components.AddTradeTagButton
 import com.example.ui.components.AiPortfolioCoachCard
+import com.example.ui.components.AiPostTradeCoachReviewCard
+import com.example.ui.components.ChallengeBookProgressCard
+import com.example.ui.components.GeminiEodDebriefCard
 import com.example.ui.components.DailyPnlBarChartCard
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.JournalEquityCurveCard
 import com.example.ui.components.MarketNewsArticleCard
 import com.example.ui.components.MarketNewsHeaderStrip
+import com.example.ui.components.PaperBookFilterStrip
 import com.example.ui.components.PnlCalendarHeatmapCard
+import com.example.ui.components.RiskDisciplineCard
 import com.example.ui.components.RiskManagementScorecardCard
 import com.example.ui.components.SearchGroundingBriefingCard
 import com.example.ui.components.SegmentBadge
@@ -268,6 +275,21 @@ fun JournalScreen(
         ) {
             when (selectedTab) {
                 JournalTab.TRADES -> {
+                    item(key = "journal_paper_book_filter") {
+                        PaperBookFilterStrip(
+                            selectedBook = state.selectedBookFilter,
+                            countsByBook = state.countsByBook,
+                            totalCount = state.entries.size,
+                            onSelectBook = viewModel::selectBookFilter
+                        )
+                    }
+
+                    if (state.selectedBookFilter == PaperBook.CHALLENGE || state.challengeProgress.tradeCount > 0) {
+                        item(key = "journal_challenge_progress") {
+                            ChallengeBookProgressCard(progress = state.challengeProgress)
+                        }
+                    }
+
                     item(key = "trade_tag_filter_bar") {
                         TradeTagFilterBar(
                             totalTradeCount = state.entries.size,
@@ -277,12 +299,52 @@ fun JournalScreen(
                         )
                     }
 
+                    item(key = "risk_discipline_card") {
+                        RiskDisciplineCard(
+                            config = state.guardrailConfig,
+                            indiaStatus = state.indiaGuardrailStatus,
+                            cryptoStatus = state.cryptoGuardrailStatus,
+                            onUpdateConfig = viewModel::updateRiskGuardrailConfig,
+                            onGrantOverride15m = viewModel::grantGuardrailOverride15m,
+                            onClearOverride = viewModel::clearGuardrailOverride
+                        )
+                    }
+
+                    item(key = "journal_equity_curve_card") {
+                        JournalEquityCurveCard(
+                            indiaCurve = state.indiaEquityCurve,
+                            cryptoCurve = state.cryptoEquityCurve
+                        )
+                    }
+
                     item(key = "strategy_performance_breakdown_card") {
                         StrategyPerformanceBreakdownCard(
                             strategies = state.strategyPerformance,
                             selectedTag = state.selectedTagFilter,
                             totalTradeCount = state.entries.size,
                             onSelectTag = viewModel::selectTagFilter
+                        )
+                    }
+
+                    item(key = "journal_ai_post_trade_review_card") {
+                        AiPostTradeCoachReviewCard(
+                            reviewState = state.postTradeReviewState,
+                            closedTradesCount = state.filteredEntries.size,
+                            activeTagFilter = state.selectedTagFilter,
+                            onRunReview = viewModel::requestPostTradeAiReview,
+                            onClearReview = viewModel::clearPostTradeAiReview,
+                            onOpenAiSettings = onOpenFeedSettings
+                        )
+                    }
+
+                    item(key = "journal_eod_debrief_card") {
+                        GeminiEodDebriefCard(
+                            debriefState = state.eodDebriefState,
+                            todayTradeCount = state.todayTradeCount,
+                            totalTradeCount = state.entries.size,
+                            onGenerateDebrief = viewModel::requestEodDebrief,
+                            onClearDebrief = viewModel::clearEodDebrief,
+                            onOpenAiSettings = onOpenFeedSettings
                         )
                     }
 

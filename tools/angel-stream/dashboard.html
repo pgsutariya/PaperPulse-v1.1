@@ -1,0 +1,724 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Big 10 Heavyweights Alignment Radar · Live Multi-Asset Stream</title>
+  <style>
+    :root {
+      --bg: #070b12;
+      --surface: #0f1623;
+      --surface-2: #151e2e;
+      --border: #223047;
+      --text: #e6edf7;
+      --muted: #8ea0b8;
+      --bull: #10b981;
+      --bull-soft: rgba(16, 185, 129, 0.16);
+      --bear: #ef4444;
+      --bear-soft: rgba(239, 68, 68, 0.16);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
+      --cyan: #06b6d4;
+      --violet: #8b5cf6;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.4;
+    }
+    .wrap {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 16px;
+      display: grid;
+      gap: 14px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+    }
+    .brand { display: flex; flex-direction: column; gap: 2px; }
+    .brand h1 { margin: 0; font-size: 1.15rem; font-weight: 700; letter-spacing: -0.01em; }
+    .brand .sub { font-size: 0.78rem; color: var(--muted); }
+    .status-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      font-variant-numeric: tabular-nums;
+    }
+    .pill.bull { color: var(--bull); background: var(--bull-soft); border-color: rgba(16,185,129,.45); }
+    .pill.bear { color: var(--bear); background: var(--bear-soft); border-color: rgba(239,68,68,.45); }
+    .pill.amber { color: var(--amber); background: var(--amber-soft); border-color: rgba(245,158,11,.45); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    .banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      border: 1px solid rgba(245,158,11,.5);
+      background: var(--amber-soft);
+      color: #fde68a;
+    }
+    .banner.trap { border-color: rgba(239,68,68,.6); background: var(--bear-soft); color: #fecaca; }
+    .banner.show { display: flex; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .kpi .label { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+    .kpi .val { margin-top: 4px; font-family: var(--mono); font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .kpi .hint { margin-top: 2px; font-size: 0.72rem; color: var(--muted); }
+    .bull-txt { color: var(--bull); }
+    .bear-txt { color: var(--bear); }
+    .amber-txt { color: var(--amber); }
+    .cyan-txt { color: var(--cyan); }
+    .violet-txt { color: var(--violet); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 14px;
+    }
+    @media (max-width: 960px) { .grid-2 { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-hdr h2 { margin: 0; font-size: 0.94rem; font-weight: 700; }
+    .card-hdr span { font-size: 0.74rem; color: var(--muted); font-family: var(--mono); }
+
+    .bar-row { display: flex; flex-direction: column; gap: 5px; }
+    .bar-meta { display: flex; justify-content: space-between; font-size: 0.76rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .split-track {
+      height: 12px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      overflow: hidden;
+      display: flex;
+      border: 1px solid var(--border);
+    }
+    .split-bull { background: linear-gradient(90deg, #059669, #10b981); transition: width 320ms ease; }
+    .split-bear { background: linear-gradient(90deg, #dc2626, #ef4444); transition: width 320ms ease; }
+    .slot-strip { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; }
+    .slot-strip.three { grid-template-columns: repeat(3, 1fr); }
+    .slot {
+      height: 28px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.62rem;
+      font-weight: 700;
+      font-family: var(--mono);
+      color: var(--muted);
+      transition: background 240ms ease, border-color 240ms ease, color 240ms ease;
+    }
+    .slot.bull { background: var(--bull-soft); border-color: rgba(16,185,129,.55); color: var(--bull); }
+    .slot.bear { background: var(--bear-soft); border-color: rgba(239,68,68,.55); color: var(--bear); }
+
+    table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    th, td { padding: 7px 6px; text-align: left; border-bottom: 1px solid rgba(34,48,71,.65); }
+    th { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
+    td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .tag {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 0.62rem;
+      font-weight: 700;
+      margin-left: 5px;
+      vertical-align: middle;
+    }
+    .tag.b3 { background: rgba(139,92,246,.2); color: #c4b5fd; border: 1px solid rgba(139,92,246,.45); }
+    .tag.gap { background: var(--amber-soft); color: #fde68a; border: 1px solid rgba(245,158,11,.5); }
+    .div-bar {
+      position: relative;
+      height: 10px;
+      width: 110px;
+      background: var(--surface-2);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-left: auto;
+    }
+    .div-bar::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background: rgba(255,255,255,.25);
+    }
+    .div-fill { position: absolute; top: 0; bottom: 0; transition: all 240ms ease; }
+
+    .mini-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 8px;
+    }
+    .mini-tile {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .mini-tile .sym { font-size: 0.72rem; font-weight: 700; color: var(--muted); }
+    .mini-tile .px { font-family: var(--mono); font-size: 0.96rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .mini-tile .chg { font-family: var(--mono); font-size: 0.72rem; }
+
+    .alert-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+    .alert-item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--amber);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.76rem;
+    }
+    .alert-item.bull { border-left-color: var(--bull); }
+    .alert-item.bear { border-left-color: var(--bear); }
+    .alert-item .a-title { font-weight: 700; margin-bottom: 2px; }
+    .alert-item .a-meta { color: var(--muted); font-family: var(--mono); font-size: 0.68rem; }
+
+    .cam-inputs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .cam-inputs label { display: flex; flex-direction: column; gap: 3px; font-size: 0.7rem; color: var(--muted); }
+    .cam-inputs input {
+      width: 100%;
+      padding: 7px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 0.82rem;
+    }
+    .empty { color: var(--muted); font-size: 0.8rem; padding: 10px 0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <h1>NIFTY Big 10 Alignment Radar</h1>
+        <div class="sub">Angel One SmartStream V2 · Live Weighted Breadth · MCX &amp; Crypto F&amp;O Feed</div>
+      </div>
+      <div class="status-group">
+        <span id="feedStatus" class="pill amber"><span class="dot"></span>WAITING</span>
+        <span id="overallPill" class="pill">NEUTRAL</span>
+        <span id="spotPill" class="pill">NIFTY —</span>
+        <span id="clockPill" class="pill">— IST</span>
+      </div>
+    </header>
+
+    <div id="alertBanner" class="banner">
+      <span id="bannerText"></span>
+      <span id="bannerTag" class="pill amber">GUARD</span>
+    </div>
+
+    <section class="kpi-grid">
+      <div class="kpi"><div class="label">Net Contribution</div><div id="kpiNetPts" class="val">—</div><div class="hint">Free-float pts</div></div>
+      <div class="kpi"><div class="label">Weighted Breadth</div><div id="kpiWBreadth" class="val">—</div><div class="hint">By Nifty weight</div></div>
+      <div class="kpi"><div class="label">Equal-Wt Breadth</div><div id="kpiEqBreadth" class="val">—</div><div id="kpiAD" class="hint">— adv / — dec</div></div>
+      <div class="kpi"><div class="label">Top-5 Share</div><div id="kpiTop5" class="val violet-txt">—</div><div class="hint">Concentration</div></div>
+      <div class="kpi"><div class="label">Rest Avg (Ex-10)</div><div id="kpiRest" class="val">—</div><div class="hint">Trap detector</div></div>
+      <div class="kpi"><div class="label">Pvt vs PSU Spread</div><div id="kpiSpread" class="val cyan-txt">—</div><div class="hint">Bank rotation</div></div>
+    </section>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-hdr">
+          <h2>Big 10 Heavyweights Alignment Matrix</h2>
+          <span id="big10Summary">0/10 aligned</span>
+        </div>
+
+        <div class="bar-row">
+          <div class="bar-meta">
+            <span>Weighted Breadth (Advancing vs Declining Weight)</span>
+            <span id="wbLabel">—</span>
+          </div>
+          <div class="split-track">
+            <div id="wbBullBar" class="split-bull" style="width:50%"></div>
+            <div id="wbBearBar" class="split-bear" style="width:50%"></div>
+          </div>
+        </div>
+
+        <div class="bar-row">
+          <div class="bar-meta">
+            <span>Equal-Weight Breadth</span>
+            <span id="eqLabel">—</span>
+          </div>
+          <div class="split-track">
+            <div id="eqBullBar" class="split-bull" style="width:50%"></div>
+            <div id="eqBearBar" class="split-bear" style="width:50%"></div>
+          </div>
+        </div>
+
+        <div class="bar-row">
+          <div class="bar-meta"><span>Big 3 Core (HDFCBANK · ICICIBANK · RELIANCE)</span><span id="big3Label">—</span></div>
+          <div id="big3Slots" class="slot-strip three"></div>
+        </div>
+
+        <div class="bar-row">
+          <div class="bar-meta"><span>Big 10 Conviction Slots (Target ≥ 7/10 aligned)</span><span id="big10DirLabel">—</span></div>
+          <div id="big10Slots" class="slot-strip"></div>
+        </div>
+
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Symbol</th>
+                <th class="num">Wt%</th>
+                <th class="num">LTP</th>
+                <th class="num">Chg%</th>
+                <th class="num">Pts</th>
+                <th class="num">Contribution</th>
+              </tr>
+            </thead>
+            <tbody id="big10Body">
+              <tr><td colspan="6" class="empty">Waiting for live Angel One ticks via /angel_live.json…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <div style="display:flex; flex-direction:column; gap:14px;">
+        <section class="card">
+          <div class="card-hdr">
+            <h2>MCX Commodities Live Relay</h2>
+            <span>SmartStream exchType=5</span>
+          </div>
+          <div id="mcxGrid" class="mini-grid">
+            <div class="empty">No active MCX quotes yet (open during MCX hours with Angel One live).</div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-hdr">
+            <h2>Crypto F&amp;O Perpetuals</h2>
+            <span id="cryptoStatus">Binance USD-M Live WS</span>
+          </div>
+          <div id="cryptoGrid" class="mini-grid">
+            <div class="empty">Connecting to Binance USD-M Futures WebSocket…</div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-hdr">
+            <h2>Camarilla Pivot Levels (Quick Ref)</h2>
+            <span>H1–H4 / L1–L4</span>
+          </div>
+          <div class="cam-inputs">
+            <label>Prior High<input id="camH" type="number" step="0.05" value="24320" /></label>
+            <label>Prior Low<input id="camL" type="number" step="0.05" value="24080" /></label>
+            <label>Prior Close<input id="camC" type="number" step="0.05" value="24210" /></label>
+          </div>
+          <table>
+            <thead><tr><th>Level</th><th class="num">Price</th><th>Playbook</th></tr></thead>
+            <tbody id="camBody"></tbody>
+          </table>
+        </section>
+
+        <section class="card">
+          <div class="card-hdr">
+            <h2>Recent Radar &amp; Telegram Alerts</h2>
+            <span id="alertCount">0</span>
+          </div>
+          <div id="alertList" class="alert-list">
+            <div class="empty">No alerts fired in this session yet.</div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const BIG3_SET = new Set(["HDFCBANK", "ICICIBANK", "RELIANCE"]);
+    const BIG10_ORDER = [
+      "HDFCBANK", "ICICIBANK", "RELIANCE", "INFY", "BHARTIARTL",
+      "LT", "TCS", "ITC", "SBIN", "AXISBANK"
+    ];
+    const SHORT_NAME = {
+      HDFCBANK: "HDFC", ICICIBANK: "ICICI", RELIANCE: "RIL", INFY: "INFY",
+      BHARTIARTL: "ARTL", LT: "LT", TCS: "TCS", ITC: "ITC", SBIN: "SBIN", AXISBANK: "AXIS"
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const fmt = (n, d = 2) => (typeof n === "number" && Number.isFinite(n) ? n.toFixed(d) : "—");
+    const signed = (n, d = 1) => (typeof n === "number" && Number.isFinite(n) ? `${n >= 0 ? "+" : ""}${n.toFixed(d)}` : "—");
+    const clsDir = (dir) => dir === "BULLISH" ? "bull" : dir === "BEARISH" ? "bear" : dir === "TRAP" || dir === "MIXED" ? "amber" : "";
+
+    function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+
+    function setTextColorClass(el, value) {
+      el.classList.remove("bull-txt", "bear-txt");
+      if (value > 0) el.classList.add("bull-txt");
+      else if (value < 0) el.classList.add("bear-txt");
+    }
+
+    function renderSlots(container, symbols, membersBySym, thresholdPct) {
+      clearEl(container);
+      symbols.forEach((sym) => {
+        const m = membersBySym[sym];
+        const div = document.createElement("div");
+        div.className = "slot";
+        div.textContent = SHORT_NAME[sym] || sym.slice(0, 4);
+        if (m) {
+          if (m.pct >= thresholdPct) div.classList.add("bull");
+          else if (m.pct <= -thresholdPct) div.classList.add("bear");
+          div.title = `${sym}: ${signed(m.pct, 2)}% (${signed(m.pts, 1)} pts)`;
+        }
+        container.appendChild(div);
+      });
+    }
+
+    function renderSnapshot(snap) {
+      if (!snap || snap.status === "initializing") {
+        $("feedStatus").className = "pill amber";
+        $("feedStatus").lastChild.textContent = "WAITING";
+        return;
+      }
+
+      const ageSec = snap.updated_at_epoch ? Math.max(0, Date.now() / 1000 - snap.updated_at_epoch) : 999;
+      const isLive = ageSec <= 15 && (snap.tracked_count || 0) > 0;
+      $("feedStatus").className = `pill ${isLive ? "bull" : "amber"}`;
+      $("feedStatus").lastChild.textContent = isLive ? `LIVE · ${Math.round(ageSec)}s` : `STALE · ${snap.tracked_count || 0} SYM`;
+
+      $("clockPill").textContent = snap.updated_at_ist || "— IST";
+      $("spotPill").textContent = `NIFTY ${fmt(snap.nifty_spot, 2)}`;
+
+      const overall = snap.overall_direction || "NEUTRAL";
+      $("overallPill").className = `pill ${clsDir(overall)}`;
+      $("overallPill").textContent = snap.is_trap_divergence ? "TRAP DIVERGENCE" : overall;
+
+      const banner = $("alertBanner");
+      if (snap.is_trap_divergence) {
+        banner.className = "banner trap show";
+        $("bannerText").textContent = snap.regime_headline || "Narrow Trap: Big 3 diverges from broader NIFTY basket.";
+        $("bannerTag").textContent = "TRAP";
+      } else if (snap.opening_noise_window || (snap.gap_illusion_count || 0) > 0) {
+        banner.className = "banner show";
+        const parts = [];
+        if (snap.opening_noise_window) parts.push("Opening noise guard active (09:15–09:20 IST).");
+        if ((snap.gap_illusion_count || 0) > 0) parts.push(`${snap.gap_illusion_count} constituent(s) show gap-vs-open divergence.`);
+        $("bannerText").textContent = parts.join(" ");
+        $("bannerTag").textContent = "CAUTION";
+      } else {
+        banner.className = "banner";
+      }
+
+      const netPts = Number(snap.net_points || 0);
+      $("kpiNetPts").textContent = signed(netPts, 1);
+      setTextColorClass($("kpiNetPts"), netPts);
+
+      const wb = Number(snap.wbreadth ?? 50);
+      $("kpiWBreadth").textContent = `${fmt(wb, 1)}%`;
+      setTextColorClass($("kpiWBreadth"), wb - 50);
+
+      const eq = Number(snap.equal_weight_breadth ?? 50);
+      $("kpiEqBreadth").textContent = `${fmt(eq, 1)}%`;
+      setTextColorClass($("kpiEqBreadth"), eq - 50);
+      $("kpiAD").textContent = `${snap.advancing || 0} adv / ${snap.declining || 0} dec`;
+
+      $("kpiTop5").textContent = `${fmt(snap.top5_share ?? 0, 1)}%`;
+
+      const rest = Number(snap.rest_avg_pct ?? 0);
+      $("kpiRest").textContent = `${signed(rest, 2)}%`;
+      setTextColorClass($("kpiRest"), rest);
+
+      if (snap.pvt_psu_spread_pct !== null && snap.pvt_psu_spread_pct !== undefined) {
+        $("kpiSpread").textContent = `${signed(Number(snap.pvt_psu_spread_pct), 2)}%`;
+      } else {
+        $("kpiSpread").textContent = "—";
+      }
+
+      $("wbLabel").textContent = `${fmt(wb, 1)}% Adv / ${fmt(100 - wb, 1)}% Dec`;
+      $("wbBullBar").style.width = `${Math.max(0, Math.min(100, wb))}%`;
+      $("wbBearBar").style.width = `${Math.max(0, Math.min(100, 100 - wb))}%`;
+
+      $("eqLabel").textContent = `${fmt(eq, 1)}% Adv / ${fmt(100 - eq, 1)}% Dec`;
+      $("eqBullBar").style.width = `${Math.max(0, Math.min(100, eq))}%`;
+      $("eqBearBar").style.width = `${Math.max(0, Math.min(100, 100 - eq))}%`;
+
+      const big3 = snap.big3 || { members: [], summary: "—", direction: "NEUTRAL" };
+      const big10 = snap.big10 || { members: [], summary: "—", direction: "NEUTRAL" };
+      $("big3Label").textContent = `${big3.direction} · ${big3.summary}`;
+      $("big10Summary").textContent = big10.summary || "—";
+      $("big10DirLabel").textContent = big10.direction || "NEUTRAL";
+
+      const m3 = Object.fromEntries((big3.members || []).map((m) => [m.symbol, m]));
+      const m10 = Object.fromEntries((big10.members || []).map((m) => [m.symbol, m]));
+      renderSlots($("big3Slots"), ["HDFCBANK", "ICICIBANK", "RELIANCE"], m3, 0.5);
+      renderSlots($("big10Slots"), BIG10_ORDER, m10, 0.5);
+
+      // Table for Big 10
+      const contribs = Object.fromEntries((snap.contributors || []).map((r) => [r.symbol, r]));
+      const rows = BIG10_ORDER.map((s) => contribs[s]).filter(Boolean);
+      const tbody = $("big10Body");
+      clearEl(tbody);
+      if (rows.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 6;
+        td.className = "empty";
+        td.textContent = "Waiting for live Angel One ticks via /angel_live.json…";
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      } else {
+        const maxAbs = Math.max(5, ...rows.map((r) => Math.abs(r.index_points || 0)));
+        rows.forEach((r) => {
+          const tr = document.createElement("tr");
+
+          const tdSym = document.createElement("td");
+          const strong = document.createElement("strong");
+          strong.textContent = r.symbol;
+          tdSym.appendChild(strong);
+          if (BIG3_SET.has(r.symbol)) {
+            const t = document.createElement("span");
+            t.className = "tag b3";
+            t.textContent = "BIG3";
+            tdSym.appendChild(t);
+          }
+          if (r.gap_illusion) {
+            const t = document.createElement("span");
+            t.className = "tag gap";
+            t.textContent = "GAP";
+            tdSym.appendChild(t);
+          }
+          tr.appendChild(tdSym);
+
+          const tdWt = document.createElement("td");
+          tdWt.className = "num";
+          tdWt.textContent = `${fmt(r.weight_pct, 2)}%`;
+          tr.appendChild(tdWt);
+
+          const tdLtp = document.createElement("td");
+          tdLtp.className = "num";
+          tdLtp.textContent = fmt(r.ltp, 2);
+          tr.appendChild(tdLtp);
+
+          const tdChg = document.createElement("td");
+          tdChg.className = `num ${r.pct_change >= 0 ? "bull-txt" : "bear-txt"}`;
+          tdChg.textContent = `${signed(r.pct_change, 2)}%`;
+          tr.appendChild(tdChg);
+
+          const tdPts = document.createElement("td");
+          tdPts.className = `num ${r.index_points >= 0 ? "bull-txt" : "bear-txt"}`;
+          tdPts.textContent = signed(r.index_points, 1);
+          tr.appendChild(tdPts);
+
+          const tdBar = document.createElement("td");
+          const bar = document.createElement("div");
+          bar.className = "div-bar";
+          const fill = document.createElement("div");
+          fill.className = "div-fill";
+          const pctW = Math.min(50, (Math.abs(r.index_points) / maxAbs) * 50);
+          if (r.index_points >= 0) {
+            fill.style.left = "50%";
+            fill.style.width = `${pctW}%`;
+            fill.style.background = "var(--bull)";
+          } else {
+            fill.style.right = "50%";
+            fill.style.width = `${pctW}%`;
+            fill.style.background = "var(--bear)";
+          }
+          bar.appendChild(fill);
+          tdBar.appendChild(bar);
+          tr.appendChild(tdBar);
+
+          tbody.appendChild(tr);
+        });
+      }
+
+      // MCX Quotes
+      const mcxGrid = $("mcxGrid");
+      const mcxEntries = Object.entries(snap.mcx_quotes || {});
+      clearEl(mcxGrid);
+      if (mcxEntries.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "No active MCX quotes yet (open during MCX hours with Angel One live).";
+        mcxGrid.appendChild(empty);
+      } else {
+        mcxEntries.forEach(([sym, q]) => {
+          const tile = document.createElement("div");
+          tile.className = "mini-tile";
+          const s = document.createElement("div"); s.className = "sym"; s.textContent = sym;
+          const p = document.createElement("div"); p.className = "px"; p.textContent = `₹${fmt(q.ltp, 2)}`;
+          const c = document.createElement("div"); c.className = `chg ${q.pct_change >= 0 ? "bull-txt" : "bear-txt"}`;
+          c.textContent = `${signed(q.pct_change, 2)}%`;
+          tile.append(s, p, c);
+          mcxGrid.appendChild(tile);
+        });
+      }
+
+      // Recent Alerts
+      const alerts = snap.recent_alerts || [];
+      $("alertCount").textContent = String(alerts.length);
+      const alertList = $("alertList");
+      clearEl(alertList);
+      if (alerts.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "No alerts fired in this session yet.";
+        alertList.appendChild(empty);
+      } else {
+        [...alerts].reverse().forEach((a) => {
+          const item = document.createElement("div");
+          item.className = `alert-item ${clsDir(a.direction)}`;
+          const title = document.createElement("div");
+          title.className = "a-title";
+          title.textContent = a.title || a.key;
+          const meta = document.createElement("div");
+          meta.className = "a-meta";
+          meta.textContent = `${a.reason || "event"} · ${(a.text || "").split("\n")[1] || ""}`;
+          item.append(title, meta);
+          alertList.appendChild(item);
+        });
+      }
+    }
+
+    async function pollDaemon() {
+      try {
+        const res = await fetch("/angel_live.json", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          renderSnapshot(data);
+        }
+      } catch (_) {
+        $("feedStatus").className = "pill bear";
+        $("feedStatus").lastChild.textContent = "OFFLINE";
+      }
+    }
+
+    // Camarilla Pivot Calculator
+    function updateCamarilla() {
+      const h = parseFloat($("camH").value);
+      const l = parseFloat($("camL").value);
+      const c = parseFloat($("camC").value);
+      const tbody = $("camBody");
+      clearEl(tbody);
+      if (!Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c) || h < l) return;
+      const r = h - l;
+      const levels = [
+        ["H4", c + (r * 1.1) / 2, "Breakout Long / Squeeze", "bull-txt"],
+        ["H3", c + (r * 1.1) / 4, "Mean-Reversion Short", "bear-txt"],
+        ["H2", c + (r * 1.1) / 6, "Minor Resistance", ""],
+        ["H1", c + (r * 1.1) / 12, "Intraday Drift High", ""],
+        ["L1", c - (r * 1.1) / 12, "Intraday Drift Low", ""],
+        ["L2", c - (r * 1.1) / 6, "Minor Support", ""],
+        ["L3", c - (r * 1.1) / 4, "Mean-Reversion Long", "bull-txt"],
+        ["L4", c - (r * 1.1) / 2, "Breakdown Short / Squeeze", "bear-txt"],
+      ];
+      levels.forEach(([name, price, role, cls]) => {
+        const tr = document.createElement("tr");
+        const td1 = document.createElement("td"); td1.className = cls; td1.style.fontWeight = "700"; td1.textContent = name;
+        const td2 = document.createElement("td"); td2.className = `num ${cls}`; td2.textContent = fmt(price, 2);
+        const td3 = document.createElement("td"); td3.style.color = "var(--muted)"; td3.style.fontSize = "0.74rem"; td3.textContent = role;
+        tr.append(td1, td2, td3);
+        tbody.appendChild(tr);
+      });
+    }
+    ["camH", "camL", "camC"].forEach((id) => $(id).addEventListener("input", updateCamarilla));
+    updateCamarilla();
+
+    // Unified Browser-Side Crypto F&O Live WebSocket (Binance USD-M Public)
+    const cryptoState = {};
+    function renderCrypto() {
+      const grid = $("cryptoGrid");
+      const entries = Object.values(cryptoState);
+      if (!entries.length) return;
+      clearEl(grid);
+      entries.forEach((d) => {
+        const tile = document.createElement("div");
+        tile.className = "mini-tile";
+        const s = document.createElement("div"); s.className = "sym"; s.textContent = `${d.sym} PERP`;
+        const p = document.createElement("div"); p.className = "px"; p.textContent = `$${fmt(d.mark, 2)}`;
+        const basis = d.index > 0 ? ((d.mark - d.index) / d.index) * 100 : 0;
+        const c = document.createElement("div");
+        c.className = `chg ${d.funding >= 0 ? "bull-txt" : "bear-txt"}`;
+        c.textContent = `Fund ${signed(d.funding * 100, 4)}% · Basis ${signed(basis, 3)}%`;
+        tile.append(s, p, c);
+        grid.appendChild(tile);
+      });
+    }
+
+    function connectCryptoWs() {
+      try {
+        const ws = new WebSocket("wss://fstream.binance.com/stream?streams=btcusdt@markPrice@1s/ethusdt@markPrice@1s/solusdt@markPrice@1s");
+        ws.onopen = () => { $("cryptoStatus").textContent = "Binance USD-M LIVE"; };
+        ws.onmessage = (ev) => {
+          const msg = JSON.parse(ev.data);
+          const d = msg && msg.data;
+          if (!d || !d.s) return;
+          cryptoState[d.s] = {
+            sym: d.s.replace("USDT", ""),
+            mark: parseFloat(d.p),
+            index: parseFloat(d.i),
+            funding: parseFloat(d.r),
+          };
+          renderCrypto();
+        };
+        ws.onerror = () => { $("cryptoStatus").textContent = "WS unavailable (offline)"; };
+        ws.onclose = () => {
+          $("cryptoStatus").textContent = "WS reconnecting…";
+          setTimeout(connectCryptoWs, 5000);
+        };
+      } catch (_) {
+        $("cryptoStatus").textContent = "WS unavailable";
+      }
+    }
+
+    pollDaemon();
+    setInterval(pollDaemon, 2000);
+    connectCryptoWs();
+  </script>
+</body>
+</html>

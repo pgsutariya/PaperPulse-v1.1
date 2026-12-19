@@ -241,7 +241,12 @@ class PatternSignalEngine(
             LiquidityDeltaPatternDetector(),
             // Volume Footprint Whale Pivot Model (Absorption + Whale Aggression + Delta Flip) & Delta Flip.
             WhalePivotPatternDetector(),
-            DeltaFlipPatternDetector()
+            DeltaFlipPatternDetector(),
+            // Intraday Option Scalper Suite: VWAP + 9/21 EMA + RSI(5) & 11 EMA + Camarilla/Traditional Pivot Reaction.
+            VwapEma921Rsi5ScalpDetector(),
+            Ema11PivotScalpDetector(),
+            // 5m/15m Trend-Filtered BoS + OTE Fibonacci (0.618–0.705–0.79) + Engulfing.
+            OteFibonacciEngulfingDetector()
         )
     }
 }

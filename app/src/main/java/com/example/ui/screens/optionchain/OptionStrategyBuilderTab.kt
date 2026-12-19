@@ -22,10 +22,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -50,12 +54,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.model.OrderSide
+import com.example.domain.model.PaperBook
 import com.example.domain.options.OptionLegInstrumentType
 import com.example.domain.options.OptionStrategyPreset
+import com.example.domain.options.PortfolioGreeksSummary
 import com.example.domain.options.StrategyLeg
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceSmall
 import java.math.BigDecimal
+import java.util.Locale
 
 /**
  * Phase 5.2 Strategy Builder + Expiry Payoff Chart tab.
@@ -79,10 +86,13 @@ fun OptionStrategyBuilderTab(
     onClearLegs: () -> Unit,
     onApplyPreset: (OptionStrategyPreset) -> Unit,
     onSendLegToOrderTicket: (StrategyLeg) -> Unit,
+    onSelectBook: (PaperBook) -> Unit = {},
+    onExecuteAllLegs: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
     val snap = state.snapshot
+    var showExecuteSpreadConfirm by remember { mutableStateOf(false) }
 
     var selectedSide by remember { mutableStateOf(OrderSide.BUY) }
     var selectedType by remember { mutableStateOf(OptionLegInstrumentType.CE) }
@@ -155,6 +165,22 @@ fun OptionStrategyBuilderTab(
                 analysis = state.payoffAnalysis,
                 title = "${state.selectedUnderlying} Payoff at Expiry"
             )
+        }
+
+        // 2b. Live Spread Net Greeks + 1-Tap Paper Book Execution
+        if (state.strategyLegs.isNotEmpty()) {
+            item {
+                SpreadGreeksAndExecutionCard(
+                    greeks = state.strategyGreeks,
+                    legCount = state.strategyLegs.size,
+                    selectedBook = state.selectedStrategyBook,
+                    isExecuting = state.isExecutingStrategy,
+                    isLocked = state.dailyGuardrailStatus.isLocked,
+                    lockReason = state.dailyGuardrailStatus.primaryReason,
+                    onSelectBook = onSelectBook,
+                    onExecuteClick = { showExecuteSpreadConfirm = true }
+                )
+            }
         }
 
         // 3. Add Leg Form Card
@@ -343,7 +369,7 @@ fun OptionStrategyBuilderTab(
             }
         }
 
-        // 4. Explicit manual-confirmation notice (never auto-execute)
+        // 4. Execution Workflow Note
         item {
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -357,12 +383,12 @@ fun OptionStrategyBuilderTab(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Info,
-                        contentDescription = "Manual confirmation notice",
+                        contentDescription = "Execution notice",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "No auto-execution. Use 'Send to Order Ticket' on each individual leg to review and confirm your paper order.",
+                        text = "Inspect Net Greeks and payoff above, pick a Paper Book, and tap 'Execute All Legs' for instant paper fill, or send a leg to Order Ticket for custom SL/Target.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -420,6 +446,232 @@ fun OptionStrategyBuilderTab(
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    if (showExecuteSpreadConfirm) {
+        AlertDialog(
+            onDismissRequest = { showExecuteSpreadConfirm = false },
+            title = {
+                Text("Execute ${state.strategyLegs.size}-Leg Spread?")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Target Book: ${state.selectedStrategyBook.label} (${state.selectedStrategyBook.shortLabel})",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "Net Delta %+.1f • Theta %+.0f/day • Vega %+.0f",
+                            state.strategyGreeks.netDelta,
+                            state.strategyGreeks.netThetaPerDay,
+                            state.strategyGreeks.netVega
+                        ),
+                        style = MonoPriceSmall,
+                        color = tradingColors.violet
+                    )
+                    state.strategyLegs.take(5).forEach { leg ->
+                        Text(
+                            text = "• ${leg.side.name} ${leg.underlying} ${leg.strikePrice.stripTrailingZeros().toPlainString()} ${leg.instrumentType.label} (${leg.lots}L @ ₹${leg.entryPrice.toPlainString()})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (state.strategyLegs.size > 5) {
+                        Text(
+                            text = "+${state.strategyLegs.size - 5} more leg(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showExecuteSpreadConfirm = false
+                        onExecuteAllLegs()
+                    },
+                    modifier = Modifier.testTag("builder_confirm_execute_button")
+                ) {
+                    Text("Execute Paper Spread")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExecuteSpreadConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SpreadGreeksAndExecutionCard(
+    greeks: PortfolioGreeksSummary,
+    legCount: Int,
+    selectedBook: PaperBook,
+    isExecuting: Boolean,
+    isLocked: Boolean,
+    lockReason: String?,
+    onSelectBook: (PaperBook) -> Unit,
+    onExecuteClick: () -> Unit
+) {
+    val tradingColors = LocalTradingColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, tradingColors.violet.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("strategy_net_greeks_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoGraph,
+                        contentDescription = "Spread Net Greeks",
+                        tint = tradingColors.violet,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Text(
+                        text = "SPREAD NET GREEKS",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = tradingColors.violet
+                    )
+                }
+                Text(
+                    text = "${greeks.optionLegCount} Opt • ${greeks.futuresLegCount} Fut",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                SpreadGreekMetricCell(
+                    label = "Net Delta",
+                    value = String.format(Locale.US, "%+.1f", greeks.netDelta),
+                    positive = greeks.netDelta >= 0.0
+                )
+                SpreadGreekMetricCell(
+                    label = "Theta / day",
+                    value = String.format(Locale.US, "%+.0f", greeks.netThetaPerDay),
+                    positive = greeks.netThetaPerDay >= 0.0
+                )
+                SpreadGreekMetricCell(
+                    label = "Vega / 1% IV",
+                    value = String.format(Locale.US, "%+.0f", greeks.netVega),
+                    positive = greeks.netVega >= 0.0
+                )
+                SpreadGreekMetricCell(
+                    label = "Gamma",
+                    value = String.format(Locale.US, "%+.3f", greeks.netGamma),
+                    positive = greeks.netGamma >= 0.0
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Book:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                PaperBook.entries.forEach { book ->
+                    FilterChip(
+                        selected = selectedBook == book,
+                        onClick = { onSelectBook(book) },
+                        label = {
+                            Text(
+                                text = book.shortLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selectedBook == book) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        modifier = Modifier.testTag("builder_book_chip_${book.id.lowercase()}")
+                    )
+                }
+            }
+
+            Button(
+                onClick = onExecuteClick,
+                enabled = !isExecuting && !isLocked,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("builder_execute_all_button"),
+                colors = ButtonDefaults.buttonColors(containerColor = tradingColors.bullish)
+            ) {
+                if (isExecuting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Executing Spread…")
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Execute all spread legs",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isLocked) {
+                            lockReason ?: "Daily Risk Lock Active"
+                        } else {
+                            "Execute All $legCount Legs (${selectedBook.shortLabel})"
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpreadGreekMetricCell(
+    label: String,
+    value: String,
+    positive: Boolean
+) {
+    val tradingColors = LocalTradingColors.current
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MonoPriceSmall,
+            fontWeight = FontWeight.Bold,
+            color = if (positive) tradingColors.bullish else tradingColors.bearish
+        )
     }
 }
 

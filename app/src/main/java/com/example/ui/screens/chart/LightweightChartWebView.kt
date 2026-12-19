@@ -62,6 +62,7 @@ import com.example.domain.chart.FibonacciLevels
 import com.example.domain.chart.LiquidityDeltaProfilerResult
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.model.MarketSegment
+import com.example.domain.pattern.OteFibonacciEvaluation
 import com.example.domain.scripting.LipiPlotSeries
 import com.example.domain.signal.Candle
 import com.example.domain.signal.TechnicalIndicators
@@ -119,6 +120,7 @@ fun LightweightChartWebView(
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     trendikaterrTtc: TrendikaterrTtcResult? = null,
     liquidityProfiler: LiquidityDeltaProfilerResult? = null,
+    oteEvaluation: OteFibonacciEvaluation? = null,
     tradeLines: List<GoChartTradeLine> = emptyList(),
     drawings: CompiledDrawingSet = CompiledDrawingSet(),
     lipiOverlays: List<LipiPlotSeries> = emptyList(),
@@ -176,6 +178,7 @@ fun LightweightChartWebView(
                 engineeredLiquidity = engineeredLiquidity,
                 trendikaterrTtc = trendikaterrTtc,
                 liquidityProfiler = liquidityProfiler,
+                oteEvaluation = oteEvaluation,
                 tradeLines = tradeLines,
                 drawings = drawings,
                 lipiOverlays = lipiOverlays,
@@ -205,7 +208,7 @@ fun LightweightChartWebView(
         }
     }
     val overlays = remember(
-        candles, isDark, camarillaLevels, fibonacciLevels, engineeredLiquidity, trendikaterrTtc, liquidityProfiler, tradeLines,
+        candles, isDark, camarillaLevels, fibonacciLevels, engineeredLiquidity, trendikaterrTtc, liquidityProfiler, oteEvaluation, tradeLines,
         drawings, lipiOverlays
     ) {
         LightweightChartOverlays.build(
@@ -216,6 +219,7 @@ fun LightweightChartWebView(
             liquidity = engineeredLiquidity,
             trendikaterr = trendikaterrTtc,
             liquidityProfiler = liquidityProfiler,
+            oteEvaluation = oteEvaluation,
             tradeLines = tradeLines,
             drawings = drawings,
             lipiPlots = lipiOverlays
@@ -309,20 +313,32 @@ private fun LightweightChartWebViewSurface(
 
     var initialDataPushed by remember(bridge) { mutableStateOf(false) }
     var initialOverlayPushed by remember(bridge) { mutableStateOf(false) }
+    var lastPushedAppearance by remember(bridge) { mutableStateOf<String?>(null) }
+    var lastPushedData by remember(bridge) { mutableStateOf<String?>(null) }
+    var lastPushedOverlay by remember(bridge) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(isPageLoaded, appearanceScript) {
-        if (isPageLoaded) webViewRef?.evaluateJavascript(appearanceScript, null)
+        if (isPageLoaded && appearanceScript != lastPushedAppearance) {
+            lastPushedAppearance = appearanceScript
+            webViewRef?.evaluateJavascript(appearanceScript, null)
+        }
     }
     LaunchedEffect(isPageLoaded, dataScript) {
-        if (!isPageLoaded) return@LaunchedEffect
-        if (initialDataPushed) delay(120L)
-        webViewRef?.evaluateJavascript(dataScript, null)
+        if (!isPageLoaded || dataScript == lastPushedData) return@LaunchedEffect
+        if (initialDataPushed) delay(220L)
+        if (dataScript != lastPushedData) {
+            lastPushedData = dataScript
+            webViewRef?.evaluateJavascript(dataScript, null)
+        }
         initialDataPushed = true
     }
     LaunchedEffect(isPageLoaded, overlayScript) {
-        if (!isPageLoaded) return@LaunchedEffect
-        if (initialOverlayPushed) delay(120L)
-        webViewRef?.evaluateJavascript(overlayScript, null)
+        if (!isPageLoaded || overlayScript == lastPushedOverlay) return@LaunchedEffect
+        if (initialOverlayPushed) delay(220L)
+        if (overlayScript != lastPushedOverlay) {
+            lastPushedOverlay = overlayScript
+            webViewRef?.evaluateJavascript(overlayScript, null)
+        }
         initialOverlayPushed = true
     }
     LaunchedEffect(isPageLoaded, fitContentSignal) {
@@ -528,6 +544,7 @@ private fun NativeChartFallback(
     engineeredLiquidity: EngineeredLiquidityOverlay?,
     trendikaterrTtc: TrendikaterrTtcResult?,
     liquidityProfiler: LiquidityDeltaProfilerResult?,
+    oteEvaluation: OteFibonacciEvaluation? = null,
     tradeLines: List<GoChartTradeLine>,
     drawings: CompiledDrawingSet,
     lipiOverlays: List<LipiPlotSeries>,
@@ -556,6 +573,7 @@ private fun NativeChartFallback(
         engineeredLiquidity = engineeredLiquidity,
         trendikaterrTtc = trendikaterrTtc,
         liquidityProfiler = liquidityProfiler,
+        oteEvaluation = oteEvaluation,
         fitContentSignal = fitContentSignal,
         onCrosshairCandle = { bar, isHovering ->
             bridge.onCrosshairMove(

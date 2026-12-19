@@ -10,8 +10,12 @@ import com.example.data.news.MarketNewsFeedState
 import com.example.data.news.MarketNewsRepository
 import com.example.data.news.WatchlistNewsGroundingEngine
 import com.example.data.repository.MarketDataRepository
+import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.data.signal.SignalRepository
+import com.example.domain.strategy.RiskGuardrailConfig
+import com.example.domain.strategy.RiskGuardrailEvaluator
+import com.example.domain.strategy.RiskGuardrailStatus
 import com.example.domain.analytics.JournalRiskAnalytics
 import com.example.domain.analytics.RiskManagementScorecard
 import com.example.domain.analytics.TradeCorrelationAnalytics
@@ -21,8 +25,12 @@ import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.AccountState
 import com.example.domain.model.CapitalTransaction
+import com.example.domain.model.ChallengeBookConfig
+import com.example.domain.model.ChallengeBookEvaluator
+import com.example.domain.model.ChallengeBookProgress
 import com.example.domain.model.Instrument
 import com.example.domain.model.OrderSide
+import com.example.domain.model.PaperBook
 import com.example.domain.model.Position
 import com.example.domain.model.TradeJournalEntry
 import com.example.domain.signal.AiUiState
@@ -31,6 +39,7 @@ import com.example.domain.signal.TradeSignal
 import com.example.ui.components.CalendarDaySentiment
 import com.example.ui.components.CalendarHeatmapDay
 import com.example.ui.components.DailyRealizedPnlPoint
+import com.example.ui.components.JournalEquityPoint
 import com.example.ui.components.MonthlyHeatmapData
 import com.example.ui.components.PRESET_TRADE_TAGS
 import com.example.ui.components.StrategyTagPerformance
@@ -55,6 +64,9 @@ import javax.inject.Inject
 data class JournalUiState(
     val entries: List<TradeJournalEntry> = emptyList(),
     val filteredEntries: List<TradeJournalEntry> = emptyList(),
+    val selectedBookFilter: PaperBook? = null,
+    val countsByBook: Map<PaperBook, Int> = emptyMap(),
+    val challengeProgress: ChallengeBookProgress = ChallengeBookProgress(),
     val selectedTagFilter: String? = null,
     val tagCounts: Map<String, Int> = emptyMap(),
     val strategyPerformance: List<StrategyTagPerformance> = emptyList(),
@@ -84,6 +96,11 @@ data class JournalUiState(
     val cryptoNetRealisedPnl: BigDecimal = BigDecimal.ZERO,
     val cryptoUnrealisedPnl: BigDecimal = BigDecimal.ZERO,
     val winRatePercent: Int = 0,
+    val indiaEquityCurve: List<JournalEquityPoint> = emptyList(),
+    val cryptoEquityCurve: List<JournalEquityPoint> = emptyList(),
+    val postTradeReviewState: AiUiState<String> = AiUiState.Idle,
+    val eodDebriefState: AiUiState<String> = AiUiState.Idle,
+    val todayTradeCount: Int = 0,
     val coachState: AiUiState<String> = AiUiState.Idle,
     val aiConnectionStatus: AiConnectionStatus = AiConnectionStatus(),
     val newsFeedState: MarketNewsFeedState = MarketNewsFeedState(),
@@ -91,7 +108,10 @@ data class JournalUiState(
     val watchlistNewsOnly: Boolean = true,
     val watchlistNewsSymbols: List<String> = emptyList(),
     val selectedNewsSymbol: String? = null,
-    val filteredNewsArticles: List<MarketNewsArticle> = emptyList()
+    val filteredNewsArticles: List<MarketNewsArticle> = emptyList(),
+    val guardrailConfig: RiskGuardrailConfig = RiskGuardrailConfig.DEFAULT,
+    val indiaGuardrailStatus: RiskGuardrailStatus = RiskGuardrailStatus(),
+    val cryptoGuardrailStatus: RiskGuardrailStatus = RiskGuardrailStatus()
 )
 
 @HiltViewModel
@@ -100,16 +120,22 @@ class JournalViewModel @Inject constructor(
     private val marketDataRepository: MarketDataRepository,
     signalRepository: SignalRepository,
     private val aiMarketRepository: AiMarketRepository,
-    private val marketNewsRepository: MarketNewsRepository
+    private val marketNewsRepository: MarketNewsRepository,
+    private val prefsRepository: TradingPreferencesRepository
 ) : ViewModel() {
 
     private val _coachState = MutableStateFlow<AiUiState<String>>(AiUiState.Idle)
+    private val _postTradeReviewState = MutableStateFlow<AiUiState<String>>(AiUiState.Idle)
+    private val _eodDebriefState = MutableStateFlow<AiUiState<String>>(AiUiState.Idle)
     private val _selectedTagFilter = MutableStateFlow<String?>(null)
+    private val _selectedBookFilter = MutableStateFlow<PaperBook?>(null)
     private val _selectedNewsCategory = MutableStateFlow(MarketNewsCategory.ALL)
     private val _watchlistNewsOnly = MutableStateFlow(true)
     private val _selectedNewsSymbol = MutableStateFlow<String?>(null)
     private val _selectedHeatmapMonth = MutableStateFlow(YearMonth.now(MarketClock.IST_ZONE))
     private var coachJob: Job? = null
+    private var postTradeReviewJob: Job? = null
+    private var eodDebriefJob: Job? = null
 
     private var latestSnapshot = CoachSnapshot()
 
@@ -122,20 +148,41 @@ class JournalViewModel @Inject constructor(
         NewsTabAuxState(newsState, newsCat, watchlistOnly, newsSymbol)
     }
 
-    private val aiAndFilterFlow = combine(
+    private val aiFlow = combine(
         _coachState,
-        aiMarketRepository.connectionStatus,
+        _postTradeReviewState,
+        _eodDebriefState,
+        aiMarketRepository.connectionStatus
+    ) { coach, postReview, eodDebrief, status ->
+        listOf(coach, postReview, eodDebrief, status)
+    }
+
+    private val bookAuxFlow = combine(
+        _selectedBookFilter,
+        prefsRepository.challengeBookConfigFlow
+    ) { bookFilter, challengeCfg -> bookFilter to challengeCfg }
+
+    private val aiAndFilterFlow = combine(
+        aiFlow,
         _selectedTagFilter,
-        newsFilterFlow
-    ) { coach, status, tagFilter, newsAux ->
+        newsFilterFlow,
+        prefsRepository.riskGuardrailConfigFlow,
+        bookAuxFlow
+    ) { aiList, tagFilter, newsAux, guardrailCfg, bookPair ->
+        @Suppress("UNCHECKED_CAST")
         AuxJournalState(
-            coachState = coach,
-            aiStatus = status,
+            coachState = aiList[0] as AiUiState<String>,
+            postTradeReviewState = aiList[1] as AiUiState<String>,
+            eodDebriefState = aiList[2] as AiUiState<String>,
+            aiStatus = aiList[3] as AiConnectionStatus,
             selectedTagFilter = tagFilter,
             newsState = newsAux.newsState,
             selectedNewsCategory = newsAux.selectedNewsCategory,
             watchlistNewsOnly = newsAux.watchlistNewsOnly,
-            selectedNewsSymbol = newsAux.selectedNewsSymbol
+            selectedNewsSymbol = newsAux.selectedNewsSymbol,
+            guardrailConfig = guardrailCfg,
+            selectedBookFilter = bookPair.first,
+            challengeConfig = bookPair.second
         )
     }
 
@@ -185,6 +232,8 @@ class JournalViewModel @Inject constructor(
         val ltpMap = instruments.associate { it.symbol to it.ltp }
         var indiaUnrealised = BigDecimal.ZERO
         var cryptoUnrealised = BigDecimal.ZERO
+        var challengeOpenInr = BigDecimal.ZERO
+        var challengeOpenUsd = BigDecimal.ZERO
         positions.forEach { pos ->
             val ltp = ltpMap[pos.symbol] ?: pos.averageEntryPrice
             val pnl = RiskMath.calculateUnrealisedPnl(
@@ -196,14 +245,28 @@ class JournalViewModel @Inject constructor(
             // USD books (CRYPTO + US_STOCK + FOREX) accumulate into the USD wallet, not the INR one.
             if (pos.segment.isUsdDenominated) {
                 cryptoUnrealised = cryptoUnrealised.add(pnl)
+                if (pos.paperBook == PaperBook.CHALLENGE) challengeOpenUsd = challengeOpenUsd.add(pnl)
             } else {
                 indiaUnrealised = indiaUnrealised.add(pnl)
+                if (pos.paperBook == PaperBook.CHALLENGE) challengeOpenInr = challengeOpenInr.add(pnl)
             }
         }
 
-        val tagCounts = computeTagCounts(entries)
-        val strategyPerformance = computeStrategyTagPerformance(entries)
-        val filteredEntries = filterEntriesByTag(entries, aux.selectedTagFilter)
+        val countsByBook = PaperBook.entries.associateWith { book -> entries.count { it.paperBook == book } }
+        val bookScopedEntries = aux.selectedBookFilter?.let { targetBook ->
+            entries.filter { it.paperBook == targetBook }
+        } ?: entries
+
+        val challengeProgress = ChallengeBookEvaluator.evaluate(
+            config = aux.challengeConfig,
+            challengeEntries = entries.filter { it.paperBook == PaperBook.CHALLENGE },
+            openChallengeUnrealisedInr = challengeOpenInr,
+            openChallengeUnrealisedUsd = challengeOpenUsd
+        )
+
+        val tagCounts = computeTagCounts(bookScopedEntries)
+        val strategyPerformance = computeStrategyTagPerformance(bookScopedEntries)
+        val filteredEntries = filterEntriesByTag(bookScopedEntries, aux.selectedTagFilter)
 
         // All historical performance metrics respect the active Strategy Tag filter when selected
         val filteredIndia = filteredEntries.filter { !it.segment.isUsdDenominated }
@@ -262,6 +325,8 @@ class JournalViewModel @Inject constructor(
         val cryptoCorrelation = TradeCorrelationAnalytics.buildCorrelationMatrix(filteredCrypto)
         val indiaSummary = buildTradeSummaryReport(filteredIndia)
         val cryptoSummary = buildTradeSummaryReport(filteredCrypto)
+        val indiaEquity = buildCumulativeEquityCurve(filteredIndia)
+        val cryptoEquity = buildCumulativeEquityCurve(filteredCrypto)
 
         val watchlistSymbols = WatchlistNewsGroundingEngine.extractWatchlistSymbols(instruments)
         val effectiveNewsSymbol = aux.selectedNewsSymbol?.takeIf { sym ->
@@ -279,9 +344,31 @@ class JournalViewModel @Inject constructor(
             watchlistFilteredNews.filter { it.category == aux.selectedNewsCategory }
         }
 
-        JournalUiState(
+        val indiaGuardrail = RiskGuardrailEvaluator.evaluate(
+            config = aux.guardrailConfig,
+            accountState = account,
+            journalEntries = entries,
+            isUsdBook = false,
+            nowMillis = nowMillis
+        )
+        val cryptoGuardrail = RiskGuardrailEvaluator.evaluate(
+            config = aux.guardrailConfig,
+            accountState = account,
+            journalEntries = entries,
+            isUsdBook = true,
+            nowMillis = nowMillis
+        )
+
+            val todayIst = MarketClock.currentIstDate()
+            val todayCount = entries.count { entry ->
+                Instant.ofEpochMilli(entry.closedAtMillis).atZone(MarketClock.IST_ZONE).toLocalDate() == todayIst
+            }
+            JournalUiState(
             entries = entries,
             filteredEntries = filteredEntries,
+            selectedBookFilter = aux.selectedBookFilter,
+            countsByBook = countsByBook,
+            challengeProgress = challengeProgress,
             selectedTagFilter = aux.selectedTagFilter,
             tagCounts = tagCounts,
             strategyPerformance = strategyPerformance,
@@ -311,6 +398,11 @@ class JournalViewModel @Inject constructor(
             cryptoNetRealisedPnl = cryptoNet,
             cryptoUnrealisedPnl = cryptoUnrealised,
             winRatePercent = winRate,
+            indiaEquityCurve = indiaEquity,
+            cryptoEquityCurve = cryptoEquity,
+            postTradeReviewState = aux.postTradeReviewState,
+            eodDebriefState = aux.eodDebriefState,
+            todayTradeCount = todayCount,
             coachState = aux.coachState,
             aiConnectionStatus = aux.aiStatus,
             newsFeedState = aux.newsState,
@@ -318,7 +410,10 @@ class JournalViewModel @Inject constructor(
             watchlistNewsOnly = aux.watchlistNewsOnly,
             watchlistNewsSymbols = watchlistSymbols,
             selectedNewsSymbol = effectiveNewsSymbol,
-            filteredNewsArticles = filteredNews
+            filteredNewsArticles = filteredNews,
+            guardrailConfig = aux.guardrailConfig,
+            indiaGuardrailStatus = indiaGuardrail,
+            cryptoGuardrailStatus = cryptoGuardrail
         )
     }.stateIn(
         scope = viewModelScope,
@@ -328,6 +423,10 @@ class JournalViewModel @Inject constructor(
 
     fun switchAiModel(modelName: String) {
         aiMarketRepository.switchActiveModel(modelName)
+    }
+
+    fun selectBookFilter(book: PaperBook?) {
+        _selectedBookFilter.value = book
     }
 
     fun selectTagFilter(tag: String?) {
@@ -426,9 +525,67 @@ class JournalViewModel @Inject constructor(
         }
     }
 
+    fun requestPostTradeAiReview() {
+        val snap = latestSnapshot
+        val tagFilter = _selectedTagFilter.value
+        val scopedEntries = filterEntriesByTag(snap.journalEntries, tagFilter)
+        postTradeReviewJob?.cancel()
+        postTradeReviewJob = viewModelScope.launch {
+            aiMarketRepository.streamPostTradeCoachReview(
+                account = snap.account,
+                journalEntries = scopedEntries,
+                focusFilterTag = tagFilter
+            ).collect { state ->
+                _postTradeReviewState.value = state
+            }
+        }
+    }
+
+    fun clearPostTradeAiReview() {
+        postTradeReviewJob?.cancel()
+        _postTradeReviewState.value = AiUiState.Idle
+    }
+
+    fun requestEodDebrief() {
+        val snap = latestSnapshot
+        eodDebriefJob?.cancel()
+        eodDebriefJob = viewModelScope.launch {
+            aiMarketRepository.streamEodDebrief(
+                account = snap.account,
+                positions = snap.positions,
+                journalEntries = snap.journalEntries
+            ).collect { state ->
+                _eodDebriefState.value = state
+            }
+        }
+    }
+
+    fun clearEodDebrief() {
+        eodDebriefJob?.cancel()
+        _eodDebriefState.value = AiUiState.Idle
+    }
+
     fun saveNotes(entryId: String, notes: String) {
         viewModelScope.launch {
             tradingRepository.updateJournalNotes(entryId, notes)
+        }
+    }
+
+    fun updateRiskGuardrailConfig(config: RiskGuardrailConfig) {
+        viewModelScope.launch {
+            prefsRepository.updateRiskGuardrailConfig(config)
+        }
+    }
+
+    fun grantGuardrailOverride15m() {
+        viewModelScope.launch {
+            prefsRepository.grantRiskGuardrailOverride(durationMinutes = 15)
+        }
+    }
+
+    fun clearGuardrailOverride() {
+        viewModelScope.launch {
+            prefsRepository.clearRiskGuardrailOverride()
         }
     }
 
@@ -441,12 +598,17 @@ class JournalViewModel @Inject constructor(
 
     private data class AuxJournalState(
         val coachState: AiUiState<String>,
+        val postTradeReviewState: AiUiState<String>,
+        val eodDebriefState: AiUiState<String> = AiUiState.Idle,
         val aiStatus: AiConnectionStatus,
         val selectedTagFilter: String?,
         val newsState: MarketNewsFeedState,
         val selectedNewsCategory: MarketNewsCategory,
         val watchlistNewsOnly: Boolean,
-        val selectedNewsSymbol: String?
+        val selectedNewsSymbol: String?,
+        val guardrailConfig: RiskGuardrailConfig,
+        val selectedBookFilter: PaperBook? = null,
+        val challengeConfig: ChallengeBookConfig = ChallengeBookConfig.DEFAULT
     )
 
     private data class CoachSnapshot(
@@ -743,6 +905,26 @@ class JournalViewModel @Inject constructor(
                 totalNetPnl = totalNet,
                 totalCharges = totalCharges
             )
+        }
+
+        fun buildCumulativeEquityCurve(entries: List<TradeJournalEntry>): List<JournalEquityPoint> {
+            if (entries.isEmpty()) return emptyList()
+            val sorted = entries.sortedBy { it.closedAtMillis }
+            var running = BigDecimal.ZERO
+            return sorted.mapIndexed { idx, entry ->
+                running = running.add(entry.netPnl)
+                val dateLabel = Instant.ofEpochMilli(entry.closedAtMillis)
+                    .atZone(MarketClock.IST_ZONE)
+                    .toLocalDate()
+                    .format(shortDayFormatter)
+                JournalEquityPoint(
+                    index = idx + 1,
+                    dateLabel = dateLabel,
+                    symbol = entry.symbol,
+                    tradeNetPnl = entry.netPnl,
+                    cumulativeNetPnl = running
+                )
+            }
         }
     }
 }

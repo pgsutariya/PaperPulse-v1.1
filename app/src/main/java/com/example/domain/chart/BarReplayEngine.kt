@@ -2,6 +2,7 @@ package com.example.domain.chart
 
 import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
+import com.example.domain.model.OrderSide
 import com.example.domain.pattern.BlockDetector
 import com.example.domain.pattern.CzcDetector
 import com.example.domain.pattern.KLStrategyDetector
@@ -19,11 +20,41 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
+enum class ReplaySpeed(val label: String, val delayMs: Long) {
+    SLOW("0.5x", 1_200L),
+    NORMAL("1x", 650L),
+    FAST("2x", 280L)
+}
+
+data class VirtualReplayPosition(
+    val side: OrderSide,
+    val entryPrice: Double,
+    val stopLoss: Double? = null,
+    val targetPrice: Double? = null,
+    val entryBarIndex: Int = 0,
+    val quantity: Int = 1
+)
+
+data class VirtualReplayClosedTrade(
+    val side: OrderSide,
+    val entryPrice: Double,
+    val exitPrice: Double,
+    val exitReason: String,
+    val pnlAmount: Double
+)
+
+data class VirtualReplayTradeState(
+    val openPosition: VirtualReplayPosition? = null,
+    val closedTrades: List<VirtualReplayClosedTrade> = emptyList(),
+    val totalRealizedPnl: Double = 0.0,
+    val unrealizedPnl: Double = 0.0
+)
+
 /**
- * Immutable UI/domain state for **Bar Replay** mode in Instrument Detail.
+ * Immutable UI/domain state for **Bar Replay** mode in Instrument Detail & Chart.
  *
- * Strictly advisory: replayed bars are NEVER fed to `ExecutionEngine` and NEVER mutate live
- * positions, orders, or account margin.
+ * Strictly advisory: replayed bars and [virtualTrade] are NEVER fed to `ExecutionEngine` and
+ * NEVER mutate live positions, orders, Room stores, or account margin.
  */
 data class BarReplayState(
     val isActive: Boolean = false,
@@ -35,7 +66,8 @@ data class BarReplayState(
     val dataSourceLabel: String = "",
     val advisorySignals: List<TradeSignal> = emptyList(),
     val advisoryPatterns: List<PatternSignal> = emptyList(),
-    val advisoryZones: List<PatternZone> = emptyList()
+    val advisoryZones: List<PatternZone> = emptyList(),
+    val virtualTrade: VirtualReplayTradeState = VirtualReplayTradeState()
 ) {
     /** Candles visible up to and including [currentIndex]. */
     val replayedCandles: List<Candle>
@@ -146,7 +178,116 @@ object BarReplayEngine {
     fun stepBackward(state: BarReplayState): BarReplayState {
         if (!state.isActive || state.allCandles.isEmpty()) return state
         val prevIndex = (state.currentIndex - 1).coerceAtLeast(0)
-        return state.copy(currentIndex = prevIndex, isPlaying = false)
+        val bar = state.allCandles[prevIndex]
+        val openPos = state.virtualTrade.openPosition
+        val updatedVirtual = if (openPos != null && prevIndex < openPos.entryBarIndex) {
+            state.virtualTrade.copy(openPosition = null, unrealizedPnl = 0.0)
+        } else if (openPos != null) {
+            state.virtualTrade.copy(unrealizedPnl = computePnl(openPos, bar.close))
+        } else {
+            state.virtualTrade
+        }
+        return state.copy(
+            currentIndex = prevIndex,
+            isPlaying = false,
+            virtualTrade = updatedVirtual
+        )
+    }
+
+    /** Opens an in-memory virtual practice position on the current replay bar. */
+    fun openVirtualTrade(
+        state: BarReplayState,
+        side: OrderSide,
+        quantity: Int = 1,
+        stopLoss: Double? = null,
+        targetPrice: Double? = null
+    ): BarReplayState {
+        if (!state.isActive) return state
+        val bar = state.currentCandle ?: return state
+        val entry = bar.close
+        if (!entry.isFinite() || entry <= 0.0) return state
+        // Close any existing virtual trade first at current close before opening the new side.
+        val settledState = if (state.virtualTrade.openPosition != null) {
+            closeVirtualTrade(state, reason = "Reversed")
+        } else {
+            state
+        }
+        val pos = VirtualReplayPosition(
+            side = side,
+            entryPrice = entry,
+            stopLoss = stopLoss?.takeIf { it.isFinite() && it > 0.0 },
+            targetPrice = targetPrice?.takeIf { it.isFinite() && it > 0.0 },
+            entryBarIndex = settledState.currentIndex,
+            quantity = quantity.coerceAtLeast(1)
+        )
+        return settledState.copy(
+            virtualTrade = settledState.virtualTrade.copy(
+                openPosition = pos,
+                unrealizedPnl = 0.0
+            )
+        )
+    }
+
+    /** Manually closes an active virtual replay position at current bar close (or [exitPrice]). */
+    fun closeVirtualTrade(
+        state: BarReplayState,
+        exitPrice: Double? = null,
+        reason: String = "Manual Exit"
+    ): BarReplayState {
+        val openPos = state.virtualTrade.openPosition ?: return state
+        val bar = state.currentCandle ?: return state
+        val resolvedExit = (exitPrice ?: bar.close).takeIf { it.isFinite() && it > 0.0 } ?: return state
+        val pnl = computePnl(openPos, resolvedExit)
+        val closed = VirtualReplayClosedTrade(
+            side = openPos.side,
+            entryPrice = openPos.entryPrice,
+            exitPrice = resolvedExit,
+            exitReason = reason,
+            pnlAmount = pnl
+        )
+        return state.copy(
+            virtualTrade = state.virtualTrade.copy(
+                openPosition = null,
+                closedTrades = state.virtualTrade.closedTrades + closed,
+                totalRealizedPnl = state.virtualTrade.totalRealizedPnl + pnl,
+                unrealizedPnl = 0.0
+            )
+        )
+    }
+
+    /** Advances replay by 1 bar and settles SL / Target hits or updates virtual unrealized P&L. */
+    fun stepForwardWithVirtualTrade(state: BarReplayState): BarReplayState {
+        if (!state.isActive || state.allCandles.isEmpty() || !state.canStepForward) {
+            return stepForward(state)
+        }
+        val stepped = stepForward(state)
+        val bar = stepped.currentCandle ?: return stepped
+        val openPos = stepped.virtualTrade.openPosition ?: return stepped
+
+        val isLong = openPos.side == OrderSide.BUY
+        val sl = openPos.stopLoss
+        val tp = openPos.targetPrice
+        val slHit = sl != null && if (isLong) bar.low <= sl else bar.high >= sl
+        val tpHit = tp != null && if (isLong) bar.high >= tp else bar.low <= tp
+
+        return when {
+            slHit -> closeVirtualTrade(stepped, exitPrice = sl, reason = "SL Hit")
+            tpHit -> closeVirtualTrade(stepped, exitPrice = tp, reason = "Target Hit")
+            else -> stepped.copy(
+                virtualTrade = stepped.virtualTrade.copy(
+                    unrealizedPnl = computePnl(openPos, bar.close)
+                )
+            )
+        }
+    }
+
+    /** Resets all in-memory virtual practice trades while keeping replay active. */
+    fun resetVirtualTrades(state: BarReplayState): BarReplayState =
+        state.copy(virtualTrade = VirtualReplayTradeState())
+
+    private fun computePnl(pos: VirtualReplayPosition, price: Double): Double {
+        val diff = if (pos.side == OrderSide.BUY) price - pos.entryPrice else pos.entryPrice - price
+        return diff * pos.quantity
     }
 
     /**

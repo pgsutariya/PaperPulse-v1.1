@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Button
@@ -342,6 +343,82 @@ fun IndicesSpotChartStrip(
                         text = "$sign${String.format(Locale.US, "%.2f", pct)}%",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
+                        color = pctColor
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact scrollable Watchlist strip inside ChartScreen for 1-tap symbol switching without
+ * leaving the active chart.
+ */
+@Composable
+fun QuickWatchlistSwitchStrip(
+    instruments: List<Instrument>,
+    selectedSymbol: String,
+    onSelectSymbol: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (instruments.isEmpty()) return
+    val tradingColors = LocalTradingColors.current
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "WATCHLIST",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.secondary
+        )
+        instruments.forEach { inst ->
+            val isSelected = inst.symbol.equals(selectedSymbol, ignoreCase = true)
+            val pct = inst.changePercent.toDouble()
+            val pctColor = if (pct >= 0.0) tradingColors.bullish else tradingColors.bearish
+            val sign = if (pct >= 0.0) "+" else ""
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                },
+                border = BorderStroke(
+                    width = if (isSelected) 1.5.dp else 1.dp,
+                    color = if (isSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant
+                ),
+                modifier = Modifier
+                    .clickable { onSelectSymbol(inst.symbol) }
+                    .testTag("chart_quick_watchlist_${inst.symbol.lowercase()}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = inst.symbol,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = RiskMath.formatPrice(inst.ltp, inst.segment),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "$sign${String.format(Locale.US, "%.2f", pct)}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = pctColor
                     )
                 }
@@ -750,7 +827,8 @@ fun ChartTapOrderOverlayBar(
     isSubmitting: Boolean,
     onPlaceOrder: (OrderSide) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSetPriceAlert: (() -> Unit)? = null
 ) {
     val colors = LocalTradingColors.current
     val qty = (lots * lotSize.coerceAtLeast(1)).coerceAtLeast(1)
@@ -769,7 +847,7 @@ fun ChartTapOrderOverlayBar(
             .testTag("chart_tap_order_overlay")
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
@@ -781,18 +859,30 @@ fun ChartTapOrderOverlayBar(
                     text = "Tap Order • $symbol @ $formattedPrice (Qty $qty)",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
+                if (onSetPriceAlert != null) {
+                    IconButton(
+                        onClick = onSetPriceAlert,
+                        modifier = Modifier.testTag("chart_tap_set_alert")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = "Set price alert at $formattedPrice",
+                            tint = colors.amber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .testTag("chart_tap_order_dismiss")
+                    modifier = Modifier.testTag("chart_tap_order_dismiss")
                 ) {
                     Icon(
                         Icons.Rounded.Close,
                         contentDescription = "Dismiss chart tap order",
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -810,7 +900,7 @@ fun ChartTapOrderOverlayBar(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .height(48.dp)
                         .testTag("chart_tap_order_buy")
                 ) {
                     Text(
@@ -830,7 +920,7 @@ fun ChartTapOrderOverlayBar(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .height(48.dp)
                         .testTag("chart_tap_order_sell")
                 ) {
                     Text(

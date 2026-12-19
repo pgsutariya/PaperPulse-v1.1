@@ -33,7 +33,10 @@ import com.example.domain.model.TradeJournalEntry
 import com.example.domain.model.TrailMode
 import com.example.domain.model.ValidityState
 import com.example.domain.model.ValidityType
+import com.example.domain.strategy.RiskGuardrailEvaluator
+import com.example.domain.strategy.RiskGuardrailStatus
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import java.math.BigDecimal
 import java.util.UUID
@@ -110,6 +113,19 @@ class TradingRepository private constructor(
     val capitalTransactions: Flow<List<com.example.domain.model.CapitalTransaction>> =
         database.capitalTransactionDao().observeAll().map { list -> list.map { it.toDomain() } }
 
+    fun observeRiskGuardrailStatus(isUsdBook: Boolean = false): Flow<RiskGuardrailStatus> = combine(
+        prefsRepository.riskGuardrailConfigFlow,
+        accountState,
+        journalEntries
+    ) { guardrailConfig, account, entries ->
+        RiskGuardrailEvaluator.evaluate(
+            config = guardrailConfig,
+            accountState = account,
+            journalEntries = entries,
+            isUsdBook = isUsdBook
+        )
+    }
+
     suspend fun placeOrder(request: OrderPlacementRequest): Result<String> {
         val instrument = instrumentDao.getBySymbol(request.symbol)
             ?: return Result.failure(IllegalArgumentException("Instrument not found: ${request.symbol}"))
@@ -128,15 +144,34 @@ class TradingRepository private constructor(
         }
 
         val nowMillis = squareOffClock()
+        val customSquareOff = runCatching { prefsRepository.getCustomSquareOffConfig() }.getOrNull()
         if (request.productType == ProductType.INTRADAY &&
-            MarketClock.isIntradaySquareOffTime(instrument.segment, instrument.type, nowMillis)
+            MarketClock.isIntradaySquareOffTime(instrument.segment, instrument.type, nowMillis, customSquareOff)
         ) {
-            val sqLabel = MarketClock.intradaySquareOffLabel(instrument.segment, instrument.type)
+            val sqLabel = MarketClock.intradaySquareOffLabel(instrument.segment, instrument.type, customSquareOff)
             return Result.failure(
                 IllegalStateException("Intraday (MIS) orders are blocked during the $sqLabel square-off window — use Carry Forward")
             )
         }
         val config = prefsRepository.getConfig()
+        val accountForGuardrail = (accountDao.getAccount() ?: SeedData.defaultAccount()).toDomain()
+        val guardrailConfig = prefsRepository.getRiskGuardrailConfig()
+        if (guardrailConfig.enabled) {
+            val todayEntries = tradeJournalDao.getAllOnce().map { it.toDomain() }
+            val guardrailStatus = RiskGuardrailEvaluator.evaluate(
+                config = guardrailConfig,
+                accountState = accountForGuardrail,
+                journalEntries = todayEntries,
+                isUsdBook = instrument.segment.isUsdDenominated,
+                nowMillis = nowMillis
+            )
+            if (guardrailStatus.isLocked) {
+                val reason = guardrailStatus.primaryReason ?: "Daily risk guardrail locked"
+                return Result.failure(
+                    IllegalStateException("Risk Guardrail Lock: $reason. Exits stay open; adjust or override in Journal.")
+                )
+            }
+        }
 
         // Price-Aware Execution Guard: cross-references Signal Target Entry Price against live
         // order book liquidity & user-defined slippage tolerance so orders never fill immediately
@@ -214,6 +249,12 @@ class TradingRepository private constructor(
             else -> "Waiting for ${effectiveOrderType.label} trigger"
         }
 
+        val normalizedBookId = com.example.domain.model.PaperBook.fromId(request.bookId).id
+        val scheduledAt = request.scheduledActivationMillis?.takeIf { it > nowMillis }
+        val scheduledPendingReason = scheduledAt?.let { ts ->
+            "Scheduled OCO/Order for ${MarketClock.formatIstShortTime(ts)} IST • $pendingReason"
+        } ?: pendingReason
+
         val orderId = UUID.randomUUID().toString()
         val entryOrder = OrderEntity(
             id = orderId,
@@ -245,7 +286,7 @@ class TradingRepository private constructor(
             attachedTrailingTargetEnabled = request.targetEnabled && request.trailingTargetEnabled,
             attachedTrailingTargetMode = if (request.targetEnabled && request.trailingTargetEnabled) request.trailingTargetMode else null,
             attachedTrailingTargetValue = if (request.targetEnabled && request.trailingTargetEnabled) request.trailingTargetValue else null,
-            statusReason = pendingReason,
+            statusReason = scheduledPendingReason,
             createdAtMillis = nowMillis,
             updatedAtMillis = nowMillis,
             lotSize = instrument.lotSize,
@@ -255,11 +296,16 @@ class TradingRepository private constructor(
             sebiCharges = estCharges.sebiCharges,
             stampDuty = estCharges.stampDuty,
             gst = estCharges.gst,
-            totalCharges = estCharges.total
+            totalCharges = estCharges.total,
+            strategyTag = request.strategyTag?.trim()?.trimStart('#')?.takeIf { it.isNotEmpty() },
+            bookId = normalizedBookId,
+            scheduledActivationMillis = scheduledAt
         )
 
-        val immediateFill = effectiveOrderType == OrderType.MARKET ||
-            (effectiveOrderType == OrderType.BRACKET && effectiveLimitPrice == null)
+        val immediateFill = (scheduledAt == null) && (
+            effectiveOrderType == OrderType.MARKET ||
+                (effectiveOrderType == OrderType.BRACKET && effectiveLimitPrice == null)
+            )
 
         val qtyLabel = RiskMath.formatQtyWithLots(request.quantity, instrument.lotSize)
         return if (immediateFill) {
@@ -283,7 +329,8 @@ class TradingRepository private constructor(
                 else -> request.validityType.label
             }
             val guardPrefix = if (executionPlan?.wasConvertedToProtectedOrder == true) "Price-Aware " else ""
-            val msg = "Placed $guardPrefix${effectiveOrderType.label} ${request.side.name} ${instrument.symbol} • Qty $qtyLabel @ $entryLabel"
+            val schedPrefix = scheduledAt?.let { "Scheduled @ ${MarketClock.formatIstShortTime(it)} IST • " } ?: ""
+            val msg = "Placed $schedPrefix$guardPrefix${effectiveOrderType.label} ${request.side.name} ${instrument.symbol} • Qty $qtyLabel @ $entryLabel"
             notificationManager?.notifyTradeActivity("Pending Order Placed", msg)
             Result.success(msg)
         }
@@ -485,7 +532,9 @@ class TradingRepository private constructor(
                             statusReason = if (isTslEnabled) "Trailing SL Armed" else "Protective SL",
                             createdAtMillis = nowMillis,
                             updatedAtMillis = nowMillis,
-                            lotSize = pos.lotSize
+                            lotSize = pos.lotSize,
+                            strategyTag = pos.strategyTag,
+                            bookId = pos.bookId
                         )
                     )
                     id
@@ -557,7 +606,9 @@ class TradingRepository private constructor(
                             statusReason = if (isTrailingTargetEnabled) "Trailing Target Armed" else "Target Order",
                             createdAtMillis = nowMillis,
                             updatedAtMillis = nowMillis,
-                            lotSize = pos.lotSize
+                            lotSize = pos.lotSize,
+                            strategyTag = pos.strategyTag,
+                            bookId = pos.bookId
                         )
                     )
                     id
@@ -724,6 +775,297 @@ class TradingRepository private constructor(
             body = "Closed ${pos.symbol} (${RiskMath.formatQtyWithLots(pos.quantity, pos.lotSize)}) @ ${RiskMath.formatPrice(ltp, pos.segment)}"
         )
         return Result.success(Unit)
+    }
+
+    /**
+     * Books partial profit/loss on an open position by closing [closeQuantity] units at market LTP,
+     * releasing proportional margin, updating pending OCO/SL/Target leg quantities, and recording
+     * a TradeJournalEntry for the closed slice.
+     */
+    suspend fun partialClosePosition(
+        positionId: String,
+        closeQuantity: Int
+    ): Result<String> {
+        val nowMillis = System.currentTimeMillis()
+        val config = prefsRepository.getConfig()
+        var outResult: Result<String> = Result.failure(IllegalStateException("Position not found"))
+        var closedFullPos: com.example.data.local.PositionEntity? = null
+        var fullExitPrice: BigDecimal? = null
+
+        executionEngine.withEngineLock {
+            database.withTransaction {
+                val pos = positionDao.getById(positionId) ?: return@withTransaction
+                val instrument = instrumentDao.getBySymbol(pos.symbol)
+                val ltp = instrument?.ltp ?: pos.averageEntryPrice
+                val tickSize = instrument?.tickSize ?: BigDecimal("0.05")
+                val lotSize = (instrument?.lotSize ?: pos.lotSize).coerceAtLeast(1)
+
+                if (closeQuantity <= 0) {
+                    outResult = Result.failure(IllegalArgumentException("Partial exit quantity must be greater than zero"))
+                    return@withTransaction
+                }
+                if (closeQuantity >= pos.quantity) {
+                    closedFullPos = pos
+                    fullExitPrice = ltp
+                    return@withTransaction
+                }
+                if (pos.instrumentType != InstrumentType.STOCK && lotSize > 1 && closeQuantity % lotSize != 0) {
+                    outResult = Result.failure(IllegalArgumentException("Partial exit must be a multiple of lot size $lotSize"))
+                    return@withTransaction
+                }
+
+                val exitSide = if (pos.side == OrderSide.BUY) OrderSide.SELL else OrderSide.BUY
+                val exitPrice = RiskMath.applySlippage(
+                    price = ltp,
+                    side = exitSide,
+                    slippageBps = config.slippageBps,
+                    tickSize = tickSize
+                )
+                val isLong = pos.side == OrderSide.BUY
+                val grossPnl = RiskMath.calculateUnrealisedPnl(
+                    entryPrice = pos.averageEntryPrice,
+                    ltp = exitPrice,
+                    quantity = closeQuantity,
+                    isLong = isLong
+                )
+                val entryTurnover = pos.averageEntryPrice.multiply(BigDecimal(closeQuantity))
+                val exitTurnover = exitPrice.multiply(BigDecimal(closeQuantity))
+                val exitLegCharges = RiskMath.calculateOrderCharges(
+                    segment = pos.segment,
+                    instrumentType = pos.instrumentType,
+                    productType = pos.productType,
+                    side = exitSide,
+                    turnover = exitTurnover,
+                    flatBrokeragePerOrder = config.flatBrokerage,
+                    cryptoFeePercent = config.cryptoFeePercent
+                )
+                val roundTripCharges = RiskMath.calculateRoundTripCharges(
+                    segment = pos.segment,
+                    instrumentType = pos.instrumentType,
+                    productType = pos.productType,
+                    entrySide = pos.side,
+                    entryTurnover = entryTurnover,
+                    exitTurnover = exitTurnover,
+                    flatBrokeragePerOrder = config.flatBrokerage,
+                    cryptoFeePercent = config.cryptoFeePercent
+                )
+                val netPnl = grossPnl.subtract(roundTripCharges.total).setScale(2, java.math.RoundingMode.HALF_UP)
+                val remainingQty = pos.quantity - closeQuantity
+
+                orderDao.upsert(
+                    OrderEntity(
+                        id = UUID.randomUUID().toString(),
+                        symbol = pos.symbol,
+                        segment = pos.segment,
+                        instrumentType = pos.instrumentType,
+                        side = exitSide,
+                        orderType = OrderType.MARKET,
+                        productType = pos.productType,
+                        quantity = closeQuantity,
+                        limitPrice = null,
+                        triggerPrice = null,
+                        filledPrice = exitPrice,
+                        status = OrderStatus.EXECUTED,
+                        validityType = pos.validityType,
+                        gttDays = pos.gttDays,
+                        expiresAtMillis = pos.expiresAtMillis,
+                        validityState = ValidityState.TRIGGERED,
+                        ocoGroupId = null,
+                        parentOrderId = null,
+                        legRole = "PARTIAL_EXIT",
+                        attachedSlMode = null,
+                        attachedSlValue = null,
+                        attachedTargetMode = null,
+                        attachedTargetValue = null,
+                        attachedTslEnabled = false,
+                        attachedTslMode = null,
+                        attachedTslValue = null,
+                        attachedTrailingTargetEnabled = false,
+                        attachedTrailingTargetMode = null,
+                        attachedTrailingTargetValue = null,
+                        statusReason = "Partial Profit Booked",
+                        createdAtMillis = nowMillis,
+                        updatedAtMillis = nowMillis,
+                        lotSize = lotSize,
+                        brokerage = exitLegCharges.brokerage,
+                        sttCtt = exitLegCharges.sttCtt,
+                        exchangeCharges = exitLegCharges.exchangeCharges,
+                        sebiCharges = exitLegCharges.sebiCharges,
+                        stampDuty = exitLegCharges.stampDuty,
+                        gst = exitLegCharges.gst,
+                        totalCharges = exitLegCharges.total,
+                        strategyTag = pos.strategyTag,
+                        bookId = pos.bookId
+                    )
+                )
+
+                positionDao.upsert(
+                    pos.copy(
+                        quantity = remainingQty,
+                        lotSize = lotSize,
+                        updatedAtMillis = nowMillis
+                    )
+                )
+
+                listOfNotNull(pos.slOrderId, pos.targetOrderId).forEach { legId ->
+                    orderDao.getById(legId)?.takeIf { it.status == OrderStatus.PENDING }?.let { leg ->
+                        orderDao.upsert(
+                            leg.copy(
+                                quantity = remainingQty,
+                                lotSize = lotSize,
+                                updatedAtMillis = nowMillis
+                            )
+                        )
+                    }
+                }
+
+                val account = accountDao.getAccount() ?: SeedData.defaultAccount()
+                val releasedMargin = ledgerService.computeRequiredMargin(
+                    productType = pos.productType,
+                    price = pos.averageEntryPrice,
+                    quantity = closeQuantity,
+                    instrumentType = pos.instrumentType
+                )
+                if (pos.segment.isUsdDenominated) {
+                    accountDao.updateCryptoBalances(
+                        margin = account.cryptoAvailableMargin.add(releasedMargin).add(netPnl).max(BigDecimal.ZERO),
+                        realised = account.cryptoRealisedPnl.add(netPnl)
+                    )
+                } else {
+                    accountDao.updateBalances(
+                        margin = account.availableMargin.add(releasedMargin).add(netPnl).max(BigDecimal.ZERO),
+                        realised = account.realisedPnl.add(netPnl)
+                    )
+                }
+
+                val autoTags = pos.strategyTag
+                    ?.trim()
+                    ?.trimStart('#')
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { com.example.data.local.encodeTagsCsv(listOf(it)) }
+                    ?: ""
+
+                tradeJournalDao.insert(
+                    com.example.data.local.TradeJournalEntity(
+                        id = UUID.randomUUID().toString(),
+                        symbol = pos.symbol,
+                        segment = pos.segment,
+                        instrumentType = pos.instrumentType,
+                        side = pos.side,
+                        productType = pos.productType,
+                        quantity = closeQuantity,
+                        entryPrice = pos.averageEntryPrice,
+                        exitPrice = exitPrice,
+                        grossPnl = grossPnl,
+                        charges = roundTripCharges.total,
+                        netPnl = netPnl,
+                        exitReason = ExitReason.MANUAL_EXIT,
+                        notes = "Partial Profit Booked (${RiskMath.formatQtyWithLots(closeQuantity, lotSize)})",
+                        openedAtMillis = pos.openedAtMillis,
+                        closedAtMillis = nowMillis,
+                        lotSize = lotSize,
+                        brokerage = roundTripCharges.brokerage,
+                        sttCtt = roundTripCharges.sttCtt,
+                        exchangeCharges = roundTripCharges.exchangeCharges,
+                        sebiCharges = roundTripCharges.sebiCharges,
+                        stampDuty = roundTripCharges.stampDuty,
+                        gst = roundTripCharges.gst,
+                        tagsCsv = autoTags,
+                        bookId = pos.bookId
+                    )
+                )
+
+                val pnlSign = if (netPnl >= BigDecimal.ZERO) "+" else ""
+                outResult = Result.success(
+                    "Booked ${RiskMath.formatQtyWithLots(closeQuantity, lotSize)} ${pos.symbol} ($pnlSign${RiskMath.formatCurrency(netPnl, pos.segment)}) • ${RiskMath.formatQtyWithLots(remainingQty, lotSize)} open"
+                )
+            }
+        }
+
+        val fullPos = closedFullPos
+        val exitPx = fullExitPrice
+        if (fullPos != null && exitPx != null) {
+            ledgerService.closePosition(
+                position = fullPos,
+                rawExitPrice = exitPx,
+                exitReason = ExitReason.MANUAL_EXIT,
+                triggeredLegRole = null,
+                config = config,
+                nowMillis = nowMillis
+            )
+            outResult = Result.success("Closed full ${fullPos.symbol} (${RiskMath.formatQtyWithLots(fullPos.quantity, fullPos.lotSize)})")
+        }
+
+        outResult.getOrNull()?.let { msg ->
+            notificationManager?.notifyTradeActivity("Partial Exit Executed", msg)
+        }
+        return outResult
+    }
+
+    /**
+     * Enables live Trailing SL on an open position and/or ratchets its stop closer to LTP
+     * without ever widening existing risk.
+     */
+    suspend fun enableOrRatchetTrailingSl(positionId: String): Result<String> {
+        val nowMillis = System.currentTimeMillis()
+        var outResult: Result<String> = Result.failure(IllegalStateException("Position not found"))
+        executionEngine.withEngineLock {
+            database.withTransaction {
+                val pos = positionDao.getById(positionId) ?: return@withTransaction
+                val instrument = instrumentDao.getBySymbol(pos.symbol)
+                val ltp = instrument?.ltp ?: pos.averageEntryPrice
+                val tickSize = instrument?.tickSize ?: BigDecimal("0.05")
+                val isLong = pos.side == OrderSide.BUY
+
+                val bestPrice = if (isLong) {
+                    maxOf(pos.tslBestPrice ?: pos.averageEntryPrice, ltp)
+                } else {
+                    minOf(pos.tslBestPrice ?: pos.averageEntryPrice, ltp)
+                }
+                val defaultTrail = RiskMath.roundToTick(
+                    ltp.multiply(BigDecimal("0.02")).max(tickSize.multiply(BigDecimal("4"))),
+                    tickSize
+                )
+                val trailDist = pos.tslTrailValue.takeIf { it > BigDecimal.ZERO } ?: defaultTrail
+                val rawStop = if (isLong) bestPrice.subtract(trailDist) else bestPrice.add(trailDist)
+                val safeGuard = if (isLong) ltp.subtract(tickSize) else ltp.add(tickSize)
+                val bounded = if (isLong) minOf(rawStop, safeGuard) else maxOf(rawStop, safeGuard)
+                val finalSl = RiskMath.roundToTick(
+                    pos.activeSlPrice?.let { prevSl ->
+                        if (isLong) maxOf(prevSl, bounded) else minOf(prevSl, bounded)
+                    } ?: bounded,
+                    tickSize
+                ).max(tickSize)
+
+                positionDao.upsert(
+                    pos.copy(
+                        isTslEnabled = true,
+                        tslTrailMode = TrailMode.ABSOLUTE,
+                        tslTrailValue = trailDist,
+                        tslBestPrice = bestPrice,
+                        activeSlPrice = finalSl,
+                        updatedAtMillis = nowMillis
+                    )
+                )
+
+                pos.slOrderId?.let { slId ->
+                    orderDao.getById(slId)?.takeIf { it.status == OrderStatus.PENDING }?.let { slOrder ->
+                        orderDao.upsert(
+                            slOrder.copy(
+                                triggerPrice = finalSl,
+                                statusReason = "Live Trailing SL Ratcheted",
+                                updatedAtMillis = nowMillis
+                            )
+                        )
+                    }
+                }
+
+                outResult = Result.success(
+                    "Live TSL ${RiskMath.formatPrice(finalSl, pos.segment)} armed for ${pos.symbol}"
+                )
+            }
+        }
+        return outResult
     }
 
     /**
@@ -1002,7 +1344,9 @@ class TradingRepository private constructor(
                     sebiCharges = avgCharges.sebiCharges,
                     stampDuty = avgCharges.stampDuty,
                     gst = avgCharges.gst,
-                    totalCharges = avgCharges.total
+                    totalCharges = avgCharges.total,
+                    strategyTag = pos.strategyTag,
+                    bookId = pos.bookId
                 )
             )
 

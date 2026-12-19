@@ -67,6 +67,10 @@ import com.example.domain.analysis.StrategyCalibrationConfig
 import com.example.domain.analysis.VolatilityDashboardSnapshot
 import com.example.domain.analysis.VolatilityDataPoint
 import com.example.domain.analysis.VolatilityRegimeBand
+import com.example.domain.analysis.VrpScanRow
+import com.example.domain.analysis.VrpSegmentFilter
+import com.example.domain.analysis.VrpTradeMode
+import com.example.domain.model.PaperBook
 import com.example.domain.signal.Timeframe
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceMedium
@@ -103,11 +107,22 @@ fun VolatilityDashboardTab(
     onOpenBacktester: () -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(bottom = 24.dp),
-    headerContent: LazyListScope.() -> Unit = {}
+    headerContent: LazyListScope.() -> Unit = {},
+    vrpScannerState: VrpScannerUiState = VrpScannerUiState(),
+    onSelectVrpMode: (VrpTradeMode) -> Unit = {},
+    onSelectVrpSegment: (VrpSegmentFilter) -> Unit = {},
+    onSelectVrpBook: (PaperBook) -> Unit = {},
+    onSelectVrpRow: (String) -> Unit = {},
+    onScanVrp: (Boolean) -> Unit = {},
+    onOpenChart: (symbol: String, timeframe: String) -> Unit = { _, _ -> },
+    onOpenOptionChain: (underlying: String, initialTab: Int) -> Unit = { _, _ -> },
+    onExecuteVrpOrder: (VrpScanRow, PaperBook) -> Unit = { _, _ -> }
 ) {
     val tradingColors = LocalTradingColors.current
     val snap = state.snapshot
     var scrubbedIndex by remember(snap.symbol, snap.timeframe, snap.points.size) { mutableStateOf<Int?>(null) }
+    var subMode by remember { mutableStateOf(0) } // 0 = ATR & Calibration, 1 = Multi-Asset VRP Scanner
+    var pendingOrderRow by remember { mutableStateOf<VrpScanRow?>(null) }
 
     val regimeColor = when (snap.regime) {
         VolatilityRegimeBand.SQUEEZE -> tradingColors.violet
@@ -125,6 +140,55 @@ fun VolatilityDashboardTab(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         headerContent()
+
+        item(key = "vol_submode_toggle") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = subMode == 0,
+                    onClick = { subMode = 0 },
+                    label = { Text("ATR & Calibration") },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("vol_submode_atr")
+                )
+                FilterChip(
+                    selected = subMode == 1,
+                    onClick = {
+                        subMode = 1
+                        if (vrpScannerState.rows.isEmpty() && !vrpScannerState.isScanning) {
+                            onScanVrp(true)
+                        }
+                    },
+                    label = {
+                        Text(
+                            if (vrpScannerState.rows.isNotEmpty()) "VRP Scanner (${vrpScannerState.filteredRows.size})"
+                            else "VRP Scanner"
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("vol_submode_vrp")
+                )
+            }
+        }
+
+        if (subMode == 1) {
+            vrpScannerItems(
+                state = vrpScannerState,
+                onSelectMode = onSelectVrpMode,
+                onSelectSegment = onSelectVrpSegment,
+                onSelectBook = onSelectVrpBook,
+                onSelectRow = onSelectVrpRow,
+                onScan = onScanVrp,
+                onOpenChart = onOpenChart,
+                onOpenOptionChain = onOpenOptionChain,
+                onRequestPaperOrder = { row -> pendingOrderRow = row }
+            )
+            return@LazyColumn
+        }
 
         // 1. Instrument & Timeframe Selector Card
         item(key = "vol_selector") {
@@ -264,6 +328,19 @@ fun VolatilityDashboardTab(
                     sub = "20-bar Ann.",
                     accent = Color(0xFF38BDF8),
                     modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // 2b. Multi-Estimator Volatility (YZ / GK / Parkinson / Jump Ratio / RV Cone)
+        snap.multiEstimator?.let { multi ->
+            item(key = "vol_multi_estimator") {
+                val matchedLiveIv = vrpScannerState.rows
+                    .firstOrNull { it.symbol.equals(snap.symbol, ignoreCase = true) }
+                    ?.liveAtmIvPercent
+                MultiEstimatorVolCard(
+                    multi = multi,
+                    liveIvPercent = matchedLiveIv
                 )
             }
         }
@@ -563,6 +640,18 @@ fun VolatilityDashboardTab(
                 }
             }
         }
+    }
+
+    pendingOrderRow?.let { row ->
+        VrpPaperOrderConfirmDialog(
+            row = row,
+            book = vrpScannerState.targetBook,
+            onConfirm = {
+                onExecuteVrpOrder(row, vrpScannerState.targetBook)
+                pendingOrderRow = null
+            },
+            onDismiss = { pendingOrderRow = null }
+        )
     }
 }
 

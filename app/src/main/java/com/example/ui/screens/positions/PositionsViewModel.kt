@@ -8,15 +8,25 @@ import com.example.data.feed.live.FeedType
 import com.example.data.feed.live.SegmentBadgeMode
 import com.example.data.feed.live.SegmentFeedStatus
 import com.example.data.repository.MarketDataRepository
+import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.repository.TradingRepository
+import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.AccountState
 import com.example.domain.model.CapitalTransaction
+import com.example.domain.model.ChallengeBookConfig
+import com.example.domain.model.ChallengeBookEvaluator
+import com.example.domain.model.ChallengeBookProgress
+import com.example.domain.model.CustomSquareOffConfig
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderSide
+import com.example.domain.model.PaperBook
 import com.example.domain.model.Position
+import com.example.domain.model.TradeJournalEntry
 import com.example.domain.model.TrailMode
+import com.example.domain.options.PortfolioGreeksCalculator
+import com.example.domain.options.PortfolioGreeksSummary
 import com.example.domain.signal.AiSignalSecondOpinion
 import com.example.domain.signal.AiUiState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -68,6 +78,12 @@ data class PositionWithLivePnl(
 
 data class PositionsUiState(
     val items: List<PositionWithLivePnl> = emptyList(),
+    val filteredItems: List<PositionWithLivePnl> = emptyList(),
+    val selectedBookFilter: PaperBook? = null,
+    val countsByBook: Map<PaperBook, Int> = emptyMap(),
+    val challengeProgress: ChallengeBookProgress = ChallengeBookProgress(),
+    val customSquareOffConfig: CustomSquareOffConfig = CustomSquareOffConfig.DEFAULT,
+    val portfolioGreeks: PortfolioGreeksSummary = PortfolioGreeksSummary(),
     val totalUnrealisedPnl: BigDecimal = BigDecimal.ZERO,
     val cryptoUnrealisedPnl: BigDecimal = BigDecimal.ZERO,
     val realisedPnl: BigDecimal = BigDecimal.ZERO,
@@ -88,7 +104,8 @@ data class PositionsUiState(
 class PositionsViewModel @Inject constructor(
     private val tradingRepository: TradingRepository,
     private val marketDataRepository: MarketDataRepository,
-    private val aiMarketRepository: AiMarketRepository
+    private val aiMarketRepository: AiMarketRepository,
+    private val prefsRepository: TradingPreferencesRepository
 ) : ViewModel() {
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -96,6 +113,7 @@ class PositionsViewModel @Inject constructor(
     private val _aiRiskAuditState = MutableStateFlow<AiUiState<AiSignalSecondOpinion>>(AiUiState.Idle)
     private val _riskEditorDraft = MutableStateFlow<PositionRiskEditorDraft?>(null)
     val riskEditorDraft: StateFlow<PositionRiskEditorDraft?> = _riskEditorDraft.asStateFlow()
+    private val _selectedBookFilter = MutableStateFlow<PaperBook?>(null)
 
     private var latestAuditSnapshot = AuditSnapshot()
 
@@ -111,13 +129,23 @@ class PositionsViewModel @Inject constructor(
         aiMarketRepository.connectionStatus
     ) { audit, status -> audit to status }
 
+    private val bookPrefsFlow = combine(
+        _selectedBookFilter,
+        tradingRepository.journalEntries,
+        prefsRepository.challengeBookConfigFlow,
+        prefsRepository.customSquareOffConfigFlow
+    ) { bookFilter, journalEntries, challengeCfg, squareOffCfg ->
+        BookAuxData(bookFilter, journalEntries, challengeCfg, squareOffCfg)
+    }
+
     val uiState: StateFlow<PositionsUiState> = combine(
         tradingRepository.positions,
         marketDataRepository.instruments,
         tradingRepository.accountState,
         tradingRepository.capitalTransactions,
         feedHealthFlow,
-        aiFlow
+        aiFlow,
+        bookPrefsFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val positions = values[0] as List<Position>
@@ -129,6 +157,7 @@ class PositionsViewModel @Inject constructor(
         val health = values[4] as FeedHealthData
         @Suppress("UNCHECKED_CAST")
         val aiPair = values[5] as Pair<AiUiState<AiSignalSecondOpinion>, AiConnectionStatus>
+        val bookAux = values[6] as BookAuxData
 
         latestAuditSnapshot = AuditSnapshot(account, positions, instruments)
         val instMap: Map<String, Instrument> = instruments.associateBy { it.symbol }
@@ -158,8 +187,42 @@ class PositionsViewModel @Inject constructor(
                 feedBadge = segStatuses[pos.segment]?.badge ?: SegmentBadgeMode.SIMULATED
             )
         }
+
+        val countsByBook = PaperBook.entries.associateWith { book ->
+            enriched.count { it.position.paperBook == book }
+        }
+        val filtered = bookAux.bookFilter?.let { targetBook ->
+            enriched.filter { it.position.paperBook == targetBook }
+        } ?: enriched
+
+        val challengeEntries = bookAux.journalEntries.filter { it.paperBook == PaperBook.CHALLENGE }
+        val openChallengeInr = enriched
+            .filter { it.position.paperBook == PaperBook.CHALLENGE && !it.position.segment.isUsdDenominated }
+            .fold(BigDecimal.ZERO) { acc, it -> acc.add(it.unrealisedPnl) }
+        val openChallengeUsd = enriched
+            .filter { it.position.paperBook == PaperBook.CHALLENGE && it.position.segment.isUsdDenominated }
+            .fold(BigDecimal.ZERO) { acc, it -> acc.add(it.unrealisedPnl) }
+        val challengeProgress = ChallengeBookEvaluator.evaluate(
+            config = bookAux.challengeConfig,
+            challengeEntries = challengeEntries,
+            openChallengeUnrealisedInr = openChallengeInr,
+            openChallengeUnrealisedUsd = openChallengeUsd
+        )
+
+        val spotByUnderlying = instruments.associateBy { it.symbol.uppercase() }
+        val portfolioGreeks = PortfolioGreeksCalculator.computeForPositions(
+            positionsWithLtp = filtered.map { it.position to it.ltp },
+            spotLookup = { underlying -> spotByUnderlying[underlying.uppercase()]?.ltp }
+        )
+
         PositionsUiState(
             items = enriched,
+            filteredItems = filtered,
+            selectedBookFilter = bookAux.bookFilter,
+            countsByBook = countsByBook,
+            challengeProgress = challengeProgress,
+            customSquareOffConfig = bookAux.squareOffConfig,
+            portfolioGreeks = portfolioGreeks,
             totalUnrealisedPnl = indiaUnrealised,
             cryptoUnrealisedPnl = cryptoUnrealised,
             realisedPnl = account.realisedPnl,
@@ -180,6 +243,46 @@ class PositionsViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = PositionsUiState()
     )
+
+    fun selectBookFilter(book: PaperBook?) {
+        _selectedBookFilter.value = book
+    }
+
+    fun quickUpdateInlineTsl(
+        positionId: String,
+        enabled: Boolean,
+        slPrice: BigDecimal?,
+        trailPct: BigDecimal
+    ) {
+        val pos = uiState.value.items.firstOrNull { it.position.id == positionId }?.position ?: return
+        viewModelScope.launch {
+            val res = tradingRepository.updatePositionRiskControls(
+                positionId = positionId,
+                newSlPrice = if (enabled) (slPrice ?: pos.activeSlPrice) else pos.activeSlPrice,
+                newTargetPrice = pos.activeTargetPrice,
+                isTslEnabled = enabled,
+                tslMode = TrailMode.PERCENT,
+                tslValue = trailPct,
+                isTrailingTargetEnabled = pos.isTrailingTargetEnabled,
+                trailingTargetMode = pos.trailingTargetTrailMode,
+                trailingTargetValue = pos.trailingTargetTrailValue
+            )
+            res.onSuccess {
+                _messages.emit(
+                    if (enabled) "Trailing SL (${trailPct.stripTrailingZeros().toPlainString()}%) active for ${pos.symbol}"
+                    else "Trailing SL paused for ${pos.symbol}"
+                )
+            }.onFailure { _messages.emit(it.message ?: "Failed to update TSL") }
+        }
+    }
+
+    fun partialClosePosition(positionId: String, closeQuantity: Int) {
+        viewModelScope.launch {
+            tradingRepository.partialClosePosition(positionId, closeQuantity)
+                .onSuccess { _messages.emit(it) }
+                .onFailure { _messages.emit(it.message ?: "Partial exit failed") }
+        }
+    }
 
     fun switchAiModel(modelName: String) {
         aiMarketRepository.switchActiveModel(modelName)
@@ -426,9 +529,15 @@ class PositionsViewModel @Inject constructor(
 
     fun simulateIntradaySquareOff() {
         viewModelScope.launch {
+            val sqOffCfg = prefsRepository.getCustomSquareOffConfig()
+            val sqOffDesc = if (sqOffCfg.enabled) {
+                "${sqOffCfg.formatEqLabel()} • ${sqOffCfg.formatOptLabel()}"
+            } else {
+                "15:15 Eq/Fut • 15:40 Opt"
+            }
             val count = tradingRepository.triggerSimulatedSquareOff()
             _messages.emit(
-                if (count > 0) "Intraday Square-Off (15:15 Eq/Fut • 15:40 Opt) executed for $count position(s)"
+                if (count > 0) "Intraday Square-Off ($sqOffDesc) executed for $count position(s)"
                 else "No open Intraday positions; DAY orders cancelled"
             )
         }
@@ -453,6 +562,13 @@ class PositionsViewModel @Inject constructor(
         val suspended: Boolean,
         val bannerMsg: String,
         val msg: String
+    )
+
+    private data class BookAuxData(
+        val bookFilter: PaperBook?,
+        val journalEntries: List<TradeJournalEntry>,
+        val challengeConfig: ChallengeBookConfig,
+        val squareOffConfig: CustomSquareOffConfig
     )
 
     private data class AuditSnapshot(

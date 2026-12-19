@@ -1295,9 +1295,20 @@ class MarketIntelligenceRepository @Inject constructor(
             GlobalSpec("HANG SENG", "^HSI", "Hong Kong Hang Seng", GlobalRegion.ASIA, "HK$", 19610.20, 19785.40),
 
             GlobalSpec("GOLD", "GC=F", "COMEX Gold Futures", GlobalRegion.MACRO, "$", 2684.50, 2668.20),
+            GlobalSpec("SILVER", "SI=F", "COMEX Silver Futures", GlobalRegion.MACRO, "$", 31.42, 31.05),
             GlobalSpec("CRUDE WTI", "CL=F", "WTI Crude Oil", GlobalRegion.MACRO, "$", 69.85, 70.60),
+            GlobalSpec("BRENT", "BZ=F", "Brent Crude Oil", GlobalRegion.MACRO, "$", 73.15, 73.60),
+            GlobalSpec("NAT GAS", "NG=F", "Henry Hub Natural Gas", GlobalRegion.MACRO, "$", 3.24, 3.18),
+            GlobalSpec("COPPER", "HG=F", "COMEX Copper Futures", GlobalRegion.MACRO, "$", 4.18, 4.15),
             GlobalSpec("USD/INR", "INR=X", "US Dollar / Indian Rupee", GlobalRegion.MACRO, "₹", 84.48, 84.42),
-            GlobalSpec("US 10Y", "^TNX", "US 10-Yr Treasury Yield", GlobalRegion.MACRO, "%", 4.28, 4.33)
+            GlobalSpec("DXY", "DX-Y.NYB", "US Dollar Index (DXY)", GlobalRegion.MACRO, "", 106.45, 106.20),
+            GlobalSpec("US 10Y", "^TNX", "US 10-Yr Treasury Yield", GlobalRegion.MACRO, "%", 4.28, 4.33),
+            GlobalSpec("EUR/USD", "EURUSD=X", "Euro / US Dollar", GlobalRegion.MACRO, "$", 1.0584, 1.0568),
+            GlobalSpec("GBP/USD", "GBPUSD=X", "Pound / US Dollar", GlobalRegion.MACRO, "$", 1.2682, 1.2655),
+            GlobalSpec("USD/JPY", "JPY=X", "US Dollar / Japanese Yen", GlobalRegion.MACRO, "¥", 151.42, 151.90),
+            GlobalSpec("USD/CAD", "CAD=X", "US Dollar / Canadian Dollar", GlobalRegion.MACRO, "C$", 1.4045, 1.4010),
+            GlobalSpec("USD/CHF", "CHF=X", "US Dollar / Swiss Franc", GlobalRegion.MACRO, "CHF", 0.8842, 0.8825),
+            GlobalSpec("AUD/USD", "AUDUSD=X", "Australian Dollar / USD", GlobalRegion.MACRO, "$", 0.6512, 0.6530)
         )
 
         val NSE_UNIVERSE = listOf(

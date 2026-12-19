@@ -137,7 +137,10 @@ data class OrderEntity(
     val sebiCharges: BigDecimal = BigDecimal.ZERO,
     val stampDuty: BigDecimal = BigDecimal.ZERO,
     val gst: BigDecimal = BigDecimal.ZERO,
-    val totalCharges: BigDecimal = BigDecimal.ZERO
+    val totalCharges: BigDecimal = BigDecimal.ZERO,
+    val strategyTag: String? = null,
+    val bookId: String = com.example.domain.model.PaperBook.MAIN.id,
+    val scheduledActivationMillis: Long? = null
 )
 
 fun OrderEntity.toDomain(): Order = Order(
@@ -180,7 +183,10 @@ fun OrderEntity.toDomain(): Order = Order(
     sebiCharges = sebiCharges,
     stampDuty = stampDuty,
     gst = gst,
-    totalCharges = totalCharges
+    totalCharges = totalCharges,
+    strategyTag = strategyTag,
+    bookId = bookId,
+    scheduledActivationMillis = scheduledActivationMillis
 )
 
 fun Order.toEntity(): OrderEntity = OrderEntity(
@@ -223,7 +229,10 @@ fun Order.toEntity(): OrderEntity = OrderEntity(
     sebiCharges = sebiCharges,
     stampDuty = stampDuty,
     gst = gst,
-    totalCharges = totalCharges
+    totalCharges = totalCharges,
+    strategyTag = strategyTag,
+    bookId = bookId,
+    scheduledActivationMillis = scheduledActivationMillis
 )
 
 @Entity(
@@ -261,7 +270,9 @@ data class PositionEntity(
     val expiresAtMillis: Long,
     val openedAtMillis: Long,
     val updatedAtMillis: Long,
-    val lotSize: Int = 1
+    val lotSize: Int = 1,
+    val strategyTag: String? = null,
+    val bookId: String = com.example.domain.model.PaperBook.MAIN.id
 )
 
 fun PositionEntity.toDomain(): Position = Position(
@@ -294,7 +305,9 @@ fun PositionEntity.toDomain(): Position = Position(
     expiresAtMillis = expiresAtMillis,
     openedAtMillis = openedAtMillis,
     updatedAtMillis = updatedAtMillis,
-    lotSize = lotSize
+    lotSize = lotSize,
+    strategyTag = strategyTag,
+    bookId = bookId
 )
 
 fun Position.toEntity(): PositionEntity = PositionEntity(
@@ -327,7 +340,9 @@ fun Position.toEntity(): PositionEntity = PositionEntity(
     expiresAtMillis = expiresAtMillis,
     openedAtMillis = openedAtMillis,
     updatedAtMillis = updatedAtMillis,
-    lotSize = lotSize
+    lotSize = lotSize,
+    strategyTag = strategyTag,
+    bookId = bookId
 )
 
 @Entity(tableName = "oco_links")
@@ -364,7 +379,8 @@ data class TradeJournalEntity(
     val sebiCharges: BigDecimal = BigDecimal.ZERO,
     val stampDuty: BigDecimal = BigDecimal.ZERO,
     val gst: BigDecimal = BigDecimal.ZERO,
-    val tagsCsv: String = ""
+    val tagsCsv: String = "",
+    val bookId: String = com.example.domain.model.PaperBook.MAIN.id
 )
 
 fun parseTagsCsv(csv: String): List<String> {
@@ -416,7 +432,8 @@ fun TradeJournalEntity.toDomain(): TradeJournalEntry = TradeJournalEntry(
     sebiCharges = sebiCharges,
     stampDuty = stampDuty,
     gst = gst,
-    tags = parseTagsCsv(tagsCsv)
+    tags = parseTagsCsv(tagsCsv),
+    bookId = bookId
 )
 
 @Entity(tableName = "capital_transactions")

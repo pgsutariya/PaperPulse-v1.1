@@ -5,7 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
 import com.example.data.repository.MarketDataRepository
+import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.repository.TradingRepository
+import com.example.domain.strategy.RiskGuardrailConfig
+import com.example.domain.strategy.RiskGuardrailStatus
 import com.example.domain.engine.OptionChainSnapshot
 import com.example.domain.engine.OptionGreeksCalculator
 import com.example.domain.engine.OptionLegQuote
@@ -14,6 +17,7 @@ import com.example.domain.model.OptionType
 import com.example.domain.model.OrderPlacementRequest
 import com.example.domain.model.OrderSide
 import com.example.domain.model.OrderType
+import com.example.domain.model.PaperBook
 import com.example.domain.model.ProductType
 import com.example.domain.model.RiskInputMode
 import com.example.domain.options.AdvancedOptionsAnalyticsEngine
@@ -28,6 +32,8 @@ import com.example.domain.options.OptionStrategyPreset
 import com.example.domain.options.OptionsAnalyticsCalculator
 import com.example.domain.options.OptionsPayoffCalculator
 import com.example.domain.options.PcrPoint
+import com.example.domain.options.PortfolioGreeksCalculator
+import com.example.domain.options.PortfolioGreeksSummary
 import com.example.domain.options.ScalperRiskGuardrails
 import com.example.domain.options.ScalperTradeEvaluation
 import com.example.domain.options.SeededOptionChainGenerator
@@ -91,6 +97,9 @@ data class OptionChainUiState(
     // Phase 5.2 Strategy Builder
     val strategyLegs: List<StrategyLeg> = emptyList(),
     val payoffAnalysis: StrategyPayoffAnalysis = StrategyPayoffAnalysis.EMPTY,
+    val strategyGreeks: PortfolioGreeksSummary = PortfolioGreeksSummary(),
+    val selectedStrategyBook: PaperBook = PaperBook.SCALPING,
+    val isExecutingStrategy: Boolean = false,
     // Phase 5.3 Straddle & Intraday PCR (per expiry)
     val straddleSeriesByExpiry: Map<String, List<StraddlePoint>> = emptyMap(),
     val pcrSeriesByExpiry: Map<String, List<PcrPoint>> = emptyMap(),
@@ -108,7 +117,9 @@ data class OptionChainUiState(
     val basketSummary: BasketMarginSummary = BasketMarginSummary.EMPTY,
     val isSubmittingBasket: Boolean = false,
     // Scalper Pro Risk Management
-    val scalperGuardrails: ScalperRiskGuardrails = ScalperRiskGuardrails()
+    val scalperGuardrails: ScalperRiskGuardrails = ScalperRiskGuardrails(),
+    val dailyGuardrailConfig: RiskGuardrailConfig = RiskGuardrailConfig.DEFAULT,
+    val dailyGuardrailStatus: RiskGuardrailStatus = RiskGuardrailStatus()
 ) {
     /** Active expiry's ATM Straddle intraday series for Phase 5.3. */
     val activeStraddleSeries: List<StraddlePoint>
@@ -133,7 +144,8 @@ data class OptionChainUiState(
 class OptionChainViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val marketDataRepository: MarketDataRepository,
-    private val tradingRepository: TradingRepository
+    private val tradingRepository: TradingRepository,
+    private val prefsRepository: TradingPreferencesRepository
 ) : ViewModel() {
 
     private val route = runCatching {
@@ -169,7 +181,29 @@ class OptionChainViewModel @Inject constructor(
     init {
         refreshHistoricalBacktestForUnderlying(initialUnderlying)
         observeLiveStreamTicks()
+        observeDailyGuardrails()
+        observeActivePaperBook()
         startLiveLoop()
+    }
+
+    private fun observeActivePaperBook() {
+        viewModelScope.launch {
+            prefsRepository.activePaperBookFlow.collect { book ->
+                _uiState.update { it.copy(selectedStrategyBook = book) }
+            }
+        }
+    }
+
+    private fun observeDailyGuardrails() {
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(
+                prefsRepository.riskGuardrailConfigFlow,
+                tradingRepository.observeRiskGuardrailStatus(isUsdBook = false)
+            ) { cfg, status -> cfg to status }
+                .collect { (cfg, status) ->
+                    _uiState.update { it.copy(dailyGuardrailConfig = cfg, dailyGuardrailStatus = status) }
+                }
+        }
     }
 
     /** Switches between Chain, Strategy Builder, Straddle & PCR, and Backtest tabs. */
@@ -413,6 +447,76 @@ class OptionChainViewModel @Inject constructor(
         }
     }
 
+    fun selectStrategyBook(book: PaperBook) {
+        _uiState.update { it.copy(selectedStrategyBook = book) }
+    }
+
+    /** Executes all Strategy Builder legs into the selected paper trading book after user confirmation. */
+    fun executeAllStrategyLegs() {
+        val current = _uiState.value
+        val legs = current.strategyLegs
+        if (legs.isEmpty() || current.isExecutingStrategy) return
+        viewModelScope.launch {
+            val guardrail = current.dailyGuardrailStatus
+            if (guardrail.isLocked) {
+                _snackbarEvents.emit(guardrail.primaryReason ?: "Daily Max-Loss / Cooldown lock active")
+                return@launch
+            }
+            _uiState.update { it.copy(isExecutingStrategy = true) }
+            val snap = current.snapshot
+            val targetBook = current.selectedStrategyBook
+            var placedCount = 0
+            var firstFailure: String? = null
+
+            for (leg in legs) {
+                val matchedQuote = if (snap != null && leg.instrumentType != OptionLegInstrumentType.FUT) {
+                    snap.rows.firstOrNull { it.strikePrice.compareTo(leg.strikePrice) == 0 }?.let { row ->
+                        if (leg.instrumentType == OptionLegInstrumentType.CE) row.call else row.put
+                    }
+                } else {
+                    null
+                }
+                val symbol = if (matchedQuote != null) {
+                    marketDataRepository.addOptionLegToWatchlist(matchedQuote).getOrNull()?.symbol
+                } else {
+                    null
+                } ?: resolveFallbackOrderTicketSymbol(leg.underlying)
+
+                if (symbol == null) {
+                    firstFailure = firstFailure ?: "No tradable symbol found for ${leg.underlying}"
+                    continue
+                }
+
+                val res = tradingRepository.placeOrder(
+                    OrderPlacementRequest(
+                        symbol = symbol,
+                        side = leg.side,
+                        orderType = OrderType.MARKET,
+                        productType = ProductType.INTRADAY,
+                        quantity = leg.totalQuantity,
+                        limitPrice = leg.entryPrice,
+                        strategyTag = "MULTI_LEG_SPREAD",
+                        bookId = targetBook.id
+                    )
+                )
+                if (res.isSuccess) {
+                    placedCount++
+                } else {
+                    firstFailure = firstFailure ?: res.exceptionOrNull()?.message
+                }
+            }
+
+            _uiState.update { it.copy(isExecutingStrategy = false) }
+            val msg = if (placedCount > 0) {
+                "Executed $placedCount/${legs.size} spread leg(s) in ${targetBook.label}" +
+                    (firstFailure?.let { " • Note: $it" } ?: "")
+            } else {
+                firstFailure ?: "Unable to execute spread legs"
+            }
+            _snackbarEvents.emit(msg)
+        }
+    }
+
     /** Selects a historical expiry for the Phase 5.4 Expired Options Backtest stub. */
     fun selectHistoricalExpiry(preset: HistoricalExpiryPreset) {
         recomputeBacktestStub(preset, _uiState.value.backtestPreset)
@@ -518,6 +622,26 @@ class OptionChainViewModel @Inject constructor(
         _uiState.update { it.copy(scalperGuardrails = guardrails) }
     }
 
+    fun updateDailyGuardrailConfig(config: RiskGuardrailConfig) {
+        viewModelScope.launch {
+            prefsRepository.updateRiskGuardrailConfig(config)
+        }
+    }
+
+    fun grantDailyGuardrailOverride15m() {
+        viewModelScope.launch {
+            prefsRepository.grantRiskGuardrailOverride(15)
+            _snackbarEvents.emit("15-minute Daily Risk Guardrail override granted")
+        }
+    }
+
+    fun clearDailyGuardrailOverride() {
+        viewModelScope.launch {
+            prefsRepository.clearRiskGuardrailOverride()
+            _snackbarEvents.emit("Daily Risk Guardrail lock restored")
+        }
+    }
+
     /**
      * Places a single Scalper Pro paper order ONLY after explicit user confirmation in the dialog,
      * pre-attaching stop-loss and target levels computed by [BasketAndScalperCalculator].
@@ -528,6 +652,11 @@ class OptionChainViewModel @Inject constructor(
         evaluation: ScalperTradeEvaluation
     ) {
         viewModelScope.launch {
+            val guardrail = _uiState.value.dailyGuardrailStatus
+            if (guardrail.isLocked) {
+                _snackbarEvents.emit(guardrail.primaryReason ?: "Daily Max-Loss / Cooldown lock active")
+                return@launch
+            }
             val targetSymbol = if (!_uiState.value.isSeededFallback) {
                 marketDataRepository.addOptionLegToWatchlist(quote).getOrNull()?.symbol
             } else {
@@ -637,13 +766,35 @@ class OptionChainViewModel @Inject constructor(
         }
     }
 
+    private fun computeSpreadGreeks(
+        legs: List<StrategyLeg>,
+        snap: OptionChainSnapshot?
+    ): PortfolioGreeksSummary {
+        val spot = snap?.spotPrice ?: BigDecimal.ZERO
+        return PortfolioGreeksCalculator.computeForStrategyLegs(
+            legs = legs,
+            spotPrice = spot
+        ) { leg ->
+            if (snap == null || leg.instrumentType == OptionLegInstrumentType.FUT) {
+                null
+            } else {
+                val row = snap.rows.firstOrNull { it.strikePrice.compareTo(leg.strikePrice) == 0 }
+                val quote = if (leg.instrumentType == OptionLegInstrumentType.CE) row?.call else row?.put
+                quote?.greeks?.ivPercent
+            }
+        }
+    }
+
     private fun updateStrategyLegs(legs: List<StrategyLeg>) {
-        val spot = _uiState.value.snapshot?.spotPrice ?: BigDecimal.ZERO
+        val snap = _uiState.value.snapshot
+        val spot = snap?.spotPrice ?: BigDecimal.ZERO
         val analysis = OptionsPayoffCalculator.analyze(legs = legs, spotPrice = spot)
+        val greeks = computeSpreadGreeks(legs, snap)
         _uiState.update {
             it.copy(
                 strategyLegs = legs,
-                payoffAnalysis = analysis
+                payoffAnalysis = analysis,
+                strategyGreeks = greeks
             )
         }
     }
@@ -753,6 +904,7 @@ class OptionChainViewModel @Inject constructor(
                 ) { type, strike -> lookupChainPrice(snap, type, strike) }
             }
             val payoff = OptionsPayoffCalculator.analyze(legs = nextLegs, spotPrice = snap.spotPrice)
+            val greeks = computeSpreadGreeks(nextLegs, snap)
             val analytics = AdvancedOptionsAnalyticsEngine.analyzeSnapshot(snap)
             val lotSize = snap.rows.firstOrNull()?.call?.lotSize ?: state.scalperGuardrails.lotSize
             state.copy(
@@ -765,6 +917,7 @@ class OptionChainViewModel @Inject constructor(
                 errorMessage = if (isSeeded) fallbackReason else null,
                 strategyLegs = nextLegs,
                 payoffAnalysis = payoff,
+                strategyGreeks = greeks,
                 advancedAnalytics = analytics,
                 scalperGuardrails = state.scalperGuardrails.copy(lotSize = lotSize.coerceAtLeast(1)),
                 straddleSeriesByExpiry = state.straddleSeriesByExpiry + (exp to straddleSeries),

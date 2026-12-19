@@ -34,7 +34,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         OptionScoreEntity::class,
         RiskReversalSampleEntity::class
     ],
-    version = 16,
+    version = 18,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -486,6 +486,23 @@ abstract class PaperPulseDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `signals` ADD COLUMN `breakEvenAtMillis` INTEGER")
                 db.execSQL("ALTER TABLE `signals` ADD COLUMN `t1ReachedAtMillis` INTEGER")
                 db.execSQL("ALTER TABLE `signals` ADD COLUMN `bestPrice` TEXT")
+            }
+        }
+
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `orders` ADD COLUMN `strategyTag` TEXT")
+                db.execSQL("ALTER TABLE `positions` ADD COLUMN `strategyTag` TEXT")
+            }
+        }
+
+        val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `orders` ADD COLUMN `bookId` TEXT NOT NULL DEFAULT 'MAIN'")
+                db.execSQL("ALTER TABLE `orders` ADD COLUMN `scheduledActivationMillis` INTEGER")
+                db.execSQL("ALTER TABLE `positions` ADD COLUMN `bookId` TEXT NOT NULL DEFAULT 'MAIN'")
+                db.execSQL("ALTER TABLE `trade_journal` ADD COLUMN `bookId` TEXT NOT NULL DEFAULT 'MAIN'")
+                db.execSQL("ALTER TABLE `price_alerts` ADD COLUMN `alertKind` TEXT NOT NULL DEFAULT 'PRICE'")
             }
         }
 

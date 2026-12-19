@@ -194,11 +194,12 @@ class MarketDataRepositoryImpl private constructor(
     init {
         attachProcessLifecycleObserver()
 
-        // Coalesce high-frequency tick updates into a single shared UI snapshot (max ~3 Hz)
+        // Coalesce high-frequency tick updates into a single shared UI snapshot (max ~2 Hz)
         // and throttle steady-state feed health recomputations to at most 1 Hz.
         appScope.launch(Dispatchers.Default) {
             while (isActive) {
-                delay(UI_SNAPSHOT_INTERVAL_MS)
+                delay(if (isAppInBackground) BACKGROUND_POLL_SLEEP_MS else UI_SNAPSHOT_INTERVAL_MS)
+                if (isAppInBackground) continue
                 if (uiSnapshotDirty.compareAndSet(true, false)) {
                     publishInstrumentsSnapshot()
                 }
@@ -216,9 +217,11 @@ class MarketDataRepositoryImpl private constructor(
         // instead of executing 50-100 individual SQLite UPDATEs + Room invalidations per second.
         appScope.launch(Dispatchers.IO) {
             while (isActive) {
-                delay(DB_FLUSH_INTERVAL_MS)
-                guarded("flushing batched instrument updates") {
-                    flushDirtyInstrumentsToDb()
+                delay(if (isAppInBackground) BACKGROUND_DB_FLUSH_SLEEP_MS else DB_FLUSH_INTERVAL_MS)
+                if (!isAppInBackground || dirtySymbols.isNotEmpty()) {
+                    guarded("flushing batched instrument updates") {
+                        flushDirtyInstrumentsToDb()
+                    }
                 }
             }
         }
@@ -840,7 +843,7 @@ class MarketDataRepositoryImpl private constructor(
     }
 
     override suspend fun addOptionLegToWatchlist(leg: OptionLegQuote): Result<Instrument> {
-        return addLiveInstrument(
+        val result = addLiveInstrument(
             AngelScripSearchResult(
                 exchange = leg.exchange,
                 tradingSymbol = leg.tradingSymbol,
@@ -857,6 +860,27 @@ class MarketDataRepositoryImpl private constructor(
                 exchangeTypeCode = leg.exchangeTypeCode
             )
         )
+        if (result.isSuccess && leg.ltp > BigDecimal.ZERO && leg.symbolToken.startsWith("SEED_", ignoreCase = true)) {
+            val inst = result.getOrNull()
+            if (inst != null) {
+                val rounded = RiskMath.roundToTick(leg.ltp, leg.tickSize)
+                handleIncomingTick(
+                    tick = PriceTick(
+                        symbol = inst.symbol,
+                        ltp = rounded,
+                        timestampMillis = System.currentTimeMillis(),
+                        previousClose = rounded,
+                        dayHigh = rounded,
+                        dayLow = rounded,
+                        volume = leg.volume.coerceAtLeast(1_000L)
+                    ),
+                    fromLiveFeed = false,
+                    fromFallbackSimulator = true
+                )
+                return Result.success(inst.copy(ltp = rounded, previousClose = rounded, dayHigh = rounded, dayLow = rounded))
+            }
+        }
+        return result
     }
 
     override fun observeOptionTokenTicks(): Flow<TokenLiveTick> {
@@ -926,7 +950,7 @@ class MarketDataRepositoryImpl private constructor(
         instance.start()
 
         if (segment == MarketSegment.CRYPTO) {
-            if (feedType == FeedType.BINANCE_LIVE) {
+            if (feedType == FeedType.BINANCE_LIVE || feedType == FeedType.CRYPTO_FO_LIVE) {
                 val cryptoSymbols = cachedUniverse
                     .filter { it.segment == MarketSegment.CRYPTO }
                     .map { it.symbol }
@@ -1324,8 +1348,10 @@ class MarketDataRepositoryImpl private constructor(
 
     companion object {
         private const val TAG = "MarketDataRepository"
-        private const val UI_SNAPSHOT_INTERVAL_MS = 350L
+        private const val UI_SNAPSHOT_INTERVAL_MS = 500L
+        private const val BACKGROUND_POLL_SLEEP_MS = 2_500L
         private const val DB_FLUSH_INTERVAL_MS = 3_000L
+        private const val BACKGROUND_DB_FLUSH_SLEEP_MS = 10_000L
         private const val HEALTH_REFRESH_MIN_INTERVAL_MS = 1_000L
 
         /**

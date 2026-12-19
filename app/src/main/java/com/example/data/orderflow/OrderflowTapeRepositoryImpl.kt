@@ -51,7 +51,8 @@ class OrderflowTapeRepositoryImpl @Inject constructor(
     override fun hasTickFeed(segment: MarketSegment): Boolean {
         if (segment != MarketSegment.CRYPTO) return false
         val cfg = marketDataRepository.segmentConfigs.value[segment]
-        return cfg != null && cfg.isEnabled && cfg.feedType == FeedType.BINANCE_LIVE
+        return cfg != null && cfg.isEnabled &&
+            (cfg.feedType == FeedType.BINANCE_LIVE || cfg.feedType == FeedType.CRYPTO_FO_LIVE)
     }
 
     /**

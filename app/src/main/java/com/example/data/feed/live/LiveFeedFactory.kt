@@ -202,6 +202,20 @@ class DefaultLiveFeedFactory private constructor(
                 }
                 FeedInstanceBundle(slot.createHandle(), slot.liveStatusSource, slot.statusDetailSource)
             }
+            FeedType.CRYPTO_FO_LIVE -> {
+                val slot = sharedSlots.computeIfAbsent(FeedType.CRYPTO_FO_LIVE) {
+                    val cryptoFo = CryptoFuturesOptionsFeed(okHttpClient, appScope)
+                    SharedFeedSlot(cryptoFo, cryptoFo.liveStatus, cryptoFo.statusDetail)
+                }
+                FeedInstanceBundle(slot.createHandle(), slot.liveStatusSource, slot.statusDetailSource)
+            }
+            FeedType.MCX_MULTI_WS -> {
+                val slot = sharedSlots.computeIfAbsent(FeedType.MCX_MULTI_WS) {
+                    val mcxWs = McxCommoditiesWsFeed(okHttpClient, singletonAngelOneFeed, appScope)
+                    SharedFeedSlot(mcxWs, mcxWs.liveStatus, mcxWs.statusDetail)
+                }
+                FeedInstanceBundle(slot.createHandle(), slot.liveStatusSource, slot.statusDetailSource)
+            }
         }
     }
 }

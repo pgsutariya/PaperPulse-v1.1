@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -68,6 +69,7 @@ fun OptionChainScreen(
     onBack: () -> Unit,
     onOpenInstrumentDetail: (String) -> Unit,
     onSendLegToOrderTicket: (InstrumentDetailRoute) -> Unit = { route -> onOpenInstrumentDetail(route.symbol) },
+    onOpenDualScalpChart: (String) -> Unit = {},
     onOpenFeedSettings: () -> Unit = {},
     viewModel: OptionChainViewModel = hiltViewModel()
 ) {
@@ -163,6 +165,12 @@ fun OptionChainScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { onOpenDualScalpChart(state.selectedUnderlying) },
+                        modifier = Modifier.testTag("option_chain_dual_scalp_btn")
+                    ) {
+                        Icon(Icons.Rounded.Splitscreen, contentDescription = "Open Dual Spot + Option Scalp")
+                    }
                     IconButton(
                         onClick = { showCustomInput = !showCustomInput },
                         modifier = Modifier.testTag("option_chain_custom_search")
@@ -306,6 +314,8 @@ fun OptionChainScreen(
                     onClearLegs = viewModel::clearStrategyLegs,
                     onApplyPreset = viewModel::applyStrategyPreset,
                     onSendLegToOrderTicket = viewModel::sendLegToOrderTicket,
+                    onSelectBook = viewModel::selectStrategyBook,
+                    onExecuteAllLegs = viewModel::executeAllStrategyLegs,
                     modifier = Modifier.weight(1f)
                 )
 
@@ -326,6 +336,9 @@ fun OptionChainScreen(
                 OptionsHubTab.SCALPER_PRO -> OptionScalperProTab(
                     state = state,
                     onUpdateGuardrails = viewModel::updateScalperGuardrails,
+                    onUpdateDailyGuardrails = viewModel::updateDailyGuardrailConfig,
+                    onGrantDailyOverride15m = viewModel::grantDailyGuardrailOverride15m,
+                    onClearDailyOverride = viewModel::clearDailyGuardrailOverride,
                     onConfirmScalpOrder = viewModel::confirmAndPlaceScalpOrder,
                     modifier = Modifier.weight(1f)
                 )

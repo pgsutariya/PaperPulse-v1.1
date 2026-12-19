@@ -33,6 +33,7 @@ import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.FibonacciLevels
 import com.example.domain.chart.LiquidityDeltaProfilerResult
 import com.example.domain.chart.TrendikaterrTtcResult
+import com.example.domain.pattern.OteFibonacciEvaluation
 
 @Composable
 fun TradingViewChartPanel(
@@ -52,13 +53,15 @@ fun TradingViewChartPanel(
     onFallbackToCanvas: () -> Unit,
     modifier: Modifier = Modifier,
     tradeOverlayLines: List<ChartTradeOverlayLine> = emptyList(),
+    priceAlertLines: List<ChartPriceAlertLine> = emptyList(),
     camarillaLevels: CamarillaLevels? = null,
     /** Demand/supply zone boxes (D/S Zones toggle), drawn by either renderer. */
     sdZoneBoxes: List<ChartZoneBoxSpec> = emptyList(),
     fibonacciLevels: FibonacciLevels? = null,
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     trendikaterrTtc: TrendikaterrTtcResult? = null,
-    liquidityProfiler: LiquidityDeltaProfilerResult? = null
+    liquidityProfiler: LiquidityDeltaProfilerResult? = null,
+    oteEvaluation: OteFibonacciEvaluation? = null
 ) {
     var fitNonce by remember { mutableIntStateOf(0) }
     // One bridge for the panel's lifetime, not one per symbol: a new symbol is new data pushed into
@@ -82,6 +85,18 @@ fun TradingViewChartPanel(
                 colorHex = tl.colorHex,
                 dashed = tl.dashed,
                 lineWidth = 1.6
+            )
+        }
+    }
+    val mappedAlertLines = remember(priceAlertLines) {
+        priceAlertLines.map { al ->
+            ChartPriceLineSpec(
+                id = "alert_${al.id}",
+                price = al.price,
+                colorHex = al.colorHex,
+                title = al.label,
+                lineStyle = if (al.isRecentlyCrossed) 0 else 2,
+                lineWidth = if (al.isRecentlyCrossed) 2 else 1
             )
         }
     }
@@ -170,6 +185,7 @@ fun TradingViewChartPanel(
                 sma20 = analysis.sma20,
                 showSma20 = overlays.sma20,
                 showVolume = overlays.volume,
+                priceLines = mappedAlertLines,
                 tradeLines = mappedTradeLines,
                 zoneBoxes = sdZoneBoxes,
                 camarillaLevels = if (overlays.camarillaLevels) camarillaLevels else null,
@@ -177,6 +193,7 @@ fun TradingViewChartPanel(
                 engineeredLiquidity = if (overlays.engineeredLiquidity) engineeredLiquidity else null,
                 trendikaterrTtc = if (overlays.trendikaterrTtc) trendikaterrTtc else null,
                 liquidityProfiler = if (overlays.liquidityDeltaProfiler) liquidityProfiler else null,
+                oteEvaluation = if (overlays.oteFib) oteEvaluation else null,
                 chartStyle = seriesStyle,
                 heikinAshi = chartStyle == TvChartStyle.HEIKIN_ASHI,
                 logScale = logScale,

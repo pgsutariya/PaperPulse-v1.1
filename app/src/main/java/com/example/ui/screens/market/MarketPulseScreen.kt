@@ -146,6 +146,15 @@ fun MarketPulseScreen(
                     onOpenFundamentals = { viewModel.openFundamentals(it.symbol) }
                 )
 
+                MarketPulseTab.RADAR -> BreadthAlignmentRadarTab(
+                    bundle = state.breadthRadar,
+                    config = state.breadthFilterConfig,
+                    selectedIndex = state.selectedRadarIndex,
+                    onSelectIndex = viewModel::selectRadarIndex,
+                    onUpdateConfig = viewModel::updateBreadthFilterConfig,
+                    onOpenChart = onOpenChart
+                )
+
                 MarketPulseTab.FII_DII -> FiiDiiTab(
                     data = state.fiiDii,
                     isRefreshing = state.isRefreshing,

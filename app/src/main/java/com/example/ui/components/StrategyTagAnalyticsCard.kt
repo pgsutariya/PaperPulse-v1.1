@@ -47,6 +47,12 @@ data class StrategyTagPerformance(
 ) {
     val combinedNetForSort: Double
         get() = indiaNetPnl.toDouble() + cryptoNetPnl.toDouble() * 85.0
+
+    val expectancyInr: Double
+        get() = if (totalTrades > 0 && hasIndiaTrades) indiaNetPnl.toDouble() / totalTrades else 0.0
+
+    val expectancyUsd: Double
+        get() = if (totalTrades > 0 && hasCryptoTrades) cryptoNetPnl.toDouble() / totalTrades else 0.0
 }
 
 /**
@@ -94,7 +100,7 @@ fun StrategyPerformanceBreakdownCard(
                     )
                     Column {
                         Text(
-                            text = "STRATEGY STYLE PERFORMANCE",
+                            text = "SETUP & STRATEGY PnL ATTRIBUTION",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -268,8 +274,13 @@ private fun StrategyPerformanceRow(
                     color = winColor,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                 )
+                val expPart = when {
+                    perf.hasIndiaTrades -> " • Exp ${RiskMath.formatPortfolioInr(BigDecimal.valueOf(perf.expectancyInr), signed = true)}/T"
+                    perf.hasCryptoTrades -> " • Exp ${RiskMath.formatPortfolioUsd(BigDecimal.valueOf(perf.expectancyUsd), signed = true)}/T"
+                    else -> ""
+                }
                 Text(
-                    text = "  ${String.format(Locale.US, "%.0f", perf.winRatePercent)}% Win • $pfLabel",
+                    text = "  ${String.format(Locale.US, "%.0f", perf.winRatePercent)}% Win • $pfLabel$expPart",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = winColor

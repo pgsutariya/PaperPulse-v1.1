@@ -55,6 +55,9 @@ import com.example.domain.options.BasketAndScalperCalculator
 import com.example.domain.options.BasketOrderLeg
 import com.example.domain.options.ScalperRiskGuardrails
 import com.example.domain.options.ScalperTradeEvaluation
+import com.example.domain.strategy.RiskGuardrailConfig
+import com.example.domain.strategy.RiskGuardrailStatus
+import com.example.ui.components.RiskDisciplineCard
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceSmall
 import java.math.BigDecimal
@@ -313,12 +316,16 @@ private fun BasketLegCard(leg: BasketOrderLeg, onRemove: () -> Unit) {
 fun OptionScalperProTab(
     state: OptionChainUiState,
     onUpdateGuardrails: (ScalperRiskGuardrails) -> Unit,
+    onUpdateDailyGuardrails: (RiskGuardrailConfig) -> Unit = {},
+    onGrantDailyOverride15m: () -> Unit = {},
+    onClearDailyOverride: () -> Unit = {},
     onConfirmScalpOrder: (OptionLegQuote, OrderSide, ScalperTradeEvaluation) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
     val snap = state.snapshot
     val guardrails = state.scalperGuardrails
+    val dailyLocked = state.dailyGuardrailStatus.isLocked
 
     var maxRiskText by remember(guardrails.maxRiskPerTradeInr) { mutableStateOf(guardrails.maxRiskPerTradeInr.stripTrailingZeros().toPlainString()) }
     var slPtsText by remember(guardrails.stopLossPoints) { mutableStateOf(guardrails.stopLossPoints.stripTrailingZeros().toPlainString()) }
@@ -340,6 +347,18 @@ fun OptionScalperProTab(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Daily Max-Loss Lock & Automatic Cooldown Guardrail Card
+        item {
+            RiskDisciplineCard(
+                config = state.dailyGuardrailConfig,
+                indiaStatus = state.dailyGuardrailStatus,
+                cryptoStatus = RiskGuardrailStatus(),
+                onUpdateConfig = onUpdateDailyGuardrails,
+                onGrantOverride15m = onGrantDailyOverride15m,
+                onClearOverride = onClearDailyOverride
+            )
+        }
+
         // Risk Management Guardrails Card
         item {
             Surface(
@@ -468,6 +487,7 @@ fun OptionScalperProTab(
                             ScalperContractCard(
                                 quote = ce,
                                 guardrails = guardrails,
+                                entriesLocked = dailyLocked,
                                 onTriggerSide = { side, eval -> pendingScalp = Triple(ce, side, eval) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -476,6 +496,7 @@ fun OptionScalperProTab(
                             ScalperContractCard(
                                 quote = pe,
                                 guardrails = guardrails,
+                                entriesLocked = dailyLocked,
                                 onTriggerSide = { side, eval -> pendingScalp = Triple(pe, side, eval) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -552,6 +573,7 @@ fun OptionScalperProTab(
 private fun ScalperContractCard(
     quote: OptionLegQuote,
     guardrails: ScalperRiskGuardrails,
+    entriesLocked: Boolean,
     onTriggerSide: (OrderSide, ScalperTradeEvaluation) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -600,6 +622,7 @@ private fun ScalperContractCard(
             ) {
                 Button(
                     onClick = { onTriggerSide(OrderSide.BUY, buyEval) },
+                    enabled = !entriesLocked,
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = tradingColors.bullish),
                     modifier = Modifier
@@ -611,6 +634,7 @@ private fun ScalperContractCard(
                 }
                 Button(
                     onClick = { onTriggerSide(OrderSide.SELL, sellEval) },
+                    enabled = !entriesLocked,
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = tradingColors.bearish),
                     modifier = Modifier

@@ -49,7 +49,8 @@ object PatternSetupRouteMapper {
             prefillSl = formatDecimal(setup.stopLoss),
             prefillTarget = formatDecimal(chosenTarget),
             prefillProduct = product.name,
-            prefillValidity = validity.name
+            prefillValidity = validity.name,
+            prefillStrategyTag = setup.patternType.shortLabel
         )
     }
 

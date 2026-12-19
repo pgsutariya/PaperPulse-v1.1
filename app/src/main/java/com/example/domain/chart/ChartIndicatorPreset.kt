@@ -106,6 +106,21 @@ enum class ChartIndicator(
         displayName = "Uni Liq-Delta + HTF v6",
         subtitle = "Universal India/MCX/Crypto/Forex LTF+HTF BSL/SSL zones, A+ sweeps, BE trail & sizing HUD",
         category = ChartIndicatorCategory.OVERLAYS
+    ),
+    PIVOTS(
+        displayName = "Standard Pivots & CPR",
+        subtitle = "Prior-session Pivot P, S1–S3, R1–R3 & Central Pivot Range (BC/TC)",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    OTE_FIB(
+        displayName = "OTE Fib 5m (0.618–0.79)",
+        subtitle = "5m Optimal Trade Entry Golden Zone, 0.705 sweet spot, 1.00 SL & 1:2/1:3 targets",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    RANGE_2_6(
+        displayName = "2.6 Range Calculator",
+        subtitle = "Auto impulse range ÷ 2.6 projected ±1x, ±2x & ±2.6x scalp targets",
+        category = ChartIndicatorCategory.OVERLAYS
     )
 }
 
@@ -151,6 +166,23 @@ data class ChartIndicatorPreset(
             ChartIndicator.EMA_20,
             ChartIndicator.MACD,
             ChartIndicator.RSI,
+            ChartIndicator.VOLUME
+        )
+
+        /** 11 EMA + VWAP + Camarilla & Standard Pivots scalping preset. */
+        val SCALP_11EMA_VWAP_PIVOTS: Set<ChartIndicator> = setOf(
+            ChartIndicator.TRENDIKATERR_TTC,
+            ChartIndicator.VWAP,
+            ChartIndicator.PIVOTS,
+            ChartIndicator.CAMARILLA_LEVELS,
+            ChartIndicator.VOLUME
+        )
+
+        /** 5-minute OTE Fibonacci Golden Zone (0.618 / 0.705 / 0.79) + EMA 21/50 + Volume preset. */
+        val OTE_FIB_5M: Set<ChartIndicator> = setOf(
+            ChartIndicator.OTE_FIB,
+            ChartIndicator.EMA_21,
+            ChartIndicator.EMA_50,
             ChartIndicator.VOLUME
         )
     }

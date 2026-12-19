@@ -93,7 +93,9 @@ object AppModule {
                 PaperPulseDatabase.MIGRATION_12_13,
                 PaperPulseDatabase.MIGRATION_13_14,
                 PaperPulseDatabase.MIGRATION_14_15,
-                PaperPulseDatabase.MIGRATION_15_16
+                PaperPulseDatabase.MIGRATION_15_16,
+                PaperPulseDatabase.MIGRATION_16_17,
+                PaperPulseDatabase.MIGRATION_17_18
             )
             .build()
     }
@@ -125,6 +127,23 @@ object AppModule {
     fun providePatternSignalStore(
         roomStore: com.example.data.pattern.RoomPatternSignalStore
     ): com.example.domain.pattern.PatternSignalStore = roomStore
+
+    @Provides
+    @Singleton
+    fun provideFirebaseAuth(): com.google.firebase.auth.FirebaseAuth =
+        com.google.firebase.auth.FirebaseAuth.getInstance()
+
+    @Provides
+    @Singleton
+    fun provideFirebaseFirestore(
+        @ApplicationContext context: Context
+    ): com.google.firebase.firestore.FirebaseFirestore {
+        val dbId = context.getString(com.example.R.string.firestore_database_id)
+        return com.google.firebase.firestore.FirebaseFirestore.getInstance(
+            com.google.firebase.FirebaseApp.getInstance(),
+            dbId
+        )
+    }
 }
 
 @Module

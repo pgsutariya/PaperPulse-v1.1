@@ -105,6 +105,9 @@ interface TradeJournalDao {
     @Query("SELECT * FROM trade_journal ORDER BY closedAtMillis DESC")
     fun observeAll(): Flow<List<TradeJournalEntity>>
 
+    @Query("SELECT * FROM trade_journal ORDER BY closedAtMillis DESC")
+    suspend fun getAllOnce(): List<TradeJournalEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entry: TradeJournalEntity)
 

@@ -93,6 +93,12 @@ object SetupProposals {
                     "WHALE PIVOT ${sideLabel(best.side)} ${best.timeframe.label}"
                 com.example.domain.pattern.PatternType.DELTA_FLIP ->
                     "DELTA FLIP ${sideLabel(best.side)} ${best.timeframe.label}"
+                com.example.domain.pattern.PatternType.VWAP_EMA9_21_RSI5_SCALP ->
+                    "VWAP·9/21·RSI5 ${if (best.side == TradeSide.LONG) "CALL" else "PUT"} ${best.timeframe.label}"
+                com.example.domain.pattern.PatternType.EMA11_PIVOT_SCALP ->
+                    "11 EMA·PIVOT ${if (best.side == TradeSide.LONG) "CALL" else "PUT"} ${best.timeframe.label}"
+                com.example.domain.pattern.PatternType.OTE_FIB_ENGULFING ->
+                    "OTE FIB 618-79 ${sideLabel(best.side)} ${best.timeframe.label}"
                 else ->
                     "${sideLabel(best.side)} ${best.patternType.shortLabel} ${best.timeframe.label}"
             }

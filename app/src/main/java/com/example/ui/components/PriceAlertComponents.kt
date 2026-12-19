@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.alerts.AlertTriggerKind
 import com.example.data.alerts.PriceAlert
 import com.example.data.alerts.PriceAlertCondition
 import com.example.data.alerts.PriceAlertRepository
@@ -74,25 +75,32 @@ fun SetPriceAlertDialog(
     onCreateAlert: (targetPrice: BigDecimal, condition: PriceAlertCondition, note: String) -> Unit,
     onDeleteAlert: (String) -> Unit,
     onRearmAlert: (PriceAlert) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    initialTargetPrice: BigDecimal? = null,
+    onCreateIndicatorAlert: ((triggerKind: AlertTriggerKind, note: String) -> Unit)? = null
 ) {
     val tradingColors = LocalTradingColors.current
-    val defaultTarget = remember(instrument.symbol) {
-        instrument.ltp.multiply(BigDecimal("1.01")).setScale(2, RoundingMode.HALF_UP)
+    val defaultTarget = remember(instrument.symbol, initialTargetPrice) {
+        initialTargetPrice?.takeIf { it > BigDecimal.ZERO }
+            ?.setScale(2, RoundingMode.HALF_UP)
+            ?: instrument.ltp.multiply(BigDecimal("1.01")).setScale(2, RoundingMode.HALF_UP)
     }
 
-    var targetText by remember(instrument.symbol) { mutableStateOf(defaultTarget.toPlainString()) }
-    var manualCondition by remember(instrument.symbol) { mutableStateOf<PriceAlertCondition?>(null) }
+    var selectedKind by remember(instrument.symbol) { mutableStateOf(AlertTriggerKind.PRICE) }
+    var targetText by remember(instrument.symbol, defaultTarget) { mutableStateOf(defaultTarget.toPlainString()) }
+    var manualCondition by remember(instrument.symbol, defaultTarget) { mutableStateOf<PriceAlertCondition?>(null) }
     var noteText by remember(instrument.symbol) { mutableStateOf("") }
     var validationError by remember(instrument.symbol) { mutableStateOf<String?>(null) }
     var notifGranted by remember { mutableStateOf(hasNotificationPermission) }
 
     val parsedTarget = targetText.trim().toBigDecimalOrNull()
-    val effectiveCondition = manualCondition ?: if (parsedTarget != null) {
-        PriceAlertRepository.inferCondition(parsedTarget, instrument.ltp)
-    } else {
-        PriceAlertCondition.ABOVE
-    }
+    val effectiveCondition = selectedKind.defaultCondition
+        ?: manualCondition
+        ?: if (parsedTarget != null) {
+            PriceAlertRepository.inferCondition(parsedTarget, instrument.ltp)
+        } else {
+            PriceAlertCondition.ABOVE
+        }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -109,6 +117,14 @@ fun SetPriceAlertDialog(
     }
 
     fun submitAlert() {
+        if (!selectedKind.requiresPriceTarget && onCreateIndicatorAlert != null) {
+            if (!notifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            onCreateIndicatorAlert(selectedKind, noteText.trim())
+            onDismiss()
+            return
+        }
         val price = targetText.trim().toBigDecimalOrNull()
         if (price == null || price <= BigDecimal.ZERO) {
             validationError = "Enter a valid target price above 0."
@@ -189,92 +205,134 @@ fun SetPriceAlertDialog(
                     }
                 }
 
-                OutlinedTextField(
-                    value = targetText,
-                    onValueChange = {
-                        targetText = it
-                        manualCondition = null
-                        validationError = null
-                    },
-                    label = { Text("Target Price") },
-                    placeholder = { Text(instrument.ltp.toPlainString()) },
-                    singleLine = true,
-                    isError = validationError != null,
-                    supportingText = validationError?.let { err -> { Text(err) } } ?: {
-                        if (parsedTarget != null && instrument.ltp > BigDecimal.ZERO) {
-                            val pctDiff = parsedTarget.subtract(instrument.ltp)
-                                .multiply(BigDecimal(100))
-                                .divide(instrument.ltp, 2, RoundingMode.HALF_UP)
-                            val sign = if (pctDiff >= BigDecimal.ZERO) "+" else ""
-                            Text("$sign${pctDiff.toPlainString()}% from current LTP")
+                if (onCreateIndicatorAlert != null) {
+                    Text(
+                        text = "ALERT TRIGGER TYPE",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AlertTriggerKind.entries.forEach { kind ->
+                            FilterChip(
+                                selected = selectedKind == kind,
+                                onClick = {
+                                    selectedKind = kind
+                                    validationError = null
+                                },
+                                label = { Text(kind.shortLabel, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("alert_kind_${kind.name.lowercase()}")
+                            )
                         }
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("price_alert_target_input")
-                )
-
-                // Quick percentage offset chips
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(-5.0, -2.0, -1.0, 1.0, 2.0, 5.0).forEach { pct ->
-                        val label = if (pct > 0) "+${pct.toInt()}%" else "${pct.toInt()}%"
-                        AssistChip(
-                            onClick = { applyPercentOffset(pct) },
-                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.testTag("price_alert_offset_${label}")
-                        )
                     }
                 }
 
-                // Trigger Condition Selector
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = effectiveCondition == PriceAlertCondition.ABOVE,
-                        onClick = { manualCondition = PriceAlertCondition.ABOVE },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
+                if (selectedKind.requiresPriceTarget) {
+                    OutlinedTextField(
+                        value = targetText,
+                        onValueChange = {
+                            targetText = it
+                            manualCondition = null
+                            validationError = null
                         },
-                        label = { Text("Rises ≥", style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("price_alert_condition_above"),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = tradingColors.bullishContainer,
-                            selectedLabelColor = tradingColors.bullish
-                        )
-                    )
-                    FilterChip(
-                        selected = effectiveCondition == PriceAlertCondition.BELOW,
-                        onClick = { manualCondition = PriceAlertCondition.BELOW },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.TrendingDown,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
+                        label = { Text("Target Price") },
+                        placeholder = { Text(instrument.ltp.toPlainString()) },
+                        singleLine = true,
+                        isError = validationError != null,
+                        supportingText = validationError?.let { err -> { Text(err) } } ?: {
+                            if (parsedTarget != null && instrument.ltp > BigDecimal.ZERO) {
+                                val pctDiff = parsedTarget.subtract(instrument.ltp)
+                                    .multiply(BigDecimal(100))
+                                    .divide(instrument.ltp, 2, RoundingMode.HALF_UP)
+                                val sign = if (pctDiff >= BigDecimal.ZERO) "+" else ""
+                                Text("$sign${pctDiff.toPlainString()}% from current LTP")
+                            }
                         },
-                        label = { Text("Falls ≤", style = MaterialTheme.typography.labelSmall) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("price_alert_condition_below"),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = tradingColors.bearishContainer,
-                            selectedLabelColor = tradingColors.bearish
-                        )
+                            .fillMaxWidth()
+                            .testTag("price_alert_target_input")
                     )
+
+                    // Quick percentage offset chips
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(-5.0, -2.0, -1.0, 1.0, 2.0, 5.0).forEach { pct ->
+                            val label = if (pct > 0) "+${pct.toInt()}%" else "${pct.toInt()}%"
+                            AssistChip(
+                                onClick = { applyPercentOffset(pct) },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("price_alert_offset_${label}")
+                            )
+                        }
+                    }
+
+                    // Trigger Condition Selector
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = effectiveCondition == PriceAlertCondition.ABOVE,
+                            onClick = { manualCondition = PriceAlertCondition.ABOVE },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Rises ≥", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("price_alert_condition_above"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = tradingColors.bullishContainer,
+                                selectedLabelColor = tradingColors.bullish
+                            )
+                        )
+                        FilterChip(
+                            selected = effectiveCondition == PriceAlertCondition.BELOW,
+                            onClick = { manualCondition = PriceAlertCondition.BELOW },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.TrendingDown,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Falls ≤", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("price_alert_condition_below"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = tradingColors.bearishContainer,
+                                selectedLabelColor = tradingColors.bearish
+                            )
+                        )
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Triggers dynamically when a candle closes across ${selectedKind.label}. Evaluated live as candles form.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
                 }
 
                 OutlinedTextField(
@@ -436,7 +494,15 @@ fun PriceAlertsManagerDialog(
                                         }
                                     }
                                     val targetFmt = RiskMath.formatPrice(alert.targetPrice, alert.segment)
-                                    val detailLine = if (alert.isActive && ltp != null && ltp > BigDecimal.ZERO) {
+                                    val detailLine = if (alert.triggerKind != AlertTriggerKind.PRICE) {
+                                        if (alert.isActive) {
+                                            "Indicator: ${alert.triggerKind.label}"
+                                        } else if (alert.triggeredPrice != null) {
+                                            "${alert.triggerKind.shortLabel} Hit @ ${RiskMath.formatPrice(alert.triggeredPrice, alert.segment)}"
+                                        } else {
+                                            alert.triggerKind.label
+                                        }
+                                    } else if (alert.isActive && ltp != null && ltp > BigDecimal.ZERO) {
                                         val diffPct = alert.targetPrice.subtract(ltp)
                                             .multiply(BigDecimal(100))
                                             .divide(ltp, 2, RoundingMode.HALF_UP)
@@ -548,8 +614,13 @@ private fun AlertMiniRow(
                     modifier = Modifier.size(15.dp)
                 )
                 Column {
+                    val headline = if (alert.triggerKind == AlertTriggerKind.PRICE) {
+                        "${alert.condition.symbolText} ${RiskMath.formatPrice(alert.targetPrice, alert.segment)} ${if (alert.isActive) "(Active)" else "(Hit)"}"
+                    } else {
+                        "${alert.triggerKind.label} ${if (alert.isActive) "(Active)" else "(Hit)"}"
+                    }
                     Text(
-                        text = "${alert.condition.symbolText} ${RiskMath.formatPrice(alert.targetPrice, alert.segment)} ${if (alert.isActive) "(Active)" else "(Hit)"}",
+                        text = headline,
                         style = MonoPriceSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface

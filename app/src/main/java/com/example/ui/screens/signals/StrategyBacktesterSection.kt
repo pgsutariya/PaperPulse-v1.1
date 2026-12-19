@@ -33,8 +33,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,9 +56,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.pattern.AutoTradeExecutionLog
+import com.example.data.pattern.AutoTradeStatus
 import com.example.domain.analysis.BacktestTrade
+import com.example.domain.analysis.DailyBacktestSessionSummary
 import com.example.domain.analysis.DualStrategyBacktestSnapshot
+import com.example.domain.analysis.MonteCarloRobustnessSummary
+import com.example.domain.analysis.SlippageSensitivityRow
 import com.example.domain.analysis.StrategyBacktestReport
+import com.example.domain.analysis.StrategyCalibrationConfig
+import com.example.domain.analysis.VrpSignalFilterConfig
+import com.example.domain.analysis.WalkForwardSplitSummary
 import com.example.domain.signal.SignalDirection
 import com.example.domain.signal.SignalStrategy
 import com.example.domain.signal.Timeframe
@@ -73,17 +84,22 @@ data class StrategyBacktesterUiState(
     val selectedTimeframe: Timeframe = Timeframe.M5,
     val availableSymbols: List<String> = listOf("RELIANCE", "TCS", "HDFCBANK", "NIFTY", "BANKNIFTY", "BTCUSDT"),
     val snapshot: DualStrategyBacktestSnapshot = DualStrategyBacktestSnapshot(),
-    val isRunning: Boolean = false
+    val isRunning: Boolean = false,
+    val autoTradeLogs: List<AutoTradeExecutionLog> = emptyList(),
+    val autoTradeStatus: String? = null
 )
 
 private enum class BacktestLedgerFilter(val label: String) {
     ALL("All Trades"),
     RENKO("AI Renko ST"),
-    SNIPER("Pullback Sniper")
+    SNIPER("Pullback Sniper"),
+    OTE_FIB("OTE Fib 5m")
 }
 
 private val BT_TIMEFRAMES = listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1, Timeframe.D1)
 private val BT_DATE_FMT = DateTimeFormatter.ofPattern("dd MMM HH:mm").withZone(ZoneId.of("Asia/Kolkata"))
+private val OTE_ACCENT = Color(0xFFF59E0B)
+private val SNIPER_ACCENT = Color(0xFF38BDF8)
 
 @Composable
 fun StrategyBacktesterSection(
@@ -93,6 +109,10 @@ fun StrategyBacktesterSection(
     onRunBacktest: () -> Unit,
     onOpenVolatilityCalibrator: () -> Unit,
     modifier: Modifier = Modifier,
+    onUpdateCalibration: (StrategyCalibrationConfig) -> Unit = {},
+    onSelectLookbackDays: (Int) -> Unit = {},
+    vrpFilterConfig: VrpSignalFilterConfig = VrpSignalFilterConfig.DEFAULT,
+    onToggleVrpFilter: (Boolean) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(bottom = 24.dp),
     headerContent: LazyListScope.() -> Unit = {}
 ) {
@@ -100,14 +120,17 @@ fun StrategyBacktesterSection(
     val snap = state.snapshot
     val renkoCfg = snap.calibration.renkoConfig
     val sniperCfg = snap.calibration.sniperConfig
+    val oteCfg = snap.calibration.oteFibConfig
     var ledgerFilter by remember { mutableStateOf(BacktestLedgerFilter.ALL) }
+    var showTuner by remember { mutableStateOf(false) }
 
     val visibleTrades = remember(snap, ledgerFilter) {
         when (ledgerFilter) {
-            BacktestLedgerFilter.ALL -> (snap.renkoReport.trades + snap.sniperReport.trades)
+            BacktestLedgerFilter.ALL -> (snap.renkoReport.trades + snap.sniperReport.trades + snap.oteFibReport.trades)
                 .sortedByDescending { it.exitTimeMillis }
             BacktestLedgerFilter.RENKO -> snap.renkoReport.trades
             BacktestLedgerFilter.SNIPER -> snap.sniperReport.trades
+            BacktestLedgerFilter.OTE_FIB -> snap.oteFibReport.trades
         }
     }
 
@@ -154,7 +177,7 @@ fun StrategyBacktesterSection(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "${snap.barsAnalyzed} historical ${state.selectedTimeframe.label} bars • Walk-forward simulation",
+                                    text = "${snap.barsAnalyzed} ${state.selectedTimeframe.label} bars (${snap.lookbackDays}D window) • Walk-forward",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -172,7 +195,7 @@ fun StrategyBacktesterSection(
                         }
                     }
 
-                    // Active Settings Pills
+                    // Active Settings Pills + Tune Toggle
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -182,19 +205,46 @@ fun StrategyBacktesterSection(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                text = "AI Renko ST: Brick ${String.format(Locale.US, "%.2f", renkoCfg.brickSizeMultiplier)}x • ATR ${String.format(Locale.US, "%.1f", renkoCfg.atrSensitivity)}x • ${if (renkoCfg.adaptiveMode) "Adaptive" else "Fixed"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tradingColors.bullish,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "AI Renko ST: Brick ${String.format(Locale.US, "%.2f", renkoCfg.brickSizeMultiplier)}x • ATR ${String.format(Locale.US, "%.1f", renkoCfg.atrSensitivity)}x",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tradingColors.bullish,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { showTuner = !showTuner },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.testTag("bt_tune_panel_toggle")
+                                ) {
+                                    Text(if (showTuner) "Hide Tuner" else "Tune Rules", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                             Text(
                                 text = "Pullback Sniper: Min Conf ${sniperCfg.minConfidenceScore}/100 • VWAP/EMA Band ${String.format(Locale.US, "%.2f", sniperCfg.bandToleranceMultiplier)}x",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF38BDF8),
+                                color = SNIPER_ACCENT,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "OTE Fib ${String.format(Locale.US, "%.3f", oteCfg.fibLow)}–${String.format(Locale.US, "%.3f", oteCfg.fibHigh)} • Body ≥${(oteCfg.minEngulfingBodyRatio * 100).toInt()}% • ${if (oteCfg.requireTrendFilter) "EMA Trend ON" else "Trend OFF"} • 1:${String.format(Locale.US, "%.1f", oteCfg.riskRewardRatio)}R",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OTE_ACCENT,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
+                    }
+
+                    if (showTuner) {
+                        BacktestParameterTuner(
+                            calibration = snap.calibration,
+                            onUpdateCalibration = onUpdateCalibration
+                        )
                     }
 
                     // Symbol Chips
@@ -210,6 +260,29 @@ fun StrategyBacktesterSection(
                                 onClick = { onSelectSymbol(sym) },
                                 label = { Text(sym, style = MaterialTheme.typography.labelSmall) },
                                 modifier = Modifier.testTag("bt_symbol_$sym")
+                            )
+                        }
+                    }
+
+                    // Multi-day Lookback Chips (1D / 3D / 5D / 10D)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "History:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        listOf(1, 3, 5, 10).forEach { days ->
+                            FilterChip(
+                                selected = oteCfg.lookbackDays == days,
+                                onClick = { onSelectLookbackDays(days) },
+                                label = { Text("${days}D", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("bt_lookback_${days}d")
                             )
                         }
                     }
@@ -290,26 +363,33 @@ fun StrategyBacktesterSection(
             }
         }
 
-        // 3. Side-by-Side Scorecards: AI Renko Supertrend vs Pullback Sniper
+        // 3. Strategy Scorecards: AI Renko Supertrend, Pullback Sniper & OTE Fib 5m
         item(key = "bt_scorecards") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StrategyReportCard(
+                        report = snap.renkoReport,
+                        accent = tradingColors.bullish,
+                        modifier = Modifier.weight(1f).testTag("bt_renko_scorecard")
+                    )
+                    StrategyReportCard(
+                        report = snap.sniperReport,
+                        accent = SNIPER_ACCENT,
+                        modifier = Modifier.weight(1f).testTag("bt_sniper_scorecard")
+                    )
+                }
                 StrategyReportCard(
-                    report = snap.renkoReport,
-                    accent = tradingColors.bullish,
-                    modifier = Modifier.weight(1f).testTag("bt_renko_scorecard")
-                )
-                StrategyReportCard(
-                    report = snap.sniperReport,
-                    accent = Color(0xFF38BDF8),
-                    modifier = Modifier.weight(1f).testTag("bt_sniper_scorecard")
+                    report = snap.oteFibReport,
+                    accent = OTE_ACCENT,
+                    modifier = Modifier.fillMaxWidth().testTag("bt_ote_fib_scorecard")
                 )
             }
         }
 
-        // 4. Dual-Strategy Equity Curve Visualization
+        // 4. Multi-Strategy Equity Curve Visualization
         item(key = "bt_equity_curve") {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -327,11 +407,14 @@ fun StrategyBacktesterSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Hypothetical Equity Curve (Base 100)",
+                            text = "Equity Curve (Base 100)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
                             Text(
                                 text = "Renko ${String.format(Locale.US, "%.1f", snap.renkoReport.equityCurve.lastOrNull() ?: 100.0)}",
                                 style = MonoPriceSmall,
@@ -340,7 +423,12 @@ fun StrategyBacktesterSection(
                             Text(
                                 text = "Sniper ${String.format(Locale.US, "%.1f", snap.sniperReport.equityCurve.lastOrNull() ?: 100.0)}",
                                 style = MonoPriceSmall,
-                                color = Color(0xFF38BDF8)
+                                color = SNIPER_ACCENT
+                            )
+                            Text(
+                                text = "OTE ${String.format(Locale.US, "%.1f", snap.oteFibReport.equityCurve.lastOrNull() ?: 100.0)}",
+                                style = MonoPriceSmall,
+                                color = OTE_ACCENT
                             )
                         }
                     }
@@ -348,8 +436,10 @@ fun StrategyBacktesterSection(
                     DualEquityCurveCanvas(
                         renkoEquity = snap.renkoReport.equityCurve,
                         sniperEquity = snap.sniperReport.equityCurve,
+                        oteEquity = snap.oteFibReport.equityCurve,
                         renkoColor = tradingColors.bullish,
-                        sniperColor = Color(0xFF38BDF8),
+                        sniperColor = SNIPER_ACCENT,
+                        oteColor = OTE_ACCENT,
                         gridColor = tradingColors.border,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -359,10 +449,55 @@ fun StrategyBacktesterSection(
             }
         }
 
+        // 4b. Multi-Day Session Comparison
+        if (snap.dailySessions.isNotEmpty()) {
+            item(key = "bt_multiday_sessions") {
+                MultiDaySessionsComparisonCard(sessions = snap.dailySessions)
+            }
+        }
+
+        // 4c. Slippage Sensitivity Matrix (0 / 5 / 15 / 30 bps per leg)
+        if (snap.slippageSensitivity.isNotEmpty()) {
+            item(key = "bt_slippage_matrix") {
+                SlippageSensitivityCard(rows = snap.slippageSensitivity)
+            }
+        }
+
+        // 4c-ii. Walk-Forward (70/30 IS/OOS) & 500-Run Monte Carlo Drawdown Check
+        if (snap.walkForward != null || snap.monteCarlo != null) {
+            item(key = "bt_walkforward_montecarlo") {
+                WalkForwardAndMonteCarloCard(
+                    walkForward = snap.walkForward,
+                    monteCarlo = snap.monteCarlo
+                )
+            }
+        }
+
+        // 4c-iii. VRP / RV Regime Filter Before-vs-After Impact
+        snap.vrpImpact?.let { impact ->
+            item(key = "bt_vrp_impact") {
+                VrpBeforeAfterImpactCard(
+                    impact = impact,
+                    filterConfig = vrpFilterConfig,
+                    onToggleFilter = onToggleVrpFilter
+                )
+            }
+        }
+
+        // 4d. Auto Paper-Trading Execution Logs & Slippage Impact
+        item(key = "bt_auto_trade_logs") {
+            AutoPaperExecutionLogsCard(
+                statusText = state.autoTradeStatus,
+                logs = state.autoTradeLogs
+            )
+        }
+
         // 5. Simulated Trade Ledger Filter
         item(key = "bt_ledger_header") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -371,6 +506,7 @@ fun StrategyBacktesterSection(
                         selected = ledgerFilter == f,
                         onClick = { ledgerFilter = f },
                         label = { Text(f.label, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("bt_ledger_filter_${f.name.lowercase(Locale.US)}"),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedLabelColor = MaterialTheme.colorScheme.primary
@@ -496,8 +632,10 @@ private fun BtMetricCol(label: String, value: String, color: Color) {
 private fun DualEquityCurveCanvas(
     renkoEquity: List<Double>,
     sniperEquity: List<Double>,
+    oteEquity: List<Double>,
     renkoColor: Color,
     sniperColor: Color,
+    oteColor: Color,
     gridColor: Color,
     modifier: Modifier = Modifier
 ) {
@@ -511,7 +649,7 @@ private fun DualEquityCurveCanvas(
         val plotW = (w - padX * 2).coerceAtLeast(1f)
         val plotH = (h - padY * 2).coerceAtLeast(1f)
 
-        val allVals = (renkoEquity + sniperEquity + listOf(98.5, 100.0, 101.5))
+        val allVals = (renkoEquity + sniperEquity + oteEquity + listOf(98.5, 100.0, 101.5))
         val minVal = allVals.minOrNull() ?: 95.0
         val maxVal = allVals.maxOrNull() ?: 105.0
         val range = (maxVal - minVal).coerceAtLeast(0.5)
@@ -573,6 +711,7 @@ private fun DualEquityCurveCanvas(
 
         drawCurve(renkoEquity, renkoColor, fillArea = true)
         drawCurve(sniperEquity, sniperColor, fillArea = false)
+        drawCurve(oteEquity, oteColor, fillArea = false)
     }
 }
 
@@ -580,7 +719,11 @@ private fun DualEquityCurveCanvas(
 private fun BacktestTradeRowCard(trade: BacktestTrade) {
     val tradingColors = LocalTradingColors.current
     val pnlColor = if (trade.isWin) tradingColors.bullish else tradingColors.bearish
-    val stratColor = if (trade.strategy == SignalStrategy.AI_RENKO_SUPERTREND) tradingColors.bullish else Color(0xFF38BDF8)
+    val stratColor = when (trade.strategy) {
+        SignalStrategy.AI_RENKO_SUPERTREND -> tradingColors.bullish
+        SignalStrategy.OTE_FIB_ENGULFING -> OTE_ACCENT
+        else -> SNIPER_ACCENT
+    }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -662,4 +805,474 @@ private fun fmtBtPrice(v: Double): String = when {
     abs(v) >= 1000.0 -> String.format(Locale.US, "%,.2f", v)
     abs(v) >= 1.0 -> String.format(Locale.US, "%.2f", v)
     else -> String.format(Locale.US, "%.4f", v)
+}
+
+@Composable
+private fun BacktestParameterTuner(
+    calibration: StrategyCalibrationConfig,
+    onUpdateCalibration: (StrategyCalibrationConfig) -> Unit
+) {
+    val tradingColors = LocalTradingColors.current
+    val ote = calibration.oteFibConfig
+    val renko = calibration.renkoConfig
+    val sniper = calibration.sniperConfig
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, tradingColors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("bt_parameter_tuner")
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Strategy Parameter Tuner",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            BtSliderRow(
+                label = "OTE Zone Low (${String.format(Locale.US, "%.3f", ote.fibLow)})",
+                value = ote.fibLow.toFloat(),
+                range = 0.50f..0.68f,
+                onValueChange = { v ->
+                    onUpdateCalibration(
+                        calibration.copy(oteFibConfig = ote.copy(fibLow = v.toDouble()).sanitized())
+                    )
+                }
+            )
+            BtSliderRow(
+                label = "OTE Zone High (${String.format(Locale.US, "%.3f", ote.fibHigh)})",
+                value = ote.fibHigh.toFloat(),
+                range = 0.72f..0.86f,
+                onValueChange = { v ->
+                    onUpdateCalibration(
+                        calibration.copy(oteFibConfig = ote.copy(fibHigh = v.toDouble()).sanitized())
+                    )
+                }
+            )
+            BtSliderRow(
+                label = "OTE Risk:Reward (1:${String.format(Locale.US, "%.1f", ote.riskRewardRatio)}R)",
+                value = ote.riskRewardRatio.toFloat(),
+                range = 1.5f..4.0f,
+                onValueChange = { v ->
+                    val snapped = ((v * 2.0f).toInt() / 2.0).coerceIn(1.5, 4.0)
+                    onUpdateCalibration(
+                        calibration.copy(oteFibConfig = ote.copy(riskRewardRatio = snapped).sanitized())
+                    )
+                }
+            )
+            BtSliderRow(
+                label = "Engulfing Body ≥ ${(ote.minEngulfingBodyRatio * 100).toInt()}%",
+                value = ote.minEngulfingBodyRatio.toFloat(),
+                range = 0.25f..0.70f,
+                onValueChange = { v ->
+                    onUpdateCalibration(
+                        calibration.copy(oteFibConfig = ote.copy(minEngulfingBodyRatio = v.toDouble()).sanitized())
+                    )
+                }
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("OTE EMA 21/50 Trend Filter", style = MaterialTheme.typography.labelSmall)
+                Switch(
+                    checked = ote.requireTrendFilter,
+                    onCheckedChange = { checked ->
+                        onUpdateCalibration(
+                            calibration.copy(oteFibConfig = ote.copy(requireTrendFilter = checked).sanitized())
+                        )
+                    },
+                    modifier = Modifier.testTag("bt_ote_trend_switch")
+                )
+            }
+            BtSliderRow(
+                label = "Renko Brick (${String.format(Locale.US, "%.2f", renko.brickSizeMultiplier)}x) · ATR (${String.format(Locale.US, "%.1f", renko.atrSensitivity)}x)",
+                value = renko.brickSizeMultiplier.toFloat(),
+                range = 0.50f..1.80f,
+                onValueChange = { v ->
+                    onUpdateCalibration(
+                        calibration.copy(renkoConfig = renko.copy(brickSizeMultiplier = v.toDouble()))
+                    )
+                }
+            )
+            BtSliderRow(
+                label = "Pullback Sniper Min Conf (${sniper.minConfidenceScore})",
+                value = sniper.minConfidenceScore.toFloat(),
+                range = 50f..85f,
+                onValueChange = { v ->
+                    onUpdateCalibration(
+                        calibration.copy(sniperConfig = sniper.copy(minConfidenceScore = v.toInt()))
+                    )
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun BtSliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+) {
+    Column {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range
+        )
+    }
+}
+
+@Composable
+private fun MultiDaySessionsComparisonCard(
+    sessions: List<DailyBacktestSessionSummary>
+) {
+    val tradingColors = LocalTradingColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, tradingColors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("bt_multiday_sessions_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Multi-Day Session Comparison (${sessions.size}d)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            sessions.take(10).forEach { s ->
+                val netColor = if (s.netReturnPercent >= 0.0) tradingColors.bullish else tradingColors.bearish
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = s.dateLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.width(64.dp)
+                    )
+                    Text(
+                        text = "${s.wins}/${s.trades}W (${String.format(Locale.US, "%.0f", s.winRatePercent)}%)",
+                        style = MonoPriceSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "PF ${String.format(Locale.US, "%.2f", s.profitFactor)}",
+                        style = MonoPriceSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${if (s.netReturnPercent >= 0) "+" else ""}${String.format(Locale.US, "%.2f", s.netReturnPercent)}%",
+                        style = MonoPriceSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = netColor
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlippageSensitivityCard(
+    rows: List<SlippageSensitivityRow>
+) {
+    val tradingColors = LocalTradingColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, tradingColors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("bt_slippage_matrix_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Slippage Sensitivity (0 / 5 / 15 / 30 bps/leg)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            rows.forEach { row ->
+                val netColor = if (row.netReturnPercent >= 0.0) tradingColors.bullish else tradingColors.bearish
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Text(
+                            text = "${row.slippageBps} bps",
+                            style = MonoPriceSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = "Win ${String.format(Locale.US, "%.1f", row.winRatePercent)}%",
+                        style = MonoPriceSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "PF ${String.format(Locale.US, "%.2f", row.profitFactor)}",
+                        style = MonoPriceSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "DD -${String.format(Locale.US, "%.1f", row.maxDrawdownPercent)}%",
+                        style = MonoPriceSmall,
+                        color = tradingColors.bearish
+                    )
+                    Text(
+                        text = "${if (row.netReturnPercent >= 0) "+" else ""}${String.format(Locale.US, "%.1f", row.netReturnPercent)}%",
+                        style = MonoPriceSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = netColor
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WalkForwardAndMonteCarloCard(
+    walkForward: WalkForwardSplitSummary?,
+    monteCarlo: MonteCarloRobustnessSummary?
+) {
+    val tradingColors = LocalTradingColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, tradingColors.violet.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("bt_walkforward_montecarlo_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Walk-Forward & Monte Carlo Check",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                walkForward?.let { wf ->
+                    val badgeColor = when (wf.verdictLabel) {
+                        "ROBUST" -> tradingColors.bullish
+                        "MODERATE" -> tradingColors.amber
+                        else -> tradingColors.bearish
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = badgeColor.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = wf.verdictLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            walkForward?.let { wf ->
+                Text(
+                    text = "70/30 Chronological Split (${wf.inSampleBars} IS / ${wf.outOfSampleBars} OOS bars)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "IS: ${wf.inSampleTrades}T • ${String.format(Locale.US, "%.0f", wf.inSampleWinRatePercent)}%W • PF ${String.format(Locale.US, "%.2f", wf.inSampleProfitFactor)}",
+                        style = MonoPriceSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "${if (wf.inSampleReturnPercent >= 0) "+" else ""}${String.format(Locale.US, "%.2f", wf.inSampleReturnPercent)}%",
+                        style = MonoPriceSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (wf.inSampleReturnPercent >= 0) tradingColors.bullish else tradingColors.bearish
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "OOS: ${wf.outOfSampleTrades}T • ${String.format(Locale.US, "%.0f", wf.outOfSampleWinRatePercent)}%W • PF ${String.format(Locale.US, "%.2f", wf.outOfSampleProfitFactor)}",
+                        style = MonoPriceSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "${if (wf.outOfSampleReturnPercent >= 0) "+" else ""}${String.format(Locale.US, "%.2f", wf.outOfSampleReturnPercent)}%",
+                        style = MonoPriceSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (wf.outOfSampleReturnPercent >= 0) tradingColors.bullish else tradingColors.bearish
+                    )
+                }
+            }
+
+            monteCarlo?.let { mc ->
+                HorizontalDivider(color = tradingColors.border)
+                Text(
+                    text = "Monte Carlo (${mc.simulations} Resampled Equity Paths • ${mc.tradeCount} trades)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    BtMetricCol(
+                        label = "PROB PROFIT",
+                        value = "${String.format(Locale.US, "%.0f", mc.probabilityOfProfitPercent)}%",
+                        color = if (mc.probabilityOfProfitPercent >= 55.0) tradingColors.bullish else tradingColors.amber
+                    )
+                    BtMetricCol(
+                        label = "P50 DD",
+                        value = "-${String.format(Locale.US, "%.1f", mc.medianMaxDrawdownPercent)}%",
+                        color = tradingColors.amber
+                    )
+                    BtMetricCol(
+                        label = "P95 TAIL DD",
+                        value = "-${String.format(Locale.US, "%.1f", mc.p95MaxDrawdownPercent)}%",
+                        color = tradingColors.bearish
+                    )
+                    BtMetricCol(
+                        label = "P05 RET",
+                        value = "${if (mc.p05ReturnPercent >= 0) "+" else ""}${String.format(Locale.US, "%.1f", mc.p05ReturnPercent)}%",
+                        color = if (mc.p05ReturnPercent >= 0) tradingColors.bullish else tradingColors.bearish
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoPaperExecutionLogsCard(
+    statusText: String?,
+    logs: List<AutoTradeExecutionLog>
+) {
+    val tradingColors = LocalTradingColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, tradingColors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("bt_auto_trade_logs_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Auto Paper-Trade Execution Log",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = statusText ?: "Idle",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (logs.isEmpty()) {
+                Text(
+                    text = "No auto paper-trade executions logged this session yet. Enable Auto Trade in Signals filters to log fills, guardrail blocks, and fill slippage (bps).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                logs.take(8).forEach { log ->
+                    val statusColor = when (log.status) {
+                        AutoTradeStatus.EXECUTED -> tradingColors.bullish
+                        AutoTradeStatus.SKIPPED -> tradingColors.amber
+                        AutoTradeStatus.BLOCKED -> tradingColors.bearish
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${log.symbol} ${log.direction} ${if (log.quantity > 0) "x${log.quantity}" else ""}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${log.status.label} • ${String.format(Locale.US, "%.1f", log.slippageBps)} bps",
+                                    style = MonoPriceSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = statusColor
+                                )
+                            }
+                            Text(
+                                text = "${log.reason} • ${BT_DATE_FMT.format(Instant.ofEpochMilli(log.timestampMillis))}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

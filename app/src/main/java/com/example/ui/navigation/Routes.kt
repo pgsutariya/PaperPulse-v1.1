@@ -21,7 +21,8 @@ data class InstrumentDetailRoute(
     val prefillProduct: String? = null,
     val prefillValidity: String? = null,
     /** Whole units, not lots. The rebalancer sends the share count it worked out. */
-    val prefillQuantity: String? = null
+    val prefillQuantity: String? = null,
+    val prefillStrategyTag: String? = null
 )
 
 @Serializable
@@ -116,3 +117,8 @@ data object SetupsRoute
 /** Calculators, alert planner, Nifty 100 zone scan and lessons. Tabs: 0 calculators, 1 planner, 2 scan, 3 learn. */
 @Serializable
 data class StudyHubRoute(val initialTab: Int = 0)
+
+/** Split Spot + Option Dual Scalp Chart screen with 11 EMA, VWAP, Camarilla Pivots & 1-tap scalp execution. */
+@Serializable
+data class DualScalpChartRoute(val initialSpotSymbol: String = "NIFTY")
+

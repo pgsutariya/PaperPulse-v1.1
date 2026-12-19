@@ -24,12 +24,16 @@ import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AssistChip
@@ -53,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,17 +85,23 @@ import com.example.domain.analysis.SetupState
 import com.example.domain.analysis.StyleSetupReport
 import com.example.domain.chart.ChartIndicator
 import com.example.domain.engine.MarketClock
+import com.example.domain.model.Instrument
+import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.options.OptionChainEligibility
 import com.example.domain.signal.Candle
 import com.example.domain.signal.SignalDirection
 import com.example.domain.signal.Timeframe
 import com.example.ui.components.AiSecondOpinionCard
+import com.example.ui.components.LiveFloatingPnlPill
 import com.example.ui.components.OptionChainModalSheet
 import com.example.ui.components.SegmentBadge
+import com.example.ui.components.SetPriceAlertDialog
 import com.example.ui.navigation.InstrumentDetailRoute
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceSmall
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -138,6 +149,7 @@ fun ChartScreen(
     onOpenOptionChain: (String) -> Unit = {},
     onOpenOptionContractChart: (String) -> Unit = {},
     onOpenSpreadChart: (String) -> Unit = {},
+    onOpenDualScalpChart: (String) -> Unit = {},
     onOpenFeedSettings: () -> Unit = {},
     viewModel: ChartViewModel = hiltViewModel()
 ) {
@@ -146,12 +158,30 @@ fun ChartScreen(
     var showIndicatorSettings by remember { mutableStateOf(false) }
     var showLiquidityProfilerSettings by remember { mutableStateOf(false) }
     var showChartOverflowMenu by remember { mutableStateOf(false) }
+    var showPriceAlertDialog by remember { mutableStateOf(false) }
+    var alertPrefillPrice by remember { mutableStateOf<BigDecimal?>(null) }
     val sdZonesOn by viewModel.sdZonesOn.collectAsStateWithLifecycle()
     val mtfaState by viewModel.mtfa.collectAsStateWithLifecycle()
     var showMtfa by remember { mutableStateOf(false) }
     val optionChainUnderlying = remember(state.symbol, state.instrument) {
         state.instrument?.let(OptionChainEligibility::resolveUnderlying)
             ?: OptionChainEligibility.resolveUnderlyingForSymbol(state.symbol)
+    }
+    val activeAlertCount = remember(state.priceAlerts) {
+        state.priceAlerts.count { it.isActive }
+    }
+    val priceAlertLines = remember(
+        state.priceAlerts,
+        state.symbol,
+        state.instrument?.segment,
+        state.recentlyCrossedAlertIds
+    ) {
+        buildChartPriceAlertLines(
+            alerts = state.priceAlerts,
+            symbol = state.symbol,
+            segment = state.instrument?.segment ?: MarketSegment.NSE,
+            recentlyCrossedIds = state.recentlyCrossedAlertIds
+        )
     }
     val tradeOverlayLines = remember(
         state.openPosition,
@@ -224,6 +254,19 @@ fun ChartScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            alertPrefillPrice = null
+                            showPriceAlertDialog = true
+                        },
+                        modifier = Modifier.testTag("chart_price_alert_button")
+                    ) {
+                        Icon(
+                            imageVector = if (activeAlertCount > 0) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
+                            contentDescription = "Manage price alerts for ${state.symbol}",
+                            tint = if (activeAlertCount > 0) colors.amber else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                     IconButton(
                         onClick = viewModel::toggleTradeDock,
                         modifier = Modifier.testTag("chart_trade_on_chart_toggle")
@@ -348,6 +391,15 @@ fun ChartScreen(
                                 )
                             }
                             DropdownMenuItem(
+                                text = { Text("Dual Spot + Option Scalp") },
+                                leadingIcon = { Icon(Icons.Rounded.Splitscreen, contentDescription = null) },
+                                onClick = {
+                                    showChartOverflowMenu = false
+                                    onOpenDualScalpChart(optionChainUnderlying ?: state.symbol)
+                                },
+                                modifier = Modifier.testTag("chart_open_dual_scalp_menu_item")
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Spread & Ratio Chart") },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Rounded.CompareArrows, contentDescription = null) },
                                 onClick = {
@@ -381,10 +433,18 @@ fun ChartScreen(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                LiveFloatingPnlPill(
+                    modifier = Modifier.fillMaxWidth()
+                )
                 IndicesSpotChartStrip(
                     spotInstruments = state.spotIndices,
                     selectedSymbol = state.symbol,
                     onSelectSpotSymbol = viewModel::selectSymbol
+                )
+                QuickWatchlistSwitchStrip(
+                    instruments = state.quickWatchlistSymbols,
+                    selectedSymbol = state.symbol,
+                    onSelectSymbol = viewModel::selectSymbol
                 )
                 ChartEngineToggleRow(
                     selected = state.chartEngine,
@@ -417,7 +477,30 @@ fun ChartScreen(
                 }
                 ChipRow {
                     ZoneToolsChips(sdZonesOn, viewModel::toggleSdZones) { showMtfa = true }
+                    FilterChip(
+                        selected = activeAlertCount > 0,
+                        onClick = {
+                            alertPrefillPrice = null
+                            showPriceAlertDialog = true
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (activeAlertCount > 0) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
+                                contentDescription = "Price alerts",
+                                modifier = Modifier.height(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(if (activeAlertCount > 0) "Alerts ($activeAlertCount)" else "Set Alert")
+                        },
+                        modifier = Modifier.testTag("chart_price_alert_chip")
+                    )
                 }
+                ChartAlertCrossedBanner(
+                    event = state.triggeredAlertBanner,
+                    onRearm = viewModel::rearmPriceAlert,
+                    onDismiss = viewModel::clearTriggeredAlertBanner
+                )
                 val analysis = state.analysis
                 if (analysis == null) {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -460,11 +543,13 @@ fun ChartScreen(
                                     onToggleMagnetCrosshair = viewModel::toggleTvMagnetCrosshair,
                                     onFallbackToCanvas = { viewModel.setChartEngine(ChartEngineMode.CANVAS) },
                                     tradeOverlayLines = tradeOverlayLines,
+                                    priceAlertLines = priceAlertLines,
                                     camarillaLevels = state.camarillaLevels,
                                     fibonacciLevels = state.fibonacciLevels,
                                     engineeredLiquidity = state.engineeredLiquidity,
                                     trendikaterrTtc = state.trendikaterrTtc,
                                     liquidityProfiler = state.liquidityDeltaProfiler,
+                                    oteEvaluation = if (state.overlays.oteFib) state.oteFibEvaluation else null,
                                     sdZoneBoxes = sdZoneBoxes,
                                     modifier = Modifier.fillMaxSize().padding(2.dp)
                                 )
@@ -477,6 +562,9 @@ fun ChartScreen(
                                         window = window,
                                         focusSetup = focus,
                                         palette = palette,
+                                        symbol = state.symbol,
+                                        isLiveStream = !state.replayState.isActive,
+                                        priceAlertLines = priceAlertLines,
                                         measureMode = state.measureMode,
                                         measureStartIndex = state.measureStartIndex,
                                         measureEndIndex = state.measureEndIndex,
@@ -495,7 +583,15 @@ fun ChartScreen(
                                         engineeredLiquidity = state.engineeredLiquidity,
                                         trendikaterrTtc = state.trendikaterrTtc,
                                         liquidityProfiler = state.liquidityDeltaProfiler,
+                                        oteEvaluation = if (state.overlays.oteFib) state.oteFibEvaluation else null,
+                                        range26Result = if (state.overlays.range26) state.range26Result else null,
                                         sdZones = sdZones,
+                                        draggablePosition = state.openPosition,
+                                        segment = chartSegment ?: MarketSegment.NSE,
+                                        tickSize = state.instrument?.tickSize?.toDouble() ?: 0.05,
+                                        onMoveAlertLine = viewModel::moveAlertLine,
+                                        onMovePositionRiskLine = viewModel::movePositionRiskLine,
+                                        onMoveDraftRiskLine = viewModel::moveDraftRiskLine,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(if (showLower) 0.76f else 1f)
@@ -554,6 +650,11 @@ fun ChartScreen(
                                         isSubmitting = state.tradeOnChart.isSubmitting,
                                         onPlaceOrder = viewModel::placeDirectChartPriceOrder,
                                         onDismiss = viewModel::dismissTappedOrderBar,
+                                        onSetPriceAlert = {
+                                            alertPrefillPrice = BigDecimal.valueOf(tapPx).setScale(2, RoundingMode.HALF_UP)
+                                            viewModel.dismissTappedOrderBar()
+                                            showPriceAlertDialog = true
+                                        },
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
                                             .padding(horizontal = 10.dp, vertical = 10.dp)
@@ -595,10 +696,18 @@ fun ChartScreen(
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            LiveFloatingPnlPill(
+                modifier = Modifier.fillMaxWidth()
+            )
             IndicesSpotChartStrip(
                 spotInstruments = state.spotIndices,
                 selectedSymbol = state.symbol,
                 onSelectSpotSymbol = viewModel::selectSymbol
+            )
+            QuickWatchlistSwitchStrip(
+                instruments = state.quickWatchlistSymbols,
+                selectedSymbol = state.symbol,
+                onSelectSymbol = viewModel::selectSymbol
             )
             SingleChoiceSegmentedButtonRow(
                 modifier = Modifier
@@ -783,6 +892,88 @@ fun ChartScreen(
                 )
             }
 
+            // One-tap Scalping & Replay Workflow Presets
+            ChipRow {
+                val scalpPresetActive = state.overlays.trendikaterrTtc && state.overlays.vwap &&
+                    (state.overlays.pivots || state.overlays.camarillaLevels)
+                val otePresetActive = state.overlays.oteFib && state.timeframe == Timeframe.M5
+                FilterChip(
+                    selected = scalpPresetActive,
+                    onClick = viewModel::applyScalp11EmaVwapPivotsPreset,
+                    label = { Text("11 EMA + VWAP + Pivots") },
+                    modifier = Modifier.testTag("preset_scalp_11ema_btn")
+                )
+                FilterChip(
+                    selected = otePresetActive,
+                    onClick = { viewModel.applyOteFibPreset(switchToFiveMinute = true) },
+                    label = { Text("OTE Fib 5m") },
+                    modifier = Modifier.testTag("preset_ote_fib_btn")
+                )
+                FilterChip(
+                    selected = state.overlays.range26,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.RANGE_2_6) },
+                    label = { Text("2.6 Range") },
+                    modifier = Modifier.testTag("chart_quick_toggle_range26")
+                )
+                FilterChip(
+                    selected = state.replayState.isActive,
+                    onClick = viewModel::toggleReplayMode,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = "Toggle Bar Replay",
+                            modifier = Modifier.height(16.dp)
+                        )
+                    },
+                    label = { Text(if (state.replayState.isActive) "Exit Replay" else "Bar Replay") },
+                    modifier = Modifier.testTag("chart_replay_toggle_btn")
+                )
+                AssistChip(
+                    onClick = {
+                        alertPrefillPrice = null
+                        showPriceAlertDialog = true
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (activeAlertCount > 0) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
+                            contentDescription = "Manage custom price alerts",
+                            modifier = Modifier.height(16.dp)
+                        )
+                    },
+                    label = { Text(if (activeAlertCount > 0) "Alerts ($activeAlertCount)" else "Set Alert") },
+                    modifier = Modifier.testTag("chart_price_alert_chip")
+                )
+                AssistChip(
+                    onClick = { onOpenDualScalpChart(optionChainUnderlying ?: state.symbol) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Splitscreen,
+                            contentDescription = "Dual Spot and Option Scalp Chart",
+                            modifier = Modifier.height(16.dp)
+                        )
+                    },
+                    label = { Text("Dual Scalp") },
+                    modifier = Modifier.testTag("chart_open_dual_scalp_btn")
+                )
+            }
+
+            if (state.replayState.isActive) {
+                ChartReplayBar(
+                    replayState = state.replayState,
+                    speed = state.replaySpeed,
+                    segment = chartSegment ?: MarketSegment.NSE,
+                    onStepBack = viewModel::replayStepBack,
+                    onTogglePlay = viewModel::replayTogglePlay,
+                    onStepForward = viewModel::replayStepForward,
+                    onCycleSpeed = viewModel::cycleReplaySpeed,
+                    onJumpToLive = viewModel::replayJumpToLive,
+                    onVirtualBuy = viewModel::virtualReplayBuy,
+                    onVirtualSell = viewModel::virtualReplaySell,
+                    onVirtualClose = viewModel::virtualReplayClose,
+                    onVirtualReset = viewModel::virtualReplayReset
+                )
+            }
+
             if (state.overlays.renkoSupertrend) {
                 AiRenkoControlsStrip(
                     config = state.renkoConfig,
@@ -821,6 +1012,44 @@ fun ChartScreen(
                 selected = state.chartEngine,
                 onSelect = viewModel::setChartEngine
             )
+            ChipRow {
+                AssistChip(
+                    onClick = { onOpenDualScalpChart(optionChainUnderlying ?: state.symbol) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.Splitscreen,
+                            contentDescription = "Dual Spot + Option Scalp",
+                            modifier = Modifier.height(16.dp)
+                        )
+                    },
+                    label = { Text("Dual Scalp") },
+                    modifier = Modifier.testTag("chart_workspace_dual_scalp")
+                )
+                AssistChip(
+                    onClick = { onOpenSpreadChart(state.symbol) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.CompareArrows,
+                            contentDescription = "Spread & Ratio Chart",
+                            modifier = Modifier.height(16.dp)
+                        )
+                    },
+                    label = { Text("Spread Ratio") },
+                    modifier = Modifier.testTag("chart_workspace_spread")
+                )
+                AssistChip(
+                    onClick = { viewModel.toggleExpanded() },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.OpenInFull,
+                            contentDescription = "Fullscreen Chart",
+                            modifier = Modifier.height(16.dp)
+                        )
+                    },
+                    label = { Text("Fullscreen") },
+                    modifier = Modifier.testTag("chart_workspace_fullscreen")
+                )
+            }
 
             state.amdPocAnalysis?.let { amdSnap ->
                 AmdPocLiveStatusStrip(
@@ -874,6 +1103,12 @@ fun ChartScreen(
                 }
             }
 
+            ChartAlertCrossedBanner(
+                event = state.triggeredAlertBanner,
+                onRearm = viewModel::rearmPriceAlert,
+                onDismiss = viewModel::clearTriggeredAlertBanner
+            )
+
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val showSideBySide = maxWidth >= 680.dp &&
                     state.showConfluenceSidePanel &&
@@ -904,11 +1139,13 @@ fun ChartScreen(
                                     onToggleMagnetCrosshair = viewModel::toggleTvMagnetCrosshair,
                                     onFallbackToCanvas = { viewModel.setChartEngine(ChartEngineMode.CANVAS) },
                                     tradeOverlayLines = tradeOverlayLines,
+                                    priceAlertLines = priceAlertLines,
                                     camarillaLevels = state.camarillaLevels,
                                     fibonacciLevels = state.fibonacciLevels,
                                     engineeredLiquidity = state.engineeredLiquidity,
                                     trendikaterrTtc = state.trendikaterrTtc,
                                     liquidityProfiler = state.liquidityDeltaProfiler,
+                                    oteEvaluation = if (state.overlays.oteFib) state.oteFibEvaluation else null,
                                     sdZoneBoxes = sdZoneBoxes,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -924,6 +1161,9 @@ fun ChartScreen(
                                         window = window,
                                         focusSetup = focus,
                                         palette = palette,
+                                        symbol = state.symbol,
+                                        isLiveStream = !state.replayState.isActive,
+                                        priceAlertLines = priceAlertLines,
                                         measureMode = state.measureMode,
                                         measureStartIndex = state.measureStartIndex,
                                         measureEndIndex = state.measureEndIndex,
@@ -942,7 +1182,15 @@ fun ChartScreen(
                                         engineeredLiquidity = state.engineeredLiquidity,
                                         trendikaterrTtc = state.trendikaterrTtc,
                                         liquidityProfiler = state.liquidityDeltaProfiler,
+                                        oteEvaluation = if (state.overlays.oteFib) state.oteFibEvaluation else null,
+                                        range26Result = if (state.overlays.range26) state.range26Result else null,
                                         sdZones = sdZones,
+                                        draggablePosition = state.openPosition,
+                                        segment = chartSegment ?: MarketSegment.NSE,
+                                        tickSize = state.instrument?.tickSize?.toDouble() ?: 0.05,
+                                        onMoveAlertLine = viewModel::moveAlertLine,
+                                        onMovePositionRiskLine = viewModel::movePositionRiskLine,
+                                        onMoveDraftRiskLine = viewModel::moveDraftRiskLine,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(if (showLower) 380.dp else 500.dp)
@@ -1002,6 +1250,11 @@ fun ChartScreen(
                                         isSubmitting = state.tradeOnChart.isSubmitting,
                                         onPlaceOrder = viewModel::placeDirectChartPriceOrder,
                                         onDismiss = viewModel::dismissTappedOrderBar,
+                                        onSetPriceAlert = {
+                                            alertPrefillPrice = BigDecimal.valueOf(tapPx).setScale(2, RoundingMode.HALF_UP)
+                                            viewModel.dismissTappedOrderBar()
+                                            showPriceAlertDialog = true
+                                        },
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
                                             .padding(horizontal = 10.dp, vertical = 10.dp)
@@ -1244,6 +1497,43 @@ fun ChartScreen(
         onOpenFullOptionChain = onOpenOptionChain,
         onDismiss = viewModel::dismissOptionChainModal
     )
+
+    if (showPriceAlertDialog) {
+        val alertInstrument = state.instrument ?: run {
+            val seg = if (state.symbol.contains("USD", ignoreCase = true)) MarketSegment.CRYPTO else MarketSegment.NSE
+            val fallbackPx = BigDecimal.valueOf(
+                state.analysis?.lastClose?.takeIf { it > 0.0 } ?: 100.0
+            ).setScale(2, RoundingMode.HALF_UP)
+            Instrument(
+                symbol = state.symbol,
+                displayName = state.symbol,
+                segment = seg,
+                type = InstrumentType.STOCK,
+                lotSize = 1,
+                tickSize = BigDecimal("0.05"),
+                ltp = fallbackPx,
+                previousClose = fallbackPx,
+                dayHigh = fallbackPx,
+                dayLow = fallbackPx,
+                volume = 0L
+            )
+        }
+        SetPriceAlertDialog(
+            instrument = alertInstrument,
+            existingAlerts = state.priceAlerts,
+            hasNotificationPermission = state.hasNotificationPermission,
+            onCreateAlert = { targetPrice, condition, note ->
+                viewModel.createPriceAlert(targetPrice, condition, note)
+            },
+            onCreateIndicatorAlert = { kind, note ->
+                viewModel.createIndicatorAlert(kind, note)
+            },
+            onDeleteAlert = viewModel::deletePriceAlert,
+            onRearmAlert = viewModel::rearmPriceAlert,
+            onDismiss = { showPriceAlertDialog = false },
+            initialTargetPrice = alertPrefillPrice
+        )
+    }
 }
 
 private fun isOverlayOn(o: ChartOverlays, key: OverlayKey): Boolean = when (key) {
@@ -1274,6 +1564,8 @@ private fun isOverlayOn(o: ChartOverlays, key: OverlayKey): Boolean = when (key)
     OverlayKey.ENGINEERED_LIQUIDITY -> o.engineeredLiquidity
     OverlayKey.TRENDIKATERR_TTC -> o.trendikaterrTtc
     OverlayKey.LIQUIDITY_DELTA_PROFILER -> o.liquidityDeltaProfiler
+    OverlayKey.OTE_FIB -> o.oteFib
+    OverlayKey.RANGE_2_6 -> o.range26
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

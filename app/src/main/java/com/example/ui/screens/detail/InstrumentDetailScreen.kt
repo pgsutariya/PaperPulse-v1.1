@@ -117,6 +117,7 @@ import com.example.ui.screens.chart.rememberPaperPulseBridge
 import com.example.ui.screens.signals.PatternZoneChartMapper
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceLarge
+import com.example.ui.components.LiveFloatingPnlPill
 import com.example.ui.theme.MonoPriceMedium
 import com.example.ui.theme.MonoPriceSmall
 import kotlinx.coroutines.launch
@@ -387,6 +388,11 @@ fun InstrumentDetailScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            LiveFloatingPnlPill(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+            )
             // Mode Switcher: Quick Trade (1-screen simplified) vs Pro Ticket (full chart + depth + TSL + GTT)
             Row(
                 modifier = Modifier
@@ -735,12 +741,31 @@ fun InstrumentDetailScreen(
                         }
                     }
 
+                    Text("PAPER BOOK", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.example.domain.model.PaperBook.entries.forEach { book ->
+                            FilterChip(
+                                selected = draft.bookId == book.id,
+                                onClick = { viewModel.setOrderBook(book) },
+                                label = { Text(book.shortLabel) },
+                                modifier = Modifier.testTag("order_book_${book.id.lowercase()}")
+                            )
+                        }
+                    }
+
                     Text("PRODUCT TYPE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = draft.productType == ProductType.INTRADAY,
                             onClick = { viewModel.setProductType(ProductType.INTRADAY) },
-                            label = { Text("Intraday (${MarketClock.intradaySquareOffLabel(inst.segment, inst.type)})") },
+                            label = {
+                                Text(
+                                    "Intraday (${MarketClock.intradaySquareOffLabel(inst.segment, inst.type, state.customSquareOffConfig)})"
+                                )
+                            },
                             modifier = Modifier.weight(1f).testTag("product_intraday")
                         )
                         FilterChip(
@@ -1021,7 +1046,7 @@ fun InstrumentDetailScreen(
                     when (draft.validityType) {
                         ValidityType.DAY -> {
                             Text(
-                                text = "Valid for current session only. Untriggered legs auto-cancel at ${MarketClock.intradaySquareOffLabel(inst.segment, inst.type)} square-off.",
+                                text = "Valid for current session only. Untriggered legs auto-cancel at ${MarketClock.intradaySquareOffLabel(inst.segment, inst.type, state.customSquareOffConfig)} square-off.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1047,6 +1072,34 @@ fun InstrumentDetailScreen(
                                 Text("Valid Until: ${MarketClock.formatIstDate(draft.gtdDateMillis)} (Session Close)")
                             }
                         }
+                    }
+
+                    HorizontalDivider(color = tradingColors.border.copy(alpha = 0.6f))
+                    Text("SCHEDULED OCO / ENTRY ACTIVATION", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            null to "Immediate",
+                            15 to "Arm +15m",
+                            30 to "Arm +30m",
+                            60 to "Arm +60m"
+                        ).forEach { (mins, lbl) ->
+                            FilterChip(
+                                selected = draft.scheduledDelayMinutes == mins,
+                                onClick = { viewModel.setScheduledDelayMinutes(mins) },
+                                label = { Text(lbl) },
+                                modifier = Modifier.testTag("schedule_delay_${mins ?: 0}")
+                            )
+                        }
+                    }
+                    draft.scheduledDelayMinutes?.let { mins ->
+                        Text(
+                            text = "Stays PENDING until +${mins}m IST before market/limit/OCO legs can activate.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }
@@ -1134,6 +1187,31 @@ fun InstrumentDetailScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Simulated Slippage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("${state.config.slippageBps} bps", style = MonoPriceSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    draft.strategyTag?.let { tag ->
+                        Text(
+                            text = "Auto-tagged for Journal: #$tag",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    state.riskGuardrailStatus?.takeIf { it.isLocked }?.let { guard ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = tradingColors.bearishContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("detail_guardrail_lock_banner")
+                        ) {
+                            Text(
+                                text = "Daily Guardrail Lock: ${guard.primaryReason ?: "New entries paused"}. Exits remain active; manage override in Settings, Scalper Pro, or Journal.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tradingColors.bearish,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                     state.riskCheck?.let { RiskCheckPanel(it, inst.segment) }
                     state.orderFeedbackMessage?.let { feedbackMsg ->

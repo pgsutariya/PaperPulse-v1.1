@@ -19,7 +19,8 @@ data class PriceAlertEntity(
     val isActive: Boolean = true,
     val createdAtMillis: Long,
     val triggeredAtMillis: Long? = null,
-    val triggeredPrice: String? = null
+    val triggeredPrice: String? = null,
+    val alertKind: String = "PRICE"
 )
 
 @Dao
@@ -41,6 +42,9 @@ interface PriceAlertDao {
 
     @Query("UPDATE price_alerts SET isActive = 1, condition = :condition, triggeredAtMillis = NULL, triggeredPrice = NULL WHERE id = :id")
     suspend fun rearm(id: String, condition: String)
+
+    @Query("UPDATE price_alerts SET targetPrice = :targetPrice, condition = :condition WHERE id = :id")
+    suspend fun updateTargetPrice(id: String, targetPrice: String, condition: String)
 
     @Query("DELETE FROM price_alerts WHERE id = :id")
     suspend fun deleteById(id: String)

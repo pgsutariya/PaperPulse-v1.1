@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,10 +51,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,11 +77,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ai.AiConnectionStatus
 import com.example.data.signal.SignalUiItem
 import com.example.domain.analysis.RiskRewardLadder
+import com.example.domain.analysis.BreadthConfluenceBadge
+import com.example.domain.analysis.VrpSignalBadge
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.signal.AiSignalSecondOpinion
 import com.example.domain.signal.AiUiState
 import com.example.domain.signal.InstrumentSignalPerformance
+import com.example.domain.signal.MtfConfluenceResult
 import com.example.domain.signal.SignalAccuracyStats
 import com.example.domain.signal.SignalAssetCategory
 import com.example.domain.signal.SignalConfidence
@@ -91,6 +99,7 @@ import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.SegmentBadge
 import com.example.ui.navigation.InstrumentDetailRoute
 import com.example.ui.theme.LocalTradingColors
+import com.example.ui.components.GeminiMorningTradePlanCard
 import com.example.ui.theme.MonoPriceMedium
 import com.example.ui.theme.MonoPriceSmall
 import java.math.BigDecimal
@@ -102,11 +111,18 @@ import java.util.Locale
 fun SignalsScreen(
     onCreateOrderFromSignal: (InstrumentDetailRoute) -> Unit,
     onOpenChart: (symbol: String, timeframe: String) -> Unit = { _, _ -> },
+    onOpenOptionChain: (underlying: String, initialTab: Int) -> Unit = { _, _ -> },
+    onOpenDualScalp: (String) -> Unit = {},
     onOpenFeedSettings: () -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     viewModel: SignalsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tradingColors = LocalTradingColors.current
+
+    androidx.compose.runtime.LaunchedEffect(viewModel) {
+        viewModel.messages.collect { msg -> onShowMessage(msg) }
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -120,6 +136,8 @@ fun SignalsScreen(
     var showAudioCueSheet by remember { mutableStateOf(false) }
     var showRsiSettingsSheet by remember { mutableStateOf(false) }
     var showNotificationPrefsSheet by remember { mutableStateOf(false) }
+    var showAutoPaperTradeSheet by remember { mutableStateOf(false) }
+    var setupsHubMode by rememberSaveable { mutableStateOf(0) } // 0 = Pattern & OTE Setups, 1 = F&O Data Dash
 
     val mainTabScrollState = rememberScrollState()
     val assetCategoryScrollState = rememberScrollState()
@@ -188,6 +206,16 @@ fun SignalsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                    IconButton(
+                        onClick = { onOpenDualScalp("NIFTY") },
+                        modifier = Modifier.testTag("signals_dual_scalp_shortcut")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Splitscreen,
+                            contentDescription = "Open Dual Spot & Option Scalp",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                     IconButton(
                         onClick = { showAudioCueSheet = true },
@@ -264,6 +292,7 @@ fun SignalsScreen(
                         SignalsTab.SETUPS -> "${tab.label} (${state.patternSetupsCount})"
                         SignalsTab.LIQ_DELTA_HTF -> "${tab.label} (${state.liqDeltaTab.setups.size})"
                         SignalsTab.WHALE_FOOTPRINT -> "${tab.label} (${state.whaleFootprintTab.setups.size})"
+                        SignalsTab.OPTION_SCALPER -> "${tab.label} (${state.optionScalperTab.setups.size})"
                         SignalsTab.SCANNER -> "${tab.label} (${state.alertScanner.events.size})"
                         SignalsTab.SAVED -> "${tab.label} (${state.savedCount})"
                         SignalsTab.HISTORY -> "${tab.label} (${state.historyCount})"
@@ -282,6 +311,7 @@ fun SignalsScreen(
                                 SignalsTab.QUANT_GROWTHVISTA -> tradingColors.bullishContainer
                                 SignalsTab.LIQ_DELTA_HTF -> tradingColors.violetContainer
                                 SignalsTab.WHALE_FOOTPRINT -> tradingColors.bullishContainer
+                                SignalsTab.OPTION_SCALPER -> tradingColors.amberContainer
                                 SignalsTab.ASTRO_EVENTS -> tradingColors.amberContainer
                                 SignalsTab.VOLATILITY -> tradingColors.violetContainer
                                 else -> MaterialTheme.colorScheme.primaryContainer
@@ -291,6 +321,7 @@ fun SignalsScreen(
                                 SignalsTab.QUANT_GROWTHVISTA -> tradingColors.bullish
                                 SignalsTab.LIQ_DELTA_HTF -> tradingColors.violet
                                 SignalsTab.WHALE_FOOTPRINT -> tradingColors.bullish
+                                SignalsTab.OPTION_SCALPER -> tradingColors.amber
                                 SignalsTab.ASTRO_EVENTS -> tradingColors.amber
                                 SignalsTab.VOLATILITY -> tradingColors.violet
                                 else -> MaterialTheme.colorScheme.primary
@@ -383,6 +414,74 @@ fun SignalsScreen(
                         )
                     )
                 }
+                FilterChip(
+                    selected = state.strictMtfConfluence,
+                    onClick = { viewModel.toggleStrictMtfConfluence(!state.strictMtfConfluence) },
+                    label = {
+                        Text(
+                            if (state.strictMtfConfluence) {
+                                "Strict MTF ✓" + if (state.mtfFilteredOutCount > 0) " (-${state.mtfFilteredOutCount})" else ""
+                            } else {
+                                "Strict MTF"
+                            }
+                        )
+                    },
+                    modifier = Modifier.testTag("signal_strict_mtf_chip"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tradingColors.violetContainer,
+                        selectedLabelColor = tradingColors.violet
+                    )
+                )
+                FilterChip(
+                    selected = state.vrpFilterConfig.enabled,
+                    onClick = { viewModel.toggleVrpSignalFilter(!state.vrpFilterConfig.enabled) },
+                    label = {
+                        Text(
+                            if (state.vrpFilterConfig.enabled) {
+                                "VRP Filter ✓" + if (state.vrpFilteredOutCount > 0) " (-${state.vrpFilteredOutCount})" else ""
+                            } else {
+                                "VRP Filter"
+                            }
+                        )
+                    },
+                    modifier = Modifier.testTag("signal_vrp_filter_chip"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tradingColors.bullishContainer,
+                        selectedLabelColor = tradingColors.bullish
+                    )
+                )
+                FilterChip(
+                    selected = state.breadthFilterConfig.enabled,
+                    onClick = { viewModel.toggleBreadthSignalFilter(!state.breadthFilterConfig.enabled) },
+                    label = {
+                        Text(
+                            if (state.breadthFilterConfig.enabled) {
+                                "Breadth ✓" + if (state.breadthFilteredOutCount > 0) " (-${state.breadthFilteredOutCount})" else ""
+                            } else {
+                                "Breadth"
+                            }
+                        )
+                    },
+                    modifier = Modifier.testTag("signal_breadth_filter_chip"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tradingColors.cryptoCyan.copy(alpha = 0.22f),
+                        selectedLabelColor = tradingColors.cryptoCyan
+                    )
+                )
+                FilterChip(
+                    selected = state.autoPaperTradeConfig.enabled,
+                    onClick = { showAutoPaperTradeSheet = true },
+                    label = {
+                        Text(
+                            if (state.autoPaperTradeConfig.enabled) "Auto Trade: ON" else "Auto Trade"
+                        )
+                    },
+                    modifier = Modifier.testTag("signal_auto_trade_chip"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tradingColors.amberContainer,
+                        selectedLabelColor = tradingColors.amber
+                    )
+                )
                 SignalDirection.entries.forEach { dir ->
                     FilterChip(
                         selected = state.filters.direction == dir,
@@ -474,24 +573,109 @@ fun SignalsScreen(
         }
 
         state.filters.tab == SignalsTab.SETUPS -> {
-            PatternSetupsTab(
-                setups = state.patternSetups,
-                selectedFilter = state.selectedPatternFilter,
-                feedSkippedReason = state.patternFeedSkippedReason,
-                isScanning = state.isScanningSetups,
-                quotesBySymbol = state.quotesBySymbol,
-                trackerState = state.patternTracker,
-                onSelectSubTab = viewModel::setPatternSetupsSubTab,
-                onSelectFilter = viewModel::setPatternFilter,
-                onScanClosedBars = viewModel::scanPatternSetups,
-                onPrepareOrder = { setup, useT2 ->
-                    onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(setup, useT2))
-                },
-                onOpenChart = onOpenChart,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = signalsContentPadding,
-                headerContent = topHeaderItems
-            )
+            Column(modifier = Modifier.fillMaxSize().testTag("unified_setups_hub")) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(mainTabScrollState)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SignalsTab.entries.forEach { tab ->
+                        val tabText = when (tab) {
+                            SignalsTab.ACTIVE -> "${tab.label} (${state.activeCount})"
+                            SignalsTab.AMD_POC -> "${tab.label} (${state.amdPocTab.actionableCount})"
+                            SignalsTab.QUANT_GROWTHVISTA -> "${tab.label} (${state.quantGrowthvistaCount})"
+                            SignalsTab.SETUPS -> "${tab.label} (${state.patternSetupsCount})"
+                            SignalsTab.LIQ_DELTA_HTF -> "${tab.label} (${state.liqDeltaTab.setups.size})"
+                            SignalsTab.WHALE_FOOTPRINT -> "${tab.label} (${state.whaleFootprintTab.setups.size})"
+                            SignalsTab.OPTION_SCALPER -> "${tab.label} (${state.optionScalperTab.setups.size})"
+                            SignalsTab.SCANNER -> "${tab.label} (${state.alertScanner.events.size})"
+                            SignalsTab.SAVED -> "${tab.label} (${state.savedCount})"
+                            SignalsTab.HISTORY -> "${tab.label} (${state.historyCount})"
+                            SignalsTab.VOLATILITY -> "${tab.label} • ${state.volatilityDashboard.snapshot.regime.shortLabel}"
+                            SignalsTab.ASTRO_EVENTS -> "${tab.label} (${state.astroAlerts.upcomingCount})"
+                        }
+                        FilterChip(
+                            selected = state.filters.tab == tab,
+                            onClick = { viewModel.setTab(tab) },
+                            label = { Text(tabText, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.testTag("signals_tab_${tab.name.lowercase()}")
+                        )
+                    }
+                }
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                ) {
+                    SegmentedButton(
+                        selected = setupsHubMode == 0,
+                        onClick = { setupsHubMode = 0 },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        modifier = Modifier.testTag("setups_hub_pattern_tab")
+                    ) {
+                        Text(
+                            text = "Pattern & OTE (${state.patternSetupsCount})",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    SegmentedButton(
+                        selected = setupsHubMode == 1,
+                        onClick = { setupsHubMode = 1 },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        modifier = Modifier.testTag("setups_hub_datadash_tab")
+                    ) {
+                        Text(
+                            text = "F&O Data Dash",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (setupsHubMode == 0) {
+                    PatternSetupsTab(
+                        setups = state.patternSetups,
+                        selectedFilter = state.selectedPatternFilter,
+                        feedSkippedReason = state.patternFeedSkippedReason,
+                        isScanning = state.isScanningSetups,
+                        quotesBySymbol = state.quotesBySymbol,
+                        trackerState = state.patternTracker,
+                        onSelectSubTab = viewModel::setPatternSetupsSubTab,
+                        onSelectFilter = viewModel::setPatternFilter,
+                        onScanClosedBars = viewModel::scanPatternSetups,
+                        onPrepareOrder = { setup, useT2 ->
+                            onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(setup, useT2))
+                        },
+                        onOpenChart = onOpenChart,
+                        mtfConfluenceByKey = state.mtfConfluenceByKey,
+                        quickRiskQtyByKey = state.quickRiskQtyByKey,
+                        strictMtfConfluence = state.strictMtfConfluence,
+                        onToggleStrictMtf = viewModel::toggleStrictMtfConfluence,
+                        autoPaperTradeConfig = state.autoPaperTradeConfig,
+                        autoTradeStatus = state.autoTradeStatus,
+                        onOpenAutoTradeSettings = { showAutoPaperTradeSheet = true },
+                        onQuickRiskOrder = viewModel::quickRiskOrder,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = signalsContentPadding
+                    )
+                } else {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        com.example.ui.screens.setups.SetupsScreen(
+                            onOpenInstrument = { symbol ->
+                                onCreateOrderFromSignal(InstrumentDetailRoute(symbol = symbol))
+                            },
+                            onOpenOptionChain = { symbol ->
+                                onCreateOrderFromSignal(InstrumentDetailRoute(symbol = symbol))
+                            },
+                            onOpenChart = onOpenChart,
+                            onCreateOrderFromSetup = onCreateOrderFromSignal
+                        )
+                    }
+                }
+            }
         }
 
         state.filters.tab == SignalsTab.LIQ_DELTA_HTF -> {
@@ -523,6 +707,24 @@ fun SignalsScreen(
                     onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(setup, targetIndex))
                 },
                 onOpenChart = onOpenChart,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = signalsContentPadding,
+                headerContent = topHeaderItems
+            )
+        }
+
+        state.filters.tab == SignalsTab.OPTION_SCALPER -> {
+            OptionScalperSignalsTab(
+                state = state.optionScalperTab,
+                quotesBySymbol = state.quotesBySymbol,
+                onSelectSubTab = viewModel::setOptionScalperSubTab,
+                onSelectFilter = viewModel::setOptionScalperFilter,
+                onScanNow = viewModel::scanOptionScalperSetups,
+                onPrepareOrder = { setup, targetIndex ->
+                    onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(setup, targetIndex))
+                },
+                onOpenChart = onOpenChart,
+                onOpenDualScalp = onOpenDualScalp,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = signalsContentPadding,
                 headerContent = topHeaderItems
@@ -562,7 +764,16 @@ fun SignalsScreen(
                 onOpenBacktester = viewModel::openBacktesterFromVolatility,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = signalsContentPadding,
-                headerContent = topHeaderItems
+                headerContent = topHeaderItems,
+                vrpScannerState = state.vrpScanner,
+                onSelectVrpMode = viewModel::selectVrpMode,
+                onSelectVrpSegment = viewModel::selectVrpSegment,
+                onSelectVrpBook = viewModel::selectVrpBook,
+                onSelectVrpRow = viewModel::selectVrpRow,
+                onScanVrp = viewModel::runVrpScanner,
+                onOpenChart = onOpenChart,
+                onOpenOptionChain = onOpenOptionChain,
+                onExecuteVrpOrder = viewModel::executeVrpScannerOrder
             )
         }
 
@@ -589,6 +800,10 @@ fun SignalsScreen(
                 onSelectTimeframe = viewModel::selectAnalyticsTimeframe,
                 onRunBacktest = { viewModel.refreshVolatilityAndBacktest(forceHistoryFetch = true) },
                 onOpenVolatilityCalibrator = viewModel::openVolatilityFromBacktester,
+                onUpdateCalibration = viewModel::updateCalibrationConfig,
+                onSelectLookbackDays = viewModel::updateBacktestLookbackDays,
+                vrpFilterConfig = state.vrpFilterConfig,
+                onToggleVrpFilter = viewModel::toggleVrpSignalFilter,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = signalsContentPadding,
                 headerContent = mainFiltersHeaderItems
@@ -633,36 +848,54 @@ fun SignalsScreen(
                             SignalRecordCard(record = rec)
                         }
                     }
-                } else if (state.items.isEmpty()) {
-                    item(key = "signals_empty_state") {
-                        EmptyStatePanel(
-                            icon = Icons.Rounded.Bolt,
-                            title = if (state.filters.tab == SignalsTab.SAVED) "No Saved Signals" else "No Matching Active Signals",
-                            subtitle = if (state.rsiFilterConfig.enabled && state.rsiFilteredOutCount > 0 && state.filters.tab != SignalsTab.SAVED) {
-                                "${state.rsiFilteredOutCount} overbought/oversold signal(s) hidden by RSI filter (${state.rsiFilterConfig.bandLabel}). Disable the RSI filter or adjust the band to view them."
-                            } else {
-                                "Signals auto-archive once SL or Target hits to reduce noise. Tap Refresh or switch filters to inspect more markets."
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 24.dp)
-                        )
-                    }
                 } else {
-                    items(state.items, key = { it.signal.id }) { item ->
+                    if (state.filters.tab == SignalsTab.ACTIVE) {
+                        item(key = "signals_morning_trade_plan_card") {
+                            GeminiMorningTradePlanCard(
+                                planState = state.morningPlanState,
+                                activeSignalCount = state.activeCount,
+                                onGeneratePlan = viewModel::generateMorningTradePlan,
+                                onClearPlan = viewModel::clearMorningTradePlan,
+                                onOpenAiSettings = onOpenFeedSettings
+                            )
+                        }
+                    }
+                    if (state.items.isEmpty()) {
+                        item(key = "signals_empty_state") {
+                            EmptyStatePanel(
+                                icon = Icons.Rounded.Bolt,
+                                title = if (state.filters.tab == SignalsTab.SAVED) "No Saved Signals" else "No Matching Active Signals",
+                                subtitle = if (state.rsiFilterConfig.enabled && state.rsiFilteredOutCount > 0 && state.filters.tab != SignalsTab.SAVED) {
+                                    "${state.rsiFilteredOutCount} overbought/oversold signal(s) hidden by RSI filter (${state.rsiFilterConfig.bandLabel}). Disable the RSI filter or adjust the band to view them."
+                                } else {
+                                    "Signals auto-archive once SL or Target hits to reduce noise. Tap Refresh or switch filters to inspect more markets."
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 24.dp)
+                            )
+                        }
+                    } else {
+                        items(state.items, key = { it.signal.id }) { item ->
                         SignalCard(
                             item = item,
                             liveInstrument = com.example.ui.components.resolveLiveInstrument(
                                 symbol = item.signal.symbol,
                                 quotesBySymbol = state.quotesBySymbol
                             ),
+                            mtfResult = state.mtfConfluenceByKey["signal:${item.signal.id}"],
+                            vrpBadge = state.vrpBadgeByKey["signal:${item.signal.id}"],
+                            breadthBadge = state.breadthBadgeByKey["signal:${item.signal.id}"],
+                            quickRiskQty = state.quickRiskQtyByKey["signal:${item.signal.id}"] ?: 0,
                             onClick = { viewModel.selectSignal(item) },
                             onToggleSave = { viewModel.toggleSave(item) },
+                            onQuickRiskOrder = { viewModel.quickRiskOrder(item) },
                             onCreateOrder = {
                                 viewModel.acceptSignal(item.signal.id)
                                 onCreateOrderFromSignal(viewModel.buildPrefilledOrderRoute(item.signal))
                             }
                         )
+                        }
                     }
                 }
             }
@@ -733,6 +966,25 @@ fun SignalsScreen(
                     showRsiSettingsSheet = false
                 },
                 onDismiss = { showRsiSettingsSheet = false }
+            )
+        }
+    }
+
+    if (showAutoPaperTradeSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAutoPaperTradeSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            AutoPaperTradeSheetContent(
+                config = state.autoPaperTradeConfig,
+                lastStatus = state.autoTradeStatus,
+                autoPlacedCount = state.autoPlacedCount,
+                onApply = { updated ->
+                    viewModel.updateAutoPaperTradeConfig(updated)
+                    showAutoPaperTradeSheet = false
+                },
+                onDismiss = { showAutoPaperTradeSheet = false }
             )
         }
     }
@@ -950,8 +1202,13 @@ private fun SignalRecordCard(record: SignalRecord) {
 private fun SignalCard(
     item: SignalUiItem,
     liveInstrument: com.example.domain.model.Instrument?,
+    mtfResult: MtfConfluenceResult?,
+    vrpBadge: VrpSignalBadge?,
+    breadthBadge: BreadthConfluenceBadge?,
+    quickRiskQty: Int,
     onClick: () -> Unit,
     onToggleSave: () -> Unit,
+    onQuickRiskOrder: () -> Unit,
     onCreateOrder: () -> Unit
 ) {
     val sig = item.signal
@@ -1048,6 +1305,9 @@ private fun SignalCard(
         append(stopState.statusBadge())
         append(" · ")
         append(baseExtraBadge)
+        mtfResult?.let { append(" · ${it.label}") }
+        vrpBadge?.shortLabel?.takeIf { it != "RV --" }?.let { append(" · $it") }
+        breadthBadge?.shortLabel?.takeIf { !it.endsWith("--") }?.let { append(" · $it") }
         item.rsiBadgeLabel?.let { append(" · $it") }
     }
 
@@ -1147,30 +1407,52 @@ private fun SignalCard(
                 )
             }
 
-            // 5. Footer: Status + Age + Create Order button
+            // 5. Footer: Status + Age + 1-Tap Risk Order + Ticket button
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val statusTag = if (item.userStatus == "ACCEPTED") "Accepted · " else ""
                 Text(
                     text = "${statusTag}$ageText",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Button(
+                    onClick = onQuickRiskOrder,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isLong) tradingColors.bullish else tradingColors.bearish
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("quick_order_signal_${sig.symbol}")
+                ) {
+                    Text(
+                        text = if (quickRiskQty > 0) "1-Tap ($quickRiskQty)" else "1-Tap Risk",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
                 OutlinedButton(
                     onClick = onCreateOrder,
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier
                         .height(48.dp)
                         .testTag("create_order_signal_${sig.symbol}")
                 ) {
                     Text(
-                        text = "Create Order",
+                        text = "Ticket",
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
             }

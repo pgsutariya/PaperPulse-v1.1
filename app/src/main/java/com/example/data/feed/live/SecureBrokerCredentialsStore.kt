@@ -97,6 +97,9 @@ class SecureBrokerCredentialsStore @Inject constructor(
                 putString(KEY_KITE_API_KEY, newSettings.kiteApiKey.trim())
                 putString(KEY_KITE_TOKEN, newSettings.kiteAccessToken.trim())
                 putLong(KEY_SIM_INTERVAL, newSettings.simulatedTickIntervalMs.coerceIn(300L, 5000L))
+                putBoolean(KEY_TELEGRAM_ENABLED, newSettings.telegramAlertsEnabled)
+                putString(KEY_TELEGRAM_BOT_TOKEN, newSettings.telegramBotToken.trim())
+                putString(KEY_TELEGRAM_CHAT_ID, newSettings.telegramChatId.trim())
 
                 MarketSegment.entries.forEach { seg ->
                     val cfg = newSettings.segmentConfigs[seg]
@@ -179,7 +182,10 @@ class SecureBrokerCredentialsStore @Inject constructor(
             upstoxAccessToken = prefs.getString(KEY_UPSTOX_TOKEN, "") ?: "",
             kiteApiKey = prefs.getString(KEY_KITE_API_KEY, "") ?: "",
             kiteAccessToken = prefs.getString(KEY_KITE_TOKEN, "") ?: "",
-            simulatedTickIntervalMs = prefs.getLong(KEY_SIM_INTERVAL, 1000L)
+            simulatedTickIntervalMs = prefs.getLong(KEY_SIM_INTERVAL, 1000L),
+            telegramAlertsEnabled = prefs.getBoolean(KEY_TELEGRAM_ENABLED, false),
+            telegramBotToken = prefs.getString(KEY_TELEGRAM_BOT_TOKEN, "") ?: "",
+            telegramChatId = prefs.getString(KEY_TELEGRAM_CHAT_ID, "") ?: ""
         )
     }
 
@@ -223,6 +229,9 @@ class SecureBrokerCredentialsStore @Inject constructor(
         const val KEY_KITE_API_KEY = "kite_api_key"
         const val KEY_KITE_TOKEN = "kite_token"
         const val KEY_SIM_INTERVAL = "sim_interval_ms"
+        const val KEY_TELEGRAM_ENABLED = "telegram_alerts_enabled"
+        const val KEY_TELEGRAM_BOT_TOKEN = "telegram_bot_token"
+        const val KEY_TELEGRAM_CHAT_ID = "telegram_chat_id"
         const val KEY_CUSTOM_ANGEL_TOKENS = "custom_angel_tokens"
         internal const val MAX_CUSTOM_ANGEL_TOKENS = 250
     }

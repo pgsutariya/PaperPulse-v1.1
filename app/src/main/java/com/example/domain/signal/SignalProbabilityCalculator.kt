@@ -18,6 +18,7 @@ object SignalProbabilityCalculator {
         SignalStrategy.DOUBLE_CONFIRMATION -> 68.0
         SignalStrategy.PULLBACK_SNIPER -> 66.0
         SignalStrategy.CONFLUENCE_70 -> 65.0
+        SignalStrategy.OTE_FIB_ENGULFING -> 65.0
         SignalStrategy.GROWTHVISTA_CONFLUENCE -> 67.0
         SignalStrategy.QUANT_DESK_ALPHA -> 66.0
         SignalStrategy.DATA_DRIVEN_QUANT -> 65.0

@@ -141,7 +141,16 @@ enum class PatternType(
     WHALE_PIVOT("Whale Pivot (Footprint)", "WHALE PIVOT"),
 
     /** Decisive Orderflow Delta Flip confirmed at candle close. */
-    DELTA_FLIP("Delta Flip Orderflow", "DELTA FLIP");
+    DELTA_FLIP("Delta Flip Orderflow", "DELTA FLIP"),
+
+    /** 1m/3m VWAP + 9/21 EMA Momentum Pullback + RSI(5) Curl Option Scalper. */
+    VWAP_EMA9_21_RSI5_SCALP("VWAP + 9/21 EMA + RSI(5) Scalp", "VWAP·RSI5"),
+
+    /** 3m/5m Sloped 11 EMA + VWAP + Camarilla/Traditional Pivot Reaction Option Scalper. */
+    EMA11_PIVOT_SCALP("11 EMA + Pivot Reaction Scalp", "11 EMA·PIVOT"),
+
+    /** 5m/15m Break-of-Structure + OTE Fibonacci (0.618–0.705–0.79) + Engulfing setup. */
+    OTE_FIB_ENGULFING("OTE Fib (0.618–0.79) + Engulfing", "OTE FIB");
 }
 
 /**

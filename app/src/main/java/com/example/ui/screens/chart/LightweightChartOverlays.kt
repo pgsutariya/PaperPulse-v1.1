@@ -8,6 +8,7 @@ import com.example.domain.chart.FibonacciLevels
 import com.example.domain.chart.LiquidityDeltaProfilerResult
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.chart.TtcMarkerKind
+import com.example.domain.pattern.OteFibonacciEvaluation
 import com.example.domain.scripting.LipiPlotSeries
 import com.example.domain.signal.Candle
 import com.example.domain.signal.SignalDirection
@@ -76,6 +77,7 @@ object LightweightChartOverlays {
         liquidity: EngineeredLiquidityOverlay? = null,
         trendikaterr: TrendikaterrTtcResult? = null,
         liquidityProfiler: LiquidityDeltaProfilerResult? = null,
+        oteEvaluation: OteFibonacciEvaluation? = null,
         tradeLines: List<GoChartTradeLine> = emptyList(),
         drawings: CompiledDrawingSet = CompiledDrawingSet(),
         lipiPlots: List<LipiPlotSeries> = emptyList()
@@ -347,6 +349,44 @@ object LightweightChartOverlays {
                             lineWidth = 2
                         )
                     }
+                }
+            }
+        }
+
+        oteEvaluation?.let { ote ->
+            val lastIndex = candles.lastIndex
+            val originTime = timeAt(ote.originBarIndex.coerceIn(0, lastIndex))
+            val endTime = timeAt(lastIndex)
+            if (originTime != null && endTime != null) {
+                zoneBoxes += ChartZoneBoxSpec(
+                    id = "ote_golden_zone",
+                    high = maxOf(ote.level618, ote.level790),
+                    low = minOf(ote.level618, ote.level790),
+                    startTimeSec = originTime,
+                    endTimeSec = endTime,
+                    colorHex = AMBER,
+                    label = "OTE 0.618-0.79"
+                )
+            }
+            listOf(
+                Triple("ote_618", ote.level618, AMBER to "OTE 0.618"),
+                Triple("ote_705", ote.level705, PROFILER_VWAP to "OTE 0.705"),
+                Triple("ote_790", ote.level790, AMBER to "OTE 0.790"),
+                Triple("ote_bos", ote.brokenLevel, SKY to "BoS"),
+                Triple("ote_sl", ote.stopLoss, bear to "OTE 1.00 SL"),
+                Triple("ote_ent", ote.entryPrice, ROYAL_BLUE to "OTE Entry"),
+                Triple("ote_t1", ote.target1, bull to "OTE T1"),
+                Triple("ote_t2", ote.target2, bull to "OTE T2")
+            ).forEach { (id, price, colorTitle) ->
+                if (price.isFinite()) {
+                    priceLines += ChartPriceLineSpec(
+                        id = id,
+                        price = price,
+                        colorHex = colorTitle.first,
+                        title = colorTitle.second,
+                        lineStyle = if (id == "ote_705" || id == "ote_ent") LINE_STYLE_SOLID else LINE_STYLE_DASHED,
+                        lineWidth = if (id == "ote_705" || id == "ote_ent") 2 else 1
+                    )
                 }
             }
         }

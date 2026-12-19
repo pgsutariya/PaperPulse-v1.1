@@ -37,8 +37,12 @@ import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderPlacementRequest
 import com.example.domain.model.OrderSide
 import com.example.domain.strategy.PreTradeRiskGate
+import com.example.domain.strategy.RiskGuardrailEvaluator
+import com.example.domain.strategy.RiskGuardrailStatus
 import com.example.domain.strategy.TraderRules
 import com.example.domain.model.OrderType
+import com.example.domain.model.CustomSquareOffConfig
+import com.example.domain.model.PaperBook
 import com.example.domain.model.ProductType
 import com.example.domain.model.RiskInputMode
 import com.example.domain.model.TrailMode
@@ -101,6 +105,9 @@ data class OrderTicketDraft(
     val signalTargetEntryPrice: BigDecimal? = null,
     val priceAwareGuardEnabled: Boolean = true,
     val slippageTolerancePercent: Double = PriceAwareExecutionService.DEFAULT_SLIPPAGE_TOLERANCE_PERCENT,
+    val strategyTag: String? = null,
+    val bookId: String = PaperBook.MAIN.id,
+    val scheduledDelayMinutes: Int? = null,
     val initializedDefaults: Boolean = false
 )
 
@@ -135,7 +142,9 @@ data class InstrumentDetailUiState(
     val presetSavedFeedback: String? = null,
     val patternZones: List<PatternZone> = emptyList(),
     val exoticChartType: ExoticChartType = ExoticChartType.CANDLES,
-    val barReplay: BarReplayState = BarReplayState()
+    val barReplay: BarReplayState = BarReplayState(),
+    val riskGuardrailStatus: RiskGuardrailStatus? = null,
+    val customSquareOffConfig: CustomSquareOffConfig = CustomSquareOffConfig.DEFAULT
 )
 
 sealed interface DetailEvent {
@@ -186,8 +195,13 @@ class InstrumentDetailViewModel @Inject constructor(
 
     private val aiCombinedFlow = combine(
         _aiAuditState,
-        aiMarketRepository.connectionStatus
-    ) { audit, status -> audit to status }
+        aiMarketRepository.connectionStatus,
+        prefsRepository.riskGuardrailConfigFlow,
+        tradingRepository.journalEntries,
+        prefsRepository.customSquareOffConfigFlow
+    ) { audit, status, guardCfg, journalEntries, sqOff ->
+        Quintuple(audit, status, guardCfg, journalEntries, sqOff)
+    }
 
     private val chartRenderFlow = combine(
         _chartData,
@@ -258,7 +272,7 @@ class InstrumentDetailViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val health = values[5] as Quadruple<Map<MarketSegment, SegmentFeedStatus>, Boolean, String, List<SignalUiItem>>
         @Suppress("UNCHECKED_CAST")
-        val aiPair = values[6] as Pair<AiUiState<AiSignalSecondOpinion>, AiConnectionStatus>
+        val aiPair = values[6] as Quintuple<AiUiState<AiSignalSecondOpinion>, AiConnectionStatus, com.example.domain.strategy.RiskGuardrailConfig, List<com.example.domain.model.TradeJournalEntry>, CustomSquareOffConfig>
         @Suppress("UNCHECKED_CAST")
         val feedback = values[7] as Pair<String, Boolean>?
         val chartBundle = values[8] as DetailChartUiBundle
@@ -303,6 +317,7 @@ class InstrumentDetailViewModel @Inject constructor(
                     targetValueText = preTarget ?: it.targetValueText,
                     signalTargetEntryPrice = preEntryDecimal,
                     priceAwareGuardEnabled = preEntryDecimal != null || it.priceAwareGuardEnabled,
+                    strategyTag = route.prefillStrategyTag?.trim()?.trimStart('#')?.takeIf { t -> t.isNotEmpty() } ?: it.strategyTag,
                     initializedDefaults = true
                 )
             }
@@ -331,6 +346,14 @@ class InstrumentDetailViewModel @Inject constructor(
         } else {
             null
         }
+        val guardrailStatus = if (inst != null && account != null) {
+            RiskGuardrailEvaluator.evaluate(
+                config = aiPair.third,
+                accountState = account,
+                journalEntries = aiPair.fourth,
+                isUsdBook = inst.segment.isUsdDenominated
+            )
+        } else null
         InstrumentDetailUiState(
             instrument = inst,
             accountState = account,
@@ -358,7 +381,9 @@ class InstrumentDetailViewModel @Inject constructor(
             presetSavedFeedback = chartBundle.presetSavedFeedback,
             patternZones = chartBundle.patternZones,
             exoticChartType = chartBundle.exoticChartType,
-            barReplay = chartBundle.barReplay
+            barReplay = chartBundle.barReplay,
+            riskGuardrailStatus = guardrailStatus,
+            customSquareOffConfig = aiPair.fifth
         )
     }.stateIn(
         scope = viewModelScope,
@@ -367,6 +392,10 @@ class InstrumentDetailViewModel @Inject constructor(
     )
 
     init {
+        viewModelScope.launch {
+            val activeBook = prefsRepository.activePaperBookFlow.first()
+            _draft.update { if (it.bookId == PaperBook.MAIN.id) it.copy(bookId = activeBook.id) else it }
+        }
         viewModelScope.launch {
             val existing = marketDataRepository.observeInstrument(symbol).first()
             if (existing == null) {
@@ -795,7 +824,8 @@ class InstrumentDetailViewModel @Inject constructor(
                 slValueText = signal.stopLoss.toPlainString(),
                 targetEnabled = true,
                 targetMode = RiskInputMode.PRICE,
-                targetValueText = target.toPlainString()
+                targetValueText = target.toPlainString(),
+                strategyTag = signal.strategy.shortLabel
             )
         }
         _events.tryEmit(DetailEvent.ShowMessage("Applied ${signal.strategy.shortLabel} signal @ Entry ${RiskMath.formatPrice(signal.entryPrice, signal.segment)} — Price-Aware Guard active"))
@@ -1008,6 +1038,15 @@ class InstrumentDetailViewModel @Inject constructor(
     fun setValidityType(type: ValidityType) = _draft.update { it.copy(validityType = type) }
     fun updateGttDays(text: String) = _draft.update { it.copy(gttDaysText = text.filter { ch -> ch.isDigit() }) }
     fun updateGtdDateMillis(millis: Long) = _draft.update { it.copy(gtdDateMillis = millis) }
+    fun setOrderBook(book: PaperBook) {
+        _orderFeedback.value = null
+        _draft.update { it.copy(bookId = book.id) }
+        viewModelScope.launch { prefsRepository.updateActivePaperBook(book) }
+    }
+    fun setScheduledDelayMinutes(minutes: Int?) {
+        _orderFeedback.value = null
+        _draft.update { it.copy(scheduledDelayMinutes = minutes) }
+    }
 
     fun nudgePrice(percentDelta: BigDecimal) {
         val targetSymbol = uiState.value.instrument?.symbol ?: symbol
@@ -1115,7 +1154,11 @@ class InstrumentDetailViewModel @Inject constructor(
 
         val finalOrderType = previewPlan?.effectiveOrderType ?: d.orderType
         val finalLimit = previewPlan?.effectiveLimitPrice ?: bracketLimit
-        val isImmediateFill = finalOrderType == OrderType.MARKET || (finalOrderType == OrderType.BRACKET && finalLimit == null)
+        val scheduledAtMillis = d.scheduledDelayMinutes?.takeIf { it > 0 }?.let { mins ->
+            System.currentTimeMillis() + mins * 60_000L
+        }
+        val isImmediateFill = (scheduledAtMillis == null) &&
+            (finalOrderType == OrderType.MARKET || (finalOrderType == OrderType.BRACKET && finalLimit == null))
 
         viewModelScope.launch {
             _orderFeedback.value = null
@@ -1147,7 +1190,10 @@ class InstrumentDetailViewModel @Inject constructor(
                         gtdDateMillis = d.gtdDateMillis,
                         targetEntryPrice = d.signalTargetEntryPrice,
                         slippageTolerancePercent = d.slippageTolerancePercent,
-                        priceAwareGuardEnabled = usePriceAwareGuard
+                        priceAwareGuardEnabled = usePriceAwareGuard,
+                        strategyTag = d.strategyTag,
+                        bookId = d.bookId,
+                        scheduledActivationMillis = scheduledAtMillis
                     )
                 )
                 result.onSuccess { msg ->
@@ -1198,5 +1244,13 @@ class InstrumentDetailViewModel @Inject constructor(
         val second: B,
         val third: C,
         val fourth: D
+    )
+
+    private data class Quintuple<A, B, C, D, E>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+        val fifth: E
     )
 }

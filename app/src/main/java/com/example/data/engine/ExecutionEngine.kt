@@ -14,6 +14,7 @@ import com.example.data.repository.TradingPreferencesRepository
 import com.example.domain.audio.AudioCueEvent
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
+import com.example.domain.model.CustomSquareOffConfig
 import com.example.domain.model.ExitReason
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderSide
@@ -104,6 +105,9 @@ class ExecutionEngine private constructor(
     private var cachedConfig: TradingConfig? = null
 
     @Volatile
+    private var cachedCustomSquareOff: CustomSquareOffConfig = CustomSquareOffConfig.DEFAULT
+
+    @Volatile
     private var activeOrderSymbols: Set<String> = emptySet()
 
     @Volatile
@@ -132,6 +136,18 @@ class ExecutionEngine private constructor(
                 throw ce
             } catch (t: Throwable) {
                 android.util.Log.w("ExecutionEngine", "configFlow collector stopped", t)
+            }
+        }
+
+        appScope.launch(Dispatchers.IO) {
+            try {
+                prefsRepository.customSquareOffConfigFlow.collect { sq ->
+                    cachedCustomSquareOff = sq
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                android.util.Log.w("ExecutionEngine", "customSquareOffConfigFlow collector stopped", t)
             }
         }
 
@@ -278,7 +294,9 @@ class ExecutionEngine private constructor(
                                     statusReason = if (current.isTslEnabled) "Trailing SL Armed" else "Protective SL",
                                     createdAtMillis = nowMillis,
                                     updatedAtMillis = nowMillis,
-                                    lotSize = current.lotSize
+                                    lotSize = current.lotSize,
+                                    strategyTag = current.strategyTag,
+                                    bookId = current.bookId
                                 )
                             )
                             slOrderId = restoredId
@@ -326,7 +344,9 @@ class ExecutionEngine private constructor(
                                     statusReason = if (current.isTrailingTargetEnabled) "Trailing Target Armed" else "Target Order",
                                     createdAtMillis = nowMillis,
                                     updatedAtMillis = nowMillis,
-                                    lotSize = current.lotSize
+                                    lotSize = current.lotSize,
+                                    strategyTag = current.strategyTag,
+                                    bookId = current.bookId
                                 )
                             )
                             targetOrderId = restoredId
@@ -434,6 +454,8 @@ class ExecutionEngine private constructor(
         config: TradingConfig,
         nowMillis: Long
     ) {
+        val scheduledAt = order.scheduledActivationMillis
+        if (scheduledAt != null && nowMillis < scheduledAt) return
         if (!shouldFillPendingEntry(order, ltp)) return
         val isBuy = order.side == OrderSide.BUY
         val execPrice = when (order.orderType) {
@@ -469,10 +491,11 @@ class ExecutionEngine private constructor(
             val config = cachedConfig ?: prefsRepository.getConfig()
             expireOrdersForTime(nowMillis)
 
+            val customSquareOff = cachedCustomSquareOff
             val openPositions = positionDao.getAllOnce()
             for (pos in openPositions) {
                 if (pos.productType == ProductType.INTRADAY &&
-                    MarketClock.isIntradaySquareOffTime(pos.segment, pos.instrumentType, nowMillis)
+                    MarketClock.isIntradaySquareOffTime(pos.segment, pos.instrumentType, nowMillis, customSquareOff)
                 ) {
                     val ltp = instrumentDao.getBySymbol(pos.symbol)?.ltp ?: pos.averageEntryPrice
                     ledgerService.closePosition(
@@ -483,7 +506,7 @@ class ExecutionEngine private constructor(
                         config = config,
                         nowMillis = nowMillis
                     )
-                    val sqTime = MarketClock.intradaySquareOffLabel(pos.segment, pos.instrumentType)
+                    val sqTime = MarketClock.intradaySquareOffLabel(pos.segment, pos.instrumentType, customSquareOff)
                     val msg = "$sqTime auto square-off: ${pos.symbol} (${RiskMath.formatQtyWithLots(pos.quantity, pos.lotSize)})"
                     _engineEvents.tryEmit(msg)
                     notificationManager?.notifyTradeActivity(
@@ -501,13 +524,13 @@ class ExecutionEngine private constructor(
             for (order in pendingOrders) {
                 if (order.legRole == "SL" || order.legRole == "TARGET") continue
                 if (order.validityType == ValidityType.DAY &&
-                    MarketClock.isIntradaySquareOffTime(order.segment, order.instrumentType, nowMillis)
+                    MarketClock.isIntradaySquareOffTime(order.segment, order.instrumentType, nowMillis, customSquareOff)
                 ) {
                     orderDao.upsert(
                         order.copy(
                             status = OrderStatus.CANCELLED,
                             validityState = ValidityState.EXPIRED,
-                            statusReason = "Session close auto-cancel (${MarketClock.intradaySquareOffLabel(order.segment, order.instrumentType)})",
+                            statusReason = "Session close auto-cancel (${MarketClock.intradaySquareOffLabel(order.segment, order.instrumentType, customSquareOff)})",
                             updatedAtMillis = nowMillis
                         )
                     )

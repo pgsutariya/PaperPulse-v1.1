@@ -9,10 +9,17 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.audio.AudioCueSettings
 import com.example.domain.chart.ChartIndicatorPreset
+import com.example.domain.model.ChallengeBookConfig
+import com.example.domain.model.CustomSquareOffConfig
 import com.example.domain.model.FeedSourceType
+import com.example.domain.model.PaperBook
 import com.example.domain.model.TradingConfig
 import com.example.domain.notifications.NotificationPreferences
+import com.example.domain.analysis.BreadthFilterConfig
+import com.example.domain.analysis.VrpSignalFilterConfig
 import com.example.domain.signal.RsiScannerFilterConfig
+import com.example.domain.strategy.AutoPaperTradeConfig
+import com.example.domain.strategy.RiskGuardrailConfig
 import com.example.domain.strategy.WorkbenchState
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -55,6 +62,15 @@ class TradingPreferencesRepository @Inject constructor(
         val AUDIO_CUE_SETTINGS = stringPreferencesKey("audio_cue_settings")
         val RSI_SCANNER_FILTER = stringPreferencesKey("rsi_scanner_filter")
         val NOTIFICATION_PREFERENCES = stringPreferencesKey("notification_preferences")
+        val RISK_GUARDRAILS = stringPreferencesKey("risk_guardrails")
+        val AUTO_PAPER_TRADE = stringPreferencesKey("auto_paper_trade")
+        val STRICT_MTF_CONFLUENCE = booleanPreferencesKey("strict_mtf_confluence")
+        val ACTIVE_PAPER_BOOK = stringPreferencesKey("active_paper_book")
+        val CHALLENGE_BOOK_CONFIG = stringPreferencesKey("challenge_book_config")
+        val CUSTOM_SQUARE_OFF = stringPreferencesKey("custom_square_off")
+        val AUTO_CLOUD_SYNC = booleanPreferencesKey("auto_cloud_sync")
+        val VRP_SIGNAL_FILTER = stringPreferencesKey("vrp_signal_filter")
+        val BREADTH_FILTER_CONFIG = stringPreferencesKey("breadth_filter_config")
     }
 
     // Lenient on decode so a blob written by an older build - or a half-written one -
@@ -253,6 +269,147 @@ class TradingPreferencesRepository @Inject constructor(
 
     suspend fun resetNotificationPreferences() {
         updateNotificationPreferences(NotificationPreferences.DEFAULT)
+    }
+
+    val riskGuardrailConfigFlow: Flow<RiskGuardrailConfig> = context.dataStore.data.map { prefs ->
+        prefs[Keys.RISK_GUARDRAILS]
+            ?.let { raw ->
+                runCatching {
+                    workbenchJson.decodeFromString(RiskGuardrailConfig.serializer(), raw)
+                }.getOrNull()?.sanitized()
+            }
+            ?: RiskGuardrailConfig.DEFAULT
+    }
+
+    suspend fun getRiskGuardrailConfig(): RiskGuardrailConfig = riskGuardrailConfigFlow.first()
+
+    suspend fun updateRiskGuardrailConfig(config: RiskGuardrailConfig) {
+        val clean = config.sanitized()
+        val encoded = workbenchJson.encodeToString(RiskGuardrailConfig.serializer(), clean)
+        context.dataStore.edit { it[Keys.RISK_GUARDRAILS] = encoded }
+    }
+
+    suspend fun grantRiskGuardrailOverride(durationMinutes: Int = 15, nowMillis: Long = System.currentTimeMillis()) {
+        val current = getRiskGuardrailConfig()
+        val expiry = nowMillis + durationMinutes.coerceIn(5, 120) * 60_000L
+        updateRiskGuardrailConfig(current.copy(overrideUntilMillis = expiry))
+    }
+
+    suspend fun clearRiskGuardrailOverride() {
+        val current = getRiskGuardrailConfig()
+        updateRiskGuardrailConfig(current.copy(overrideUntilMillis = null))
+    }
+
+    val autoPaperTradeConfigFlow: Flow<AutoPaperTradeConfig> = context.dataStore.data.map { prefs ->
+        prefs[Keys.AUTO_PAPER_TRADE]
+            ?.let { raw ->
+                runCatching {
+                    workbenchJson.decodeFromString(AutoPaperTradeConfig.serializer(), raw)
+                }.getOrNull()?.sanitized()
+            }
+            ?: AutoPaperTradeConfig.DEFAULT
+    }
+
+    suspend fun getAutoPaperTradeConfig(): AutoPaperTradeConfig = autoPaperTradeConfigFlow.first()
+
+    suspend fun updateAutoPaperTradeConfig(config: AutoPaperTradeConfig) {
+        val clean = config.sanitized()
+        val encoded = workbenchJson.encodeToString(AutoPaperTradeConfig.serializer(), clean)
+        context.dataStore.edit { it[Keys.AUTO_PAPER_TRADE] = encoded }
+    }
+
+    val strictMtfConfluenceFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.STRICT_MTF_CONFLUENCE] ?: false
+    }
+
+    suspend fun updateStrictMtfConfluence(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.STRICT_MTF_CONFLUENCE] = enabled }
+    }
+
+    val vrpSignalFilterConfigFlow: Flow<VrpSignalFilterConfig> = context.dataStore.data.map { prefs ->
+        prefs[Keys.VRP_SIGNAL_FILTER]
+            ?.let { raw ->
+                runCatching {
+                    workbenchJson.decodeFromString(VrpSignalFilterConfig.serializer(), raw)
+                }.getOrNull()?.sanitized()
+            }
+            ?: VrpSignalFilterConfig.DEFAULT
+    }
+
+    suspend fun getVrpSignalFilterConfig(): VrpSignalFilterConfig = vrpSignalFilterConfigFlow.first()
+
+    suspend fun updateVrpSignalFilterConfig(config: VrpSignalFilterConfig) {
+        val clean = config.sanitized()
+        val encoded = workbenchJson.encodeToString(VrpSignalFilterConfig.serializer(), clean)
+        context.dataStore.edit { it[Keys.VRP_SIGNAL_FILTER] = encoded }
+    }
+
+    val breadthFilterConfigFlow: Flow<BreadthFilterConfig> = context.dataStore.data.map { prefs ->
+        prefs[Keys.BREADTH_FILTER_CONFIG]
+            ?.let { raw ->
+                runCatching {
+                    workbenchJson.decodeFromString(BreadthFilterConfig.serializer(), raw)
+                }.getOrNull()?.sanitized()
+            }
+            ?: BreadthFilterConfig.DEFAULT
+    }
+
+    suspend fun getBreadthFilterConfig(): BreadthFilterConfig = breadthFilterConfigFlow.first()
+
+    suspend fun updateBreadthFilterConfig(config: BreadthFilterConfig) {
+        val clean = config.sanitized()
+        val encoded = workbenchJson.encodeToString(BreadthFilterConfig.serializer(), clean)
+        context.dataStore.edit { it[Keys.BREADTH_FILTER_CONFIG] = encoded }
+    }
+
+    val activePaperBookFlow: Flow<PaperBook> = context.dataStore.data.map { prefs ->
+        PaperBook.fromId(prefs[Keys.ACTIVE_PAPER_BOOK])
+    }
+
+    suspend fun updateActivePaperBook(book: PaperBook) {
+        context.dataStore.edit { it[Keys.ACTIVE_PAPER_BOOK] = book.id }
+    }
+
+    val challengeBookConfigFlow: Flow<ChallengeBookConfig> = context.dataStore.data.map { prefs ->
+        prefs[Keys.CHALLENGE_BOOK_CONFIG]
+            ?.let { raw ->
+                runCatching {
+                    workbenchJson.decodeFromString(ChallengeBookConfig.serializer(), raw)
+                }.getOrNull()?.sanitized()
+            }
+            ?: ChallengeBookConfig.DEFAULT
+    }
+
+    suspend fun updateChallengeBookConfig(config: ChallengeBookConfig) {
+        val clean = config.sanitized()
+        val encoded = workbenchJson.encodeToString(ChallengeBookConfig.serializer(), clean)
+        context.dataStore.edit { it[Keys.CHALLENGE_BOOK_CONFIG] = encoded }
+    }
+
+    val customSquareOffConfigFlow: Flow<CustomSquareOffConfig> = context.dataStore.data.map { prefs ->
+        prefs[Keys.CUSTOM_SQUARE_OFF]
+            ?.let { raw ->
+                runCatching {
+                    workbenchJson.decodeFromString(CustomSquareOffConfig.serializer(), raw)
+                }.getOrNull()?.sanitized()
+            }
+            ?: CustomSquareOffConfig.DEFAULT
+    }
+
+    suspend fun getCustomSquareOffConfig(): CustomSquareOffConfig = customSquareOffConfigFlow.first()
+
+    suspend fun updateCustomSquareOffConfig(config: CustomSquareOffConfig) {
+        val clean = config.sanitized()
+        val encoded = workbenchJson.encodeToString(CustomSquareOffConfig.serializer(), clean)
+        context.dataStore.edit { it[Keys.CUSTOM_SQUARE_OFF] = encoded }
+    }
+
+    val autoCloudSyncEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.AUTO_CLOUD_SYNC] ?: true
+    }
+
+    suspend fun updateAutoCloudSyncEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_CLOUD_SYNC] = enabled }
     }
 
     suspend fun getConfig(): TradingConfig = configFlow.first()

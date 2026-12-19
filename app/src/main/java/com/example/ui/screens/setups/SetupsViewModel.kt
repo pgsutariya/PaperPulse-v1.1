@@ -40,6 +40,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -213,6 +215,7 @@ class SetupsViewModel @Inject constructor(
 
     private val controlState = MutableStateFlow(SetupsControlState())
     private val promotedBreakEvenIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val trailGuard = com.example.domain.score.SetupTrailGuard()
     private val ensuredUnderlyings = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     init {
@@ -243,6 +246,9 @@ class SetupsViewModel @Inject constructor(
         val quotesMap = instruments.associateBy { it.symbol.uppercase(Locale.US) }
         // Keep Data Dash strictly scoped to purely option-chain-generated setups across all 5 tiers.
         val rawChainOpen = open.filter { ChainSetupScope.isChainSetup(it) }
+        val openChainIds = rawChainOpen.mapTo(HashSet(rawChainOpen.size)) { it.id }
+        if (promotedBreakEvenIds.isNotEmpty()) promotedBreakEvenIds.retainAll(openChainIds)
+        trailGuard.retainOpenIds(openChainIds)
         // Promote active SWING / TRADE setups to cost-to-cost at 50%, and trail post-T1 stops 0.5R behind best price.
         for (rawSetup in rawChainOpen) {
             val displaySymbol = ChainSetupScope.displaySymbol(rawSetup.symbol)
@@ -255,10 +261,14 @@ class SetupsViewModel @Inject constructor(
                 rawSetup.direction * (livePrice - rawSetup.target1) >= 0.0
             if (rawSetup.status == SetupStatus.AT_T1 || rawSetup.status == SetupStatus.AT_T2 || pastT1WhileActive) {
                 val trailed = SetupTracker.trailedStopAfterT1(rawSetup, livePrice)
-                if (rawSetup.direction * (trailed - rawSetup.stop) > 1e-6) {
+                if (trailGuard.tryAcquireTrail(rawSetup, trailed)) {
                     viewModelScope.launch(Dispatchers.IO) {
-                        runCatching {
+                        var ok = false
+                        try {
                             setupTracker.trailStopAfterT1IfEligible(rawSetup, livePrice)
+                            ok = true
+                        } finally {
+                            trailGuard.finishTrail(rawSetup.id, succeeded = ok)
                         }
                     }
                 }
@@ -350,7 +360,7 @@ class SetupsViewModel @Inject constructor(
             notificationPreferences = notifPrefs,
             isLoaded = true
         )
-    }.stateIn(
+    }.conflate().flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = SetupsUiState()
