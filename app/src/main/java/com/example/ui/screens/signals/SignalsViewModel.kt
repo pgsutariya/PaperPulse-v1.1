@@ -224,7 +224,10 @@ data class SignalsUiState(
     val vrpScanner: VrpScannerUiState = VrpScannerUiState(),
     val breadthFilterConfig: BreadthFilterConfig = BreadthFilterConfig.DEFAULT,
     val breadthFilteredOutCount: Int = 0,
-    val breadthBadgeByKey: Map<String, BreadthConfluenceBadge> = emptyMap()
+    val breadthBadgeByKey: Map<String, BreadthConfluenceBadge> = emptyMap(),
+    val cavemanFilterEnabled: Boolean = false,
+    val cavemanFilteredOutCount: Int = 0,
+    val cavemanGateByKey: Map<String, com.example.domain.caveman.CavemanGateResult> = emptyMap()
 )
 
 @HiltViewModel
@@ -781,7 +784,8 @@ class SignalsViewModel @Inject constructor(
         _vrpScannerState,
         prefsRepository.breadthFilterConfigFlow,
         marketIntelligenceRepository.stocks,
-        marketIntelligenceRepository.globalMarkets
+        marketIntelligenceRepository.globalMarkets,
+        prefsRepository.cavemanGateFilterEnabledFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         DisciplineAndAutoBundle(
@@ -798,7 +802,8 @@ class SignalsViewModel @Inject constructor(
             vrpScanner = values[10] as VrpScannerUiState,
             breadthFilterConfig = values[11] as BreadthFilterConfig,
             nseStocks = values[12] as List<com.example.domain.market.StockMarketSnapshot>,
-            globalQuotes = values[13] as List<com.example.domain.market.GlobalMarketQuote>
+            globalQuotes = values[13] as List<com.example.domain.market.GlobalMarketQuote>,
+            cavemanFilterEnabled = values[14] as Boolean
         )
     }
 
@@ -911,6 +916,8 @@ class SignalsViewModel @Inject constructor(
         val quickQtyMap = HashMap<String, Int>()
         val riskPct = disciplineBundle.riskGuardrailConfig.riskPerTradePercent
         val vrpCfg = disciplineBundle.vrpFilterConfig
+        val cavemanGateMap = HashMap<String, com.example.domain.caveman.CavemanGateResult>()
+        val cavemanEnabled = disciplineBundle.cavemanFilterEnabled
         val breadthCfg = disciplineBundle.breadthFilterConfig
         val breadthBundle = BreadthSnapshotBuilder.build(
             instruments = liveInstruments,
@@ -955,6 +962,21 @@ class SignalsViewModel @Inject constructor(
                 entry = sig.entryPrice.toDouble(),
                 stopLoss = sig.stopLoss.toDouble(),
                 lotSize = inst?.lotSize ?: 1
+            )
+            val gateQty = quickQtyMap["signal:${sig.id}"] ?: 0
+            cavemanGateMap["signal:${sig.id}"] = com.example.domain.caveman.CavemanTradingEngine.evaluateGate(
+                isLong = sig.direction == SignalDirection.LONG,
+                segment = sig.segment,
+                entryPrice = sig.entryPrice.toDouble(),
+                stopLossPrice = sig.stopLoss.toDouble(),
+                targetPrice = sig.target1.toDouble(),
+                quantity = gateQty,
+                capital = capital,
+                candles = vrpCandles,
+                reasons = sig.reasons,
+                mtfResult = mtf,
+                breadthBadge = breadthBadgeMap["signal:${sig.id}"],
+                isOption = sig.instrumentType == InstrumentType.OPTIONS
             )
         }
         setupsBundle.setups.forEach { setup ->
@@ -1019,10 +1041,20 @@ class SignalsViewModel @Inject constructor(
         } else {
             0
         }
-        val filteredSignals = if (breadthCfg.enabled && filters.tab != SignalsTab.SAVED) {
+        val afterBreadthSignals = if (breadthCfg.enabled && filters.tab != SignalsTab.SAVED) {
             afterVrpSignals.filter { breadthBadgeMap["signal:${it.signal.id}"]?.passesFilter != false }
         } else {
             afterVrpSignals
+        }
+        val cavemanFilteredOutCount = if (cavemanEnabled && filters.tab != SignalsTab.SAVED) {
+            afterBreadthSignals.count { (cavemanGateMap["signal:${it.signal.id}"]?.passedCount ?: 0) < 6 }
+        } else {
+            0
+        }
+        val filteredSignals = if (cavemanEnabled && filters.tab != SignalsTab.SAVED) {
+            afterBreadthSignals.filter { (cavemanGateMap["signal:${it.signal.id}"]?.passedCount ?: 0) >= 6 }
+        } else {
+            afterBreadthSignals
         }
         val displayedPatternSetups = setupsBundle.setups.filter { setup ->
             val mtfOk = !disciplineBundle.strictMtfConfluence || mtfMap["setup:${setup.id}"]?.status == MtfConfluenceStatus.ALIGNED
@@ -1210,7 +1242,10 @@ class SignalsViewModel @Inject constructor(
             ),
             breadthFilterConfig = breadthCfg,
             breadthFilteredOutCount = breadthFilteredOutCount,
-            breadthBadgeByKey = breadthBadgeMap
+            breadthBadgeByKey = breadthBadgeMap,
+            cavemanFilterEnabled = cavemanEnabled,
+            cavemanFilteredOutCount = cavemanFilteredOutCount,
+            cavemanGateByKey = cavemanGateMap
         )
     }.conflate().flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
@@ -1583,6 +1618,16 @@ class SignalsViewModel @Inject constructor(
             _messages.tryEmit(
                 if (enabled) "Breadth/Driver Gate ON (narrow traps & BTC-only rallies gated)"
                 else "Breadth/Driver Gate OFF"
+            )
+        }
+    }
+
+    fun toggleCavemanGateFilter(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.updateCavemanGateFilterEnabled(enabled)
+            _messages.tryEmit(
+                if (enabled) "Caveman Gate ON (showing setups passing ≥ 6/7 rules)"
+                else "Caveman Gate OFF"
             )
         }
     }
@@ -2593,7 +2638,8 @@ class SignalsViewModel @Inject constructor(
         val vrpScanner: VrpScannerUiState = VrpScannerUiState(),
         val breadthFilterConfig: BreadthFilterConfig = BreadthFilterConfig.DEFAULT,
         val nseStocks: List<com.example.domain.market.StockMarketSnapshot> = emptyList(),
-        val globalQuotes: List<com.example.domain.market.GlobalMarketQuote> = emptyList()
+        val globalQuotes: List<com.example.domain.market.GlobalMarketQuote> = emptyList(),
+        val cavemanFilterEnabled: Boolean = false
     )
 
     private data class CachedAstroCalendarBase(

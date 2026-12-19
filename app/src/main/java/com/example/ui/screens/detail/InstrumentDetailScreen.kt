@@ -1024,6 +1024,57 @@ fun InstrumentDetailScreen(
                 }
             }
 
+            // 4b. Caveman 1% Shiny Rock Position Sizer & 7/7 Pre-Trade Gate
+            val cavemanIsOption = inst.type == com.example.domain.model.InstrumentType.OPTIONS
+            val cavemanEquity = state.accountState?.let {
+                if (inst.segment.isUsdDenominated) it.cryptoVirtualCapital.add(it.cryptoRealisedPnl)
+                else it.virtualCapital.add(it.realisedPnl)
+            } ?: BigDecimal("1000000.00")
+            val cavemanMargin = state.accountState?.let {
+                if (inst.segment.isUsdDenominated) it.cryptoAvailableMargin
+                else it.availableMargin
+            }
+            val cavemanEntry = ticketRiskSummary?.plannedEntryPrice ?: inst.ltp
+            val cavemanQty = draft.quantityText.toIntOrNull() ?: 0
+            val cavemanGate = remember(
+                draft.side,
+                inst.segment,
+                cavemanEntry,
+                ticketRiskSummary?.stopLossPrice,
+                ticketRiskSummary?.targetPrice,
+                cavemanQty,
+                cavemanEquity,
+                state.chartCandles,
+                cavemanIsOption
+            ) {
+                com.example.domain.caveman.CavemanTradingEngine.evaluateGate(
+                    isLong = draft.side == OrderSide.BUY,
+                    segment = inst.segment,
+                    entryPrice = cavemanEntry.toDouble(),
+                    stopLossPrice = ticketRiskSummary?.stopLossPrice?.toDouble(),
+                    targetPrice = ticketRiskSummary?.targetPrice?.toDouble(),
+                    quantity = cavemanQty,
+                    capital = cavemanEquity.toDouble(),
+                    candles = state.chartCandles,
+                    isOption = cavemanIsOption
+                )
+            }
+            com.example.ui.components.ShinyRockPositionSizerCard(
+                capital = cavemanEquity,
+                currencySymbol = inst.segment.currencySymbol,
+                entryPrice = cavemanEntry,
+                stopLossPrice = ticketRiskSummary?.stopLossPrice,
+                lotSize = inst.lotSize,
+                isOption = cavemanIsOption,
+                availableMargin = cavemanMargin,
+                onApplyQty = { recommended -> viewModel.updateQuantity(recommended.toString()) }
+            )
+            com.example.ui.components.CavemanGateCard(
+                gate = cavemanGate,
+                initiallyExpanded = false,
+                testTagPrefix = "order_ticket_caveman_gate"
+            )
+
             // 5. Trade Validity Card (DAY / GTT / GTD)
             Surface(
                 shape = RoundedCornerShape(16.dp),

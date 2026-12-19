@@ -111,7 +111,19 @@ data class JournalUiState(
     val filteredNewsArticles: List<MarketNewsArticle> = emptyList(),
     val guardrailConfig: RiskGuardrailConfig = RiskGuardrailConfig.DEFAULT,
     val indiaGuardrailStatus: RiskGuardrailStatus = RiskGuardrailStatus(),
-    val cryptoGuardrailStatus: RiskGuardrailStatus = RiskGuardrailStatus()
+    val cryptoGuardrailStatus: RiskGuardrailStatus = RiskGuardrailStatus(),
+    val dailyTribeCheck: com.example.domain.caveman.DailyTribeCheck = com.example.domain.caveman.DailyTribeCheck(dateIst = ""),
+    val dailyLossLockStatus: com.example.domain.caveman.DailyLossLockStatus = com.example.domain.caveman.DailyLossLockStatus(
+        dateIst = "",
+        maxLossLimitAmount = 0.0,
+        todayNetPnl = 0.0,
+        lossUsedPct = 0.0,
+        isLocked = false,
+        mentalScoreOk = true,
+        hasDangerNews = false,
+        headline = "Clear to hunt"
+    ),
+    val cavePaintingNotes: Map<String, com.example.domain.caveman.CavePaintingTradeNote> = emptyMap()
 )
 
 @HiltViewModel
@@ -159,8 +171,9 @@ class JournalViewModel @Inject constructor(
 
     private val bookAuxFlow = combine(
         _selectedBookFilter,
-        prefsRepository.challengeBookConfigFlow
-    ) { bookFilter, challengeCfg -> bookFilter to challengeCfg }
+        prefsRepository.challengeBookConfigFlow,
+        prefsRepository.cavemanJournalStoreFlow
+    ) { bookFilter, challengeCfg, cavemanStore -> Triple(bookFilter, challengeCfg, cavemanStore) }
 
     private val aiAndFilterFlow = combine(
         aiFlow,
@@ -168,7 +181,7 @@ class JournalViewModel @Inject constructor(
         newsFilterFlow,
         prefsRepository.riskGuardrailConfigFlow,
         bookAuxFlow
-    ) { aiList, tagFilter, newsAux, guardrailCfg, bookPair ->
+    ) { aiList, tagFilter, newsAux, guardrailCfg, bookTriple ->
         @Suppress("UNCHECKED_CAST")
         AuxJournalState(
             coachState = aiList[0] as AiUiState<String>,
@@ -181,8 +194,9 @@ class JournalViewModel @Inject constructor(
             watchlistNewsOnly = newsAux.watchlistNewsOnly,
             selectedNewsSymbol = newsAux.selectedNewsSymbol,
             guardrailConfig = guardrailCfg,
-            selectedBookFilter = bookPair.first,
-            challengeConfig = bookPair.second
+            selectedBookFilter = bookTriple.first,
+            challengeConfig = bookTriple.second,
+            cavemanStore = bookTriple.third
         )
     }
 
@@ -359,11 +373,25 @@ class JournalViewModel @Inject constructor(
             nowMillis = nowMillis
         )
 
-            val todayIst = MarketClock.currentIstDate()
-            val todayCount = entries.count { entry ->
-                Instant.ofEpochMilli(entry.closedAtMillis).atZone(MarketClock.IST_ZONE).toLocalDate() == todayIst
-            }
-            JournalUiState(
+        val todayIst = MarketClock.currentIstDate()
+        val todayCount = entries.count { entry ->
+            Instant.ofEpochMilli(entry.closedAtMillis).atZone(MarketClock.IST_ZONE).toLocalDate() == todayIst
+        }
+        val todayIstDate = todayIst.toString()
+        val todayTribeCheck = aux.cavemanStore.dailyChecks[todayIstDate]
+            ?: com.example.domain.caveman.DailyTribeCheck(dateIst = todayIstDate)
+        val todayIndiaNetPnl = entries
+            .filter { !it.segment.isUsdDenominated && Instant.ofEpochMilli(it.closedAtMillis).atZone(MarketClock.IST_ZONE).toLocalDate() == todayIst }
+            .fold(BigDecimal.ZERO) { acc, e -> acc.add(e.netPnl) }
+            .toDouble()
+        val indiaEquityAmt = account.virtualCapital.add(account.realisedPnl).toDouble()
+        val dailyLockStatus = com.example.domain.caveman.CavemanTradingEngine.evaluateDailyLossLock(
+            dateIst = todayIstDate,
+            todayNetPnl = todayIndiaNetPnl,
+            capital = indiaEquityAmt,
+            tribeCheck = todayTribeCheck
+        )
+        JournalUiState(
             entries = entries,
             filteredEntries = filteredEntries,
             selectedBookFilter = aux.selectedBookFilter,
@@ -413,7 +441,10 @@ class JournalViewModel @Inject constructor(
             filteredNewsArticles = filteredNews,
             guardrailConfig = aux.guardrailConfig,
             indiaGuardrailStatus = indiaGuardrail,
-            cryptoGuardrailStatus = cryptoGuardrail
+            cryptoGuardrailStatus = cryptoGuardrail,
+            dailyTribeCheck = todayTribeCheck,
+            dailyLossLockStatus = dailyLockStatus,
+            cavePaintingNotes = aux.cavemanStore.tradeNotes
         )
     }.stateIn(
         scope = viewModelScope,
@@ -589,6 +620,18 @@ class JournalViewModel @Inject constructor(
         }
     }
 
+    fun saveDailyTribeCheck(check: com.example.domain.caveman.DailyTribeCheck) {
+        viewModelScope.launch {
+            prefsRepository.saveDailyTribeCheck(check)
+        }
+    }
+
+    fun saveCavePaintingNote(note: com.example.domain.caveman.CavePaintingTradeNote) {
+        viewModelScope.launch {
+            prefsRepository.saveCavePaintingNote(note)
+        }
+    }
+
     private data class NewsTabAuxState(
         val newsState: MarketNewsFeedState,
         val selectedNewsCategory: MarketNewsCategory,
@@ -608,7 +651,8 @@ class JournalViewModel @Inject constructor(
         val selectedNewsSymbol: String?,
         val guardrailConfig: RiskGuardrailConfig,
         val selectedBookFilter: PaperBook? = null,
-        val challengeConfig: ChallengeBookConfig = ChallengeBookConfig.DEFAULT
+        val challengeConfig: ChallengeBookConfig = ChallengeBookConfig.DEFAULT,
+        val cavemanStore: com.example.domain.caveman.CavemanJournalStore = com.example.domain.caveman.CavemanJournalStore()
     )
 
     private data class CoachSnapshot(

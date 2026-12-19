@@ -17,6 +17,9 @@ import com.example.domain.model.TradingConfig
 import com.example.domain.notifications.NotificationPreferences
 import com.example.domain.analysis.BreadthFilterConfig
 import com.example.domain.analysis.VrpSignalFilterConfig
+import com.example.domain.caveman.CavePaintingTradeNote
+import com.example.domain.caveman.CavemanJournalStore
+import com.example.domain.caveman.DailyTribeCheck
 import com.example.domain.signal.RsiScannerFilterConfig
 import com.example.domain.strategy.AutoPaperTradeConfig
 import com.example.domain.strategy.RiskGuardrailConfig
@@ -71,6 +74,8 @@ class TradingPreferencesRepository @Inject constructor(
         val AUTO_CLOUD_SYNC = booleanPreferencesKey("auto_cloud_sync")
         val VRP_SIGNAL_FILTER = stringPreferencesKey("vrp_signal_filter")
         val BREADTH_FILTER_CONFIG = stringPreferencesKey("breadth_filter_config")
+        val CAVEMAN_GATE_FILTER_ENABLED = booleanPreferencesKey("caveman_gate_filter_enabled")
+        val CAVEMAN_JOURNAL_STORE = stringPreferencesKey("caveman_journal_store")
     }
 
     // Lenient on decode so a blob written by an older build - or a half-written one -
@@ -360,6 +365,48 @@ class TradingPreferencesRepository @Inject constructor(
         val clean = config.sanitized()
         val encoded = workbenchJson.encodeToString(BreadthFilterConfig.serializer(), clean)
         context.dataStore.edit { it[Keys.BREADTH_FILTER_CONFIG] = encoded }
+    }
+
+    val cavemanGateFilterEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.CAVEMAN_GATE_FILTER_ENABLED] ?: false
+    }
+
+    suspend fun updateCavemanGateFilterEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.CAVEMAN_GATE_FILTER_ENABLED] = enabled }
+    }
+
+    val cavemanJournalStoreFlow: Flow<CavemanJournalStore> = context.dataStore.data.map { prefs ->
+        prefs[Keys.CAVEMAN_JOURNAL_STORE]
+            ?.let { raw ->
+                runCatching {
+                    workbenchJson.decodeFromString(CavemanJournalStore.serializer(), raw)
+                }.getOrNull()?.sanitized()
+            }
+            ?: CavemanJournalStore()
+    }
+
+    suspend fun saveDailyTribeCheck(check: DailyTribeCheck) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.CAVEMAN_JOURNAL_STORE]
+                ?.let { raw -> runCatching { workbenchJson.decodeFromString(CavemanJournalStore.serializer(), raw) }.getOrNull() }
+                ?: CavemanJournalStore()
+            val updated = current.copy(
+                dailyChecks = current.dailyChecks + (check.dateIst to check)
+            ).sanitized()
+            prefs[Keys.CAVEMAN_JOURNAL_STORE] = workbenchJson.encodeToString(CavemanJournalStore.serializer(), updated)
+        }
+    }
+
+    suspend fun saveCavePaintingNote(note: CavePaintingTradeNote) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.CAVEMAN_JOURNAL_STORE]
+                ?.let { raw -> runCatching { workbenchJson.decodeFromString(CavemanJournalStore.serializer(), raw) }.getOrNull() }
+                ?: CavemanJournalStore()
+            val updated = current.copy(
+                tradeNotes = current.tradeNotes + (note.tradeId to note)
+            ).sanitized()
+            prefs[Keys.CAVEMAN_JOURNAL_STORE] = workbenchJson.encodeToString(CavemanJournalStore.serializer(), updated)
+        }
     }
 
     val activePaperBookFlow: Flow<PaperBook> = context.dataStore.data.map { prefs ->

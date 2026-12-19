@@ -299,6 +299,15 @@ fun JournalScreen(
                         )
                     }
 
+                    item(key = "daily_tribe_check_card") {
+                        com.example.ui.components.DailyTribeCheckCard(
+                            lockStatus = state.dailyLossLockStatus,
+                            currentCheck = state.dailyTribeCheck,
+                            currencySymbol = "₹",
+                            onSaveCheck = viewModel::saveDailyTribeCheck
+                        )
+                    }
+
                     item(key = "risk_discipline_card") {
                         RiskDisciplineCard(
                             config = state.guardrailConfig,
@@ -423,6 +432,8 @@ fun JournalScreen(
                         items(state.filteredEntries, key = { it.id }) { entry ->
                             JournalEntryCard(
                                 entry = entry,
+                                cavePaintingNote = state.cavePaintingNotes[entry.id],
+                                onSaveCavePaintingNote = viewModel::saveCavePaintingNote,
                                 onSaveNotes = { notes -> viewModel.saveNotes(entry.id, notes) },
                                 onOpenTagEditor = { tagEditorEntryId = entry.id },
                                 onFilterByTag = viewModel::selectTagFilter,
@@ -609,6 +620,8 @@ private fun InstrumentTradePerformanceCard(perf: InstrumentTradePerformance) {
 @Composable
 private fun JournalEntryCard(
     entry: TradeJournalEntry,
+    cavePaintingNote: com.example.domain.caveman.CavePaintingTradeNote?,
+    onSaveCavePaintingNote: (com.example.domain.caveman.CavePaintingTradeNote) -> Unit,
     onSaveNotes: (String) -> Unit,
     onOpenTagEditor: () -> Unit,
     onFilterByTag: (String) -> Unit,
@@ -727,6 +740,14 @@ private fun JournalEntryCard(
                 text = "${MarketClock.formatIstDate(entry.closedAtMillis)} ${MarketClock.formatIstTime(entry.closedAtMillis)} IST",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            com.example.ui.components.CavePaintingEntrySection(
+                tradeId = entry.id,
+                netPnl = entry.netPnl.toDouble(),
+                currencySymbol = entry.segment.currencySymbol,
+                existingNote = cavePaintingNote,
+                onSaveNote = onSaveCavePaintingNote
             )
 
             if (editingNotes) {

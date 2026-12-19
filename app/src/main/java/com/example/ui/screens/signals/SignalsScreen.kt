@@ -469,6 +469,24 @@ fun SignalsScreen(
                     )
                 )
                 FilterChip(
+                    selected = state.cavemanFilterEnabled,
+                    onClick = { viewModel.toggleCavemanGateFilter(!state.cavemanFilterEnabled) },
+                    label = {
+                        Text(
+                            if (state.cavemanFilterEnabled) {
+                                "Cave 6+/7 ✓" + if (state.cavemanFilteredOutCount > 0) " (-${state.cavemanFilteredOutCount})" else ""
+                            } else {
+                                "Cave 7/7"
+                            }
+                        )
+                    },
+                    modifier = Modifier.testTag("signal_caveman_filter_chip"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tradingColors.amberContainer,
+                        selectedLabelColor = tradingColors.amber
+                    )
+                )
+                FilterChip(
                     selected = state.autoPaperTradeConfig.enabled,
                     onClick = { showAutoPaperTradeSheet = true },
                     label = {
@@ -886,6 +904,7 @@ fun SignalsScreen(
                             mtfResult = state.mtfConfluenceByKey["signal:${item.signal.id}"],
                             vrpBadge = state.vrpBadgeByKey["signal:${item.signal.id}"],
                             breadthBadge = state.breadthBadgeByKey["signal:${item.signal.id}"],
+                            cavemanGate = state.cavemanGateByKey["signal:${item.signal.id}"],
                             quickRiskQty = state.quickRiskQtyByKey["signal:${item.signal.id}"] ?: 0,
                             onClick = { viewModel.selectSignal(item) },
                             onToggleSave = { viewModel.toggleSave(item) },
@@ -1002,6 +1021,7 @@ fun SignalsScreen(
                     symbol = item.signal.symbol,
                     quotesBySymbol = state.quotesBySymbol
                 ),
+                cavemanGate = state.cavemanGateByKey["signal:${item.signal.id}"],
                 aiState = state.selectedAiState,
                 aiConnectionStatus = state.aiConnectionStatus,
                 onAnalyzeAi = { viewModel.analyzeSignalWithAi(item.signal) },
@@ -1205,6 +1225,7 @@ private fun SignalCard(
     mtfResult: MtfConfluenceResult?,
     vrpBadge: VrpSignalBadge?,
     breadthBadge: BreadthConfluenceBadge?,
+    cavemanGate: com.example.domain.caveman.CavemanGateResult?,
     quickRiskQty: Int,
     onClick: () -> Unit,
     onToggleSave: () -> Unit,
@@ -1308,6 +1329,7 @@ private fun SignalCard(
         mtfResult?.let { append(" · ${it.label}") }
         vrpBadge?.shortLabel?.takeIf { it != "RV --" }?.let { append(" · $it") }
         breadthBadge?.shortLabel?.takeIf { !it.endsWith("--") }?.let { append(" · $it") }
+        cavemanGate?.let { append(" · ${it.badgeLabel}") }
         item.rsiBadgeLabel?.let { append(" · $it") }
     }
 
@@ -1481,6 +1503,7 @@ private fun PriceMetricCell(label: String, value: String, valueColor: Color) {
 private fun SignalDetailSheetContent(
     item: SignalUiItem,
     liveInstrument: com.example.domain.model.Instrument? = null,
+    cavemanGate: com.example.domain.caveman.CavemanGateResult? = null,
     aiState: AiUiState<AiSignalSecondOpinion>,
     aiConnectionStatus: AiConnectionStatus,
     onAnalyzeAi: () -> Unit,
@@ -1560,6 +1583,14 @@ private fun SignalDetailSheetContent(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
+        }
+
+        cavemanGate?.let { gate ->
+            com.example.ui.components.CavemanGateCard(
+                gate = gate,
+                initiallyExpanded = true,
+                testTagPrefix = "signal_detail_caveman_gate"
+            )
         }
 
         Surface(
