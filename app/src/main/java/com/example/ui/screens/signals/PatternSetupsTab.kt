@@ -189,12 +189,13 @@ fun PatternSetupsTab(
                     label = { Text(if (strictMtfConfluence) "Strict MTF: ON (15m+1H)" else "Strict MTF: OFF") },
                     modifier = Modifier.testTag("pattern_strict_mtf_chip")
                 )
+                val patternAutoOn = autoPaperTradeConfig.isTabEnabled("PATTERN_OTE")
                 FilterChip(
-                    selected = autoPaperTradeConfig.enabled,
+                    selected = patternAutoOn,
                     onClick = onOpenAutoTradeSettings,
                     label = {
                         Text(
-                            if (autoPaperTradeConfig.enabled) {
+                            if (patternAutoOn) {
                                 "Auto Trade: ON (${autoPaperTradeConfig.minConfidenceScore}%+)"
                             } else {
                                 "Auto Paper-Trade: OFF"

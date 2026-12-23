@@ -16,11 +16,17 @@ import com.example.data.signal.SignalRepository
 import com.example.domain.strategy.RiskGuardrailConfig
 import com.example.domain.strategy.RiskGuardrailEvaluator
 import com.example.domain.strategy.RiskGuardrailStatus
+import com.example.data.preferences.MicroSlBookStore
+import com.example.domain.analytics.JournalDisciplineSummary
+import com.example.domain.analytics.JournalInsightsEngine
 import com.example.domain.analytics.JournalRiskAnalytics
+import com.example.domain.analytics.MicroSlVsTiersComparison
+import com.example.domain.analytics.RMultipleStats
 import com.example.domain.analytics.RiskManagementScorecard
 import com.example.domain.analytics.TradeCorrelationAnalytics
 import com.example.domain.analytics.TradeCorrelationMatrix
 import com.example.domain.analytics.TradingIntensityHeatmapData
+import com.example.domain.strategy.MicroSlTrade
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.AccountState
@@ -123,7 +129,13 @@ data class JournalUiState(
         hasDangerNews = false,
         headline = "Clear to hunt"
     ),
-    val cavePaintingNotes: Map<String, com.example.domain.caveman.CavePaintingTradeNote> = emptyMap()
+    val cavePaintingNotes: Map<String, com.example.domain.caveman.CavePaintingTradeNote> = emptyMap(),
+    val rMultipleStats: RMultipleStats = RMultipleStats(),
+    val disciplineSummary: JournalDisciplineSummary = JournalDisciplineSummary(),
+    val microSlComparison: MicroSlVsTiersComparison = MicroSlVsTiersComparison(
+        microSl = com.example.domain.analytics.EngineComparisonSide("Micro SL", 0, 0.0, 0.0, 0.0, 0.0),
+        tiersJournal = com.example.domain.analytics.EngineComparisonSide("Tiers / Journal", 0, 0.0, 0.0, 0.0, 0.0)
+    )
 )
 
 @HiltViewModel
@@ -133,7 +145,8 @@ class JournalViewModel @Inject constructor(
     signalRepository: SignalRepository,
     private val aiMarketRepository: AiMarketRepository,
     private val marketNewsRepository: MarketNewsRepository,
-    private val prefsRepository: TradingPreferencesRepository
+    private val prefsRepository: TradingPreferencesRepository,
+    private val microSlBookStore: MicroSlBookStore
 ) : ViewModel() {
 
     private val _coachState = MutableStateFlow<AiUiState<String>>(AiUiState.Idle)
@@ -150,6 +163,8 @@ class JournalViewModel @Inject constructor(
     private var eodDebriefJob: Job? = null
 
     private var latestSnapshot = CoachSnapshot()
+    @Volatile
+    private var latestMicroSlTrades: List<MicroSlTrade> = emptyList()
 
     private val newsFilterFlow = combine(
         marketNewsRepository.state,
@@ -172,8 +187,12 @@ class JournalViewModel @Inject constructor(
     private val bookAuxFlow = combine(
         _selectedBookFilter,
         prefsRepository.challengeBookConfigFlow,
-        prefsRepository.cavemanJournalStoreFlow
-    ) { bookFilter, challengeCfg, cavemanStore -> Triple(bookFilter, challengeCfg, cavemanStore) }
+        prefsRepository.cavemanJournalStoreFlow,
+        microSlBookStore.bookFlow
+    ) { bookFilter, challengeCfg, cavemanStore, microBook ->
+        latestMicroSlTrades = microBook.trades
+        BookAuxQuad(bookFilter, challengeCfg, cavemanStore, microBook.trades)
+    }
 
     private val aiAndFilterFlow = combine(
         aiFlow,
@@ -194,9 +213,10 @@ class JournalViewModel @Inject constructor(
             watchlistNewsOnly = newsAux.watchlistNewsOnly,
             selectedNewsSymbol = newsAux.selectedNewsSymbol,
             guardrailConfig = guardrailCfg,
-            selectedBookFilter = bookTriple.first,
-            challengeConfig = bookTriple.second,
-            cavemanStore = bookTriple.third
+            selectedBookFilter = bookTriple.bookFilter,
+            challengeConfig = bookTriple.challengeConfig,
+            cavemanStore = bookTriple.cavemanStore,
+            microSlTrades = bookTriple.microSlTrades
         )
     }
 
@@ -341,6 +361,13 @@ class JournalViewModel @Inject constructor(
         val cryptoSummary = buildTradeSummaryReport(filteredCrypto)
         val indiaEquity = buildCumulativeEquityCurve(filteredIndia)
         val cryptoEquity = buildCumulativeEquityCurve(filteredCrypto)
+        val rStats = JournalInsightsEngine.computeRMultiples(filteredIndia.ifEmpty { filteredEntries })
+        val discipline = JournalInsightsEngine.evaluateDiscipline(filteredEntries, rStats.rUnit)
+        val microComparison = JournalInsightsEngine.compareMicroSlVsTiers(
+            microSlTrades = aux.microSlTrades,
+            indiaJournalEntries = filteredIndia,
+            tiersRStats = rStats
+        )
 
         val watchlistSymbols = WatchlistNewsGroundingEngine.extractWatchlistSymbols(instruments)
         val effectiveNewsSymbol = aux.selectedNewsSymbol?.takeIf { sym ->
@@ -444,7 +471,10 @@ class JournalViewModel @Inject constructor(
             cryptoGuardrailStatus = cryptoGuardrail,
             dailyTribeCheck = todayTribeCheck,
             dailyLossLockStatus = dailyLockStatus,
-            cavePaintingNotes = aux.cavemanStore.tradeNotes
+            cavePaintingNotes = aux.cavemanStore.tradeNotes,
+            rMultipleStats = rStats,
+            disciplineSummary = discipline,
+            microSlComparison = microComparison
         )
     }.stateIn(
         scope = viewModelScope,
@@ -632,11 +662,25 @@ class JournalViewModel @Inject constructor(
         }
     }
 
+    fun exportJournalCsv(): String = JournalInsightsEngine.toJournalCsv(latestSnapshot.journalEntries)
+
+    fun exportFullBackupJson(): String = JournalInsightsEngine.toFullBackupJson(
+        entries = latestSnapshot.journalEntries,
+        microSlTrades = latestMicroSlTrades
+    )
+
     private data class NewsTabAuxState(
         val newsState: MarketNewsFeedState,
         val selectedNewsCategory: MarketNewsCategory,
         val watchlistNewsOnly: Boolean,
         val selectedNewsSymbol: String?
+    )
+
+    private data class BookAuxQuad(
+        val bookFilter: PaperBook?,
+        val challengeConfig: ChallengeBookConfig,
+        val cavemanStore: com.example.domain.caveman.CavemanJournalStore,
+        val microSlTrades: List<MicroSlTrade>
     )
 
     private data class AuxJournalState(
@@ -652,7 +696,8 @@ class JournalViewModel @Inject constructor(
         val guardrailConfig: RiskGuardrailConfig,
         val selectedBookFilter: PaperBook? = null,
         val challengeConfig: ChallengeBookConfig = ChallengeBookConfig.DEFAULT,
-        val cavemanStore: com.example.domain.caveman.CavemanJournalStore = com.example.domain.caveman.CavemanJournalStore()
+        val cavemanStore: com.example.domain.caveman.CavemanJournalStore = com.example.domain.caveman.CavemanJournalStore(),
+        val microSlTrades: List<MicroSlTrade> = emptyList()
     )
 
     private data class CoachSnapshot(

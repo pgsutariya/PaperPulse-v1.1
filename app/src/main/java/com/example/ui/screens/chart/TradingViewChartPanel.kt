@@ -101,6 +101,40 @@ fun TradingViewChartPanel(
         }
     }
 
+    val htfZoneBoxes = remember(overlays.htfShadow, analysis.htfCandles, analysis.candles, analysis.higherTimeframe) {
+        if (!overlays.htfShadow || analysis.htfCandles.isEmpty() || analysis.candles.isEmpty()) {
+            emptyList()
+        } else {
+            val htfLabel = analysis.higherTimeframe?.label ?: "HTF"
+            val lastIdx = analysis.candles.lastIndex
+            analysis.htfCandles.takeLast(40).mapIndexedNotNull { idx, h ->
+                val startIdx = h.firstBaseIndex.coerceIn(0, lastIdx)
+                val endIdx = h.lastBaseIndex.coerceIn(startIdx, lastIdx)
+                val startSec = analysis.candles[startIdx].timestamp.epochSecond
+                val endSec = analysis.candles[endIdx].timestamp.epochSecond
+                val c = h.candle
+                if (startSec <= 0L || !c.high.isFinite() || !c.low.isFinite()) return@mapIndexedNotNull null
+                val bull = c.close >= c.open
+                ChartZoneBoxSpec(
+                    id = "htf_box_${idx}_$startSec",
+                    high = c.high,
+                    low = c.low,
+                    startTimeSec = startSec,
+                    endTimeSec = endSec,
+                    colorHex = if (bull) "#26A69A" else "#EF5350",
+                    label = if (h.isComplete) {
+                        "$htfLabel ${if (bull) "▲" else "▼"}"
+                    } else {
+                        "$htfLabel*"
+                    }
+                )
+            }
+        }
+    }
+    val combinedZoneBoxes = remember(sdZoneBoxes, htfZoneBoxes) {
+        if (htfZoneBoxes.isEmpty()) sdZoneBoxes else sdZoneBoxes + htfZoneBoxes
+    }
+
     Column(
         modifier = modifier.testTag("tradingview_chart_panel"),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -187,7 +221,7 @@ fun TradingViewChartPanel(
                 showVolume = overlays.volume,
                 priceLines = mappedAlertLines,
                 tradeLines = mappedTradeLines,
-                zoneBoxes = sdZoneBoxes,
+                zoneBoxes = combinedZoneBoxes,
                 camarillaLevels = if (overlays.camarillaLevels) camarillaLevels else null,
                 fibonacciLevels = if (overlays.fibonacciLevels) fibonacciLevels else null,
                 engineeredLiquidity = if (overlays.engineeredLiquidity) engineeredLiquidity else null,

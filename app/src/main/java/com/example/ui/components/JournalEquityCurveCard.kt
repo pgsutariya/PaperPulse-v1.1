@@ -239,6 +239,83 @@ fun JournalEquityCurveCard(
                     val lastY = yFor(values.last())
                     drawCircle(color = curveColor, radius = 4.dp.toPx(), center = Offset(lastX, lastY))
                 }
+
+                // Drawdown Underwater Sub-Chart
+                val ddValues = remember(activeSeries) {
+                    var peak = 0.0
+                    listOf(0.0) + activeSeries.map { pt ->
+                        val v = pt.cumulativeNetPnl.toDouble()
+                        if (v > peak) peak = v
+                        (v - peak).coerceAtMost(0.0)
+                    }
+                }
+                val hasDrawdown = ddValues.any { it < 0.0 }
+                if (hasDrawdown) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "DRAWDOWN UNDERWATER",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Peak-to-trough",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tradingColors.bearish
+                        )
+                    }
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .testTag("journal_drawdown_curve_canvas")
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        if (w <= 8f || h <= 6f) return@Canvas
+                        val padX = 8.dp.toPx()
+                        val padY = 4.dp.toPx()
+                        val plotW = (w - padX * 2f).coerceAtLeast(1f)
+                        val plotH = (h - padY * 2f).coerceAtLeast(1f)
+                        val minDd = ddValues.minOrNull()?.coerceAtMost(-1.0) ?: -1.0
+                        val step = plotW / (ddValues.size - 1).coerceAtLeast(1)
+                        val linePath = Path()
+                        val fillPath = Path()
+                        ddValues.forEachIndexed { idx, d ->
+                            val x = padX + idx * step
+                            val frac = (d / minDd).toFloat().coerceIn(0f, 1f)
+                            val y = padY + frac * plotH
+                            if (idx == 0) {
+                                linePath.moveTo(x, y)
+                                fillPath.moveTo(x, padY)
+                                fillPath.lineTo(x, y)
+                            } else {
+                                linePath.lineTo(x, y)
+                                fillPath.lineTo(x, y)
+                            }
+                        }
+                        fillPath.lineTo(padX + (ddValues.size - 1) * step, padY)
+                        fillPath.close()
+                        drawPath(
+                            path = fillPath,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    tradingColors.bearish.copy(alpha = 0.08f),
+                                    tradingColors.bearish.copy(alpha = 0.34f)
+                                ),
+                                startY = padY,
+                                endY = h - padY
+                            )
+                        )
+                        drawPath(
+                            path = linePath,
+                            color = tradingColors.bearish,
+                            style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                }
             }
         }
     }

@@ -25,8 +25,13 @@ import com.example.domain.options.AdvancedOptionsAnalyticsSnapshot
 import com.example.domain.options.BasketAndScalperCalculator
 import com.example.domain.options.BasketMarginSummary
 import com.example.domain.options.BasketOrderLeg
+import com.example.domain.options.ExpiredBacktestConfig
+import com.example.domain.options.ExpiredBacktestReport
+import com.example.domain.options.ExpiredOptionsBacktester
 import com.example.domain.options.HistoricalExpiryPreset
 import com.example.domain.options.IndexLotSize
+import com.example.domain.options.IntradayOptionMinutePoint
+import com.example.domain.options.IntradayOptionRecorder
 import com.example.domain.options.OptionLegInstrumentType
 import com.example.domain.options.OptionStrategyPreset
 import com.example.domain.options.OptionsAnalyticsCalculator
@@ -75,7 +80,8 @@ enum class OptionsHubTab(val label: String) {
     BASKET("Basket"),
     SCALPER_PRO("Scalper Pro"),
     STRADDLE_PCR("Straddle & PCR"),
-    EXPIRED_BACKTEST("Backtest")
+    EXPIRED_BACKTEST("Backtest"),
+    QUANT_LAB("GEX • What-If")
 }
 
 /** Immutable UI state for Options Chain, Strategy Builder, Advanced Analytics, Basket, Scalper Pro, Straddle/PCR, and Backtest stub. */
@@ -103,6 +109,8 @@ data class OptionChainUiState(
     // Phase 5.3 Straddle & Intraday PCR (per expiry)
     val straddleSeriesByExpiry: Map<String, List<StraddlePoint>> = emptyMap(),
     val pcrSeriesByExpiry: Map<String, List<PcrPoint>> = emptyMap(),
+    // Phase 2 local 1-min session recorder (Multi-Strike OI & Straddle/Strangle + VWAP)
+    val recordedMinutesByExpiry: Map<String, List<IntradayOptionMinutePoint>> = emptyMap(),
     // Phase 5.4 Expired Options Backtest stub
     val historicalExpiries: List<HistoricalExpiryPreset> = emptyList(),
     val selectedHistoricalExpiry: HistoricalExpiryPreset? = null,
@@ -110,6 +118,8 @@ data class OptionChainUiState(
     val backtestLegs: List<StrategyLeg> = emptyList(),
     val backtestPayoffAnalysis: StrategyPayoffAnalysis = StrategyPayoffAnalysis.EMPTY,
     val backtestRealizedPnl: BigDecimal = BigDecimal.ZERO,
+    val backtestConfig: ExpiredBacktestConfig = ExpiredBacktestConfig(),
+    val backtestReport: ExpiredBacktestReport? = null,
     // Advanced Options Analytics (IV Skew, Probability Cone, Multistrike OI)
     val advancedAnalytics: AdvancedOptionsAnalyticsSnapshot = AdvancedOptionsAnalyticsSnapshot.EMPTY,
     // Basket Orders
@@ -133,6 +143,13 @@ data class OptionChainUiState(
         get() {
             val exp = snapshot?.expiry ?: selectedExpiry ?: return emptyList()
             return pcrSeriesByExpiry[exp].orEmpty()
+        }
+
+    /** Active expiry's 1-minute recorded snapshots for Multi-Strike OI & Straddle/Strangle VWAP. */
+    val activeRecordedMinutes: List<IntradayOptionMinutePoint>
+        get() {
+            val exp = snapshot?.expiry ?: selectedExpiry ?: return emptyList()
+            return recordedMinutesByExpiry[exp].orEmpty()
         }
 }
 
@@ -176,6 +193,7 @@ class OptionChainViewModel @Inject constructor(
     private val baselineOiMap = HashMap<String, Long>()
     private val liveStraddleByExpiry = HashMap<String, List<StraddlePoint>>()
     private val livePcrByExpiry = HashMap<String, List<PcrPoint>>()
+    private val recordedByExpiry = HashMap<String, List<IntradayOptionMinutePoint>>()
     private var pollJob: Job? = null
 
     init {
@@ -218,6 +236,7 @@ class OptionChainViewModel @Inject constructor(
         baselineOiMap.clear()
         liveStraddleByExpiry.clear()
         livePcrByExpiry.clear()
+        recordedByExpiry.clear()
         _uiState.update {
             it.copy(
                 selectedUnderlying = clean,
@@ -409,6 +428,38 @@ class OptionChainViewModel @Inject constructor(
         updateStrategyLegs(presetLegs)
     }
 
+    /** Loads externally generated legs (e.g. from Strategy Optimizer) straight into the Builder tab. */
+    fun loadLegsIntoBuilder(legs: List<StrategyLeg>, strategyName: String) {
+        if (legs.isEmpty()) return
+        updateStrategyLegs(legs)
+        _uiState.update { it.copy(activeTab = OptionsHubTab.BUILDER) }
+        _snackbarEvents.tryEmit("Loaded $strategyName (${legs.size} legs) into Strategy Builder")
+    }
+
+    /** Captures an immediate point into the local 1-min Multi-Strike OI & Straddle/Strangle recorder. */
+    fun recordSnapshotNow() {
+        val snap = _uiState.value.snapshot ?: return
+        val exp = snap.expiry
+        val updated = IntradayOptionRecorder.recordSnapshot(
+            history = recordedByExpiry[exp].orEmpty(),
+            snapshot = snap,
+            forceNewPoint = true
+        )
+        recordedByExpiry[exp] = updated
+        _uiState.update { state ->
+            state.copy(recordedMinutesByExpiry = state.recordedMinutesByExpiry + (exp to updated))
+        }
+    }
+
+    /** Clears recorded 1-min session points for the currently active expiry. */
+    fun clearRecordedSession() {
+        val exp = _uiState.value.snapshot?.expiry ?: _uiState.value.selectedExpiry ?: return
+        recordedByExpiry.remove(exp)
+        _uiState.update { state ->
+            state.copy(recordedMinutesByExpiry = state.recordedMinutesByExpiry - exp)
+        }
+    }
+
     /**
      * Sends a single strategy leg to the Order Ticket screen pre-filled with side, price, and quantity.
      *
@@ -522,10 +573,18 @@ class OptionChainViewModel @Inject constructor(
         recomputeBacktestStub(preset, _uiState.value.backtestPreset)
     }
 
-    /** Selects the strategy preset replayed in the Phase 5.4 Expired Options Backtest stub. */
+    /** Selects the strategy preset replayed in the Expired Options Backtest engine. */
     fun selectBacktestPreset(strategyPreset: OptionStrategyPreset) {
         val exp = _uiState.value.selectedHistoricalExpiry ?: return
         recomputeBacktestStub(exp, strategyPreset)
+    }
+
+    /** Updates live backtest config (DTE, IV %, SL %, Target %, Slippage, Statutory Charges) and re-runs immediately. */
+    fun updateBacktestConfig(transform: (com.example.domain.options.ExpiredBacktestConfig) -> com.example.domain.options.ExpiredBacktestConfig) {
+        val next = transform(_uiState.value.backtestConfig)
+        _uiState.update { it.copy(backtestConfig = next) }
+        val exp = _uiState.value.selectedHistoricalExpiry ?: return
+        recomputeBacktestStub(exp, _uiState.value.backtestPreset)
     }
 
     /** Copies all current Strategy Builder legs into the Basket Order staging list. */
@@ -755,13 +814,21 @@ class OptionChainViewModel @Inject constructor(
         }
         val analysis = OptionsPayoffCalculator.analyze(legs = legs, spotPrice = expiry.entrySpot)
         val realized = OptionsPayoffCalculator.payoffAtSpot(legs = legs, spot = expiry.settlementSpot)
+        val currentState = _uiState.value
+        val allExpiries = currentState.historicalExpiries.ifEmpty { listOf(expiry) }
+        val report = ExpiredOptionsBacktester.run(
+            expiries = allExpiries,
+            strategyPreset = strategyPreset,
+            config = currentState.backtestConfig
+        )
         _uiState.update {
             it.copy(
                 selectedHistoricalExpiry = expiry,
                 backtestPreset = strategyPreset,
                 backtestLegs = legs,
                 backtestPayoffAnalysis = analysis,
-                backtestRealizedPnl = realized
+                backtestRealizedPnl = realized,
+                backtestReport = report
             )
         }
     }
@@ -891,6 +958,12 @@ class OptionChainViewModel @Inject constructor(
             }
         }
 
+        val recordedMinutes = IntradayOptionRecorder.recordSnapshot(
+            history = recordedByExpiry[exp].orEmpty(),
+            snapshot = snap
+        )
+        recordedByExpiry[exp] = recordedMinutes
+
         _uiState.update { state ->
             val nextLegs = state.strategyLegs.ifEmpty {
                 OptionsPayoffCalculator.buildPresetStrategy(
@@ -921,7 +994,8 @@ class OptionChainViewModel @Inject constructor(
                 advancedAnalytics = analytics,
                 scalperGuardrails = state.scalperGuardrails.copy(lotSize = lotSize.coerceAtLeast(1)),
                 straddleSeriesByExpiry = state.straddleSeriesByExpiry + (exp to straddleSeries),
-                pcrSeriesByExpiry = state.pcrSeriesByExpiry + (exp to pcrSeries)
+                pcrSeriesByExpiry = state.pcrSeriesByExpiry + (exp to pcrSeries),
+                recordedMinutesByExpiry = state.recordedMinutesByExpiry + (exp to recordedMinutes)
             )
         }
     }
@@ -1006,6 +1080,12 @@ class OptionChainViewModel @Inject constructor(
         val livePcrs = livePcrByExpiry[exp].orEmpty()
         val hasLiveHistory = liveStraddles.size >= 2 && livePcrs.size >= 2
 
+        val recordedMinutes = IntradayOptionRecorder.recordSnapshot(
+            history = recordedByExpiry[exp].orEmpty(),
+            snapshot = updatedSnap
+        )
+        recordedByExpiry[exp] = recordedMinutes
+
         _uiState.update { state ->
             state.copy(
                 snapshot = updatedSnap,
@@ -1020,7 +1100,8 @@ class OptionChainViewModel @Inject constructor(
                     state.pcrSeriesByExpiry + (exp to livePcrs)
                 } else {
                     state.pcrSeriesByExpiry
-                }
+                },
+                recordedMinutesByExpiry = state.recordedMinutesByExpiry + (exp to recordedMinutes)
             )
         }
     }

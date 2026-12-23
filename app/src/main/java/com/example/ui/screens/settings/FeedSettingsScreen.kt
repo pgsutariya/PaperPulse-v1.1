@@ -6,7 +6,15 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -30,13 +38,21 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.UnfoldLess
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.data.ai.AiConnectionState
 import com.example.data.ai.AiProvider
 import com.example.data.ai.AiProviderConfig
@@ -156,6 +172,18 @@ fun FeedSettingsScreen(
     var upstoxToken by remember(saved.upstoxAccessToken) { mutableStateOf(saved.upstoxAccessToken) }
     var kiteApiKey by remember(saved.kiteApiKey) { mutableStateOf(saved.kiteApiKey) }
     var kiteToken by remember(saved.kiteAccessToken) { mutableStateOf(saved.kiteAccessToken) }
+    var dhanClientId by remember(saved.dhanClientId) { mutableStateOf(saved.dhanClientId) }
+    var dhanToken by remember(saved.dhanAccessToken) { mutableStateOf(saved.dhanAccessToken) }
+    var shoonyaUserId by remember(saved.shoonyaUserId) { mutableStateOf(saved.shoonyaUserId) }
+    var shoonyaVendorCode by remember(saved.shoonyaVendorCode) { mutableStateOf(saved.shoonyaVendorCode) }
+    var shoonyaApiKey by remember(saved.shoonyaApiKey) { mutableStateOf(saved.shoonyaApiKey) }
+    var shoonyaSessionToken by remember(saved.shoonyaSessionToken) { mutableStateOf(saved.shoonyaSessionToken) }
+    var deltaApiKey by remember(saved.deltaApiKey) { mutableStateOf(saved.deltaApiKey) }
+    var deltaUseGlobal by remember(saved.deltaUseGlobal) { mutableStateOf(saved.deltaUseGlobal) }
+    var deribitClientId by remember(saved.deribitClientId) { mutableStateOf(saved.deribitClientId) }
+    var deribitClientSecret by remember(saved.deribitClientSecret) { mutableStateOf(saved.deribitClientSecret) }
+    var breezeApiKey by remember(saved.breezeApiKey) { mutableStateOf(saved.breezeApiKey) }
+    var breezeSessionToken by remember(saved.breezeSessionToken) { mutableStateOf(saved.breezeSessionToken) }
     var telegramEnabled by remember(saved.telegramAlertsEnabled) { mutableStateOf(saved.telegramAlertsEnabled) }
     var telegramBotToken by remember(saved.telegramBotToken) { mutableStateOf(saved.telegramBotToken) }
     var telegramChatId by remember(saved.telegramChatId) { mutableStateOf(saved.telegramChatId) }
@@ -221,95 +249,234 @@ fun FeedSettingsScreen(
                 )
             }
 
-            CloudSyncSectionCard(
-                summary = state.cloudSyncSummary,
-                authBusy = state.cloudAuthBusy,
-                onSignIn = viewModel::signInWithGoogle,
-                onSwitchGoogleAccount = viewModel::switchGoogleAccount,
-                onSignOut = viewModel::signOutGoogle,
-                onBackupNow = viewModel::backupCloudData,
-                onRestoreNow = viewModel::restoreCloudData,
-                onActivateProfile = viewModel::activateCloudProfile,
-                onToggleAutoSync = viewModel::setAutoCloudSyncEnabled
-            )
+            // Collapsible Category Controls
+            var expandConnections by remember { mutableStateOf(true) }
+            var expandFeeds by remember { mutableStateOf(true) }
+            var expandCredentials by remember { mutableStateOf(false) }
+            var expandRisk by remember { mutableStateOf(false) }
+            var expandCapital by remember { mutableStateOf(false) }
+            var expandSimulation by remember { mutableStateOf(false) }
+            var expandAiAlerts by remember { mutableStateOf(false) }
+            var expandTelegram by remember { mutableStateOf(false) }
 
-            // 0. One-Click Broker Login & Free Public Market Data
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, tradingColors.border)
+            val configuredBrokers = listOf(
+                saved.hasAngelOneCredentials(),
+                saved.hasUpstoxCredentials(),
+                saved.hasKiteCredentials(),
+                saved.hasDhanCredentials(),
+                saved.hasShoonyaCredentials(),
+                saved.hasBreezeCredentials(),
+                deltaApiKey.isNotBlank(),
+                deribitClientId.isNotBlank()
+            ).count { it }
+            val liveSegmentCount = state.segmentStatuses.values.count {
+                it.connectionStatus == LiveConnectionStatus.CONNECTED && it.activeFeedType != FeedType.SIMULATED
+            }
+            val allExpanded = expandConnections && expandFeeds && expandCredentials && expandRisk &&
+                expandCapital && expandSimulation && expandAiAlerts && expandTelegram
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Rounded.Public, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        Text("FREE PUBLIC FEED & 1-CLICK BROKER LOGIN", style = MaterialTheme.typography.labelLarge)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Free Real Market Quotes (NSE / BSE / MCX / Crypto)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Anchors the default feed with live Yahoo Finance & Binance public quotes. India hours: 09:15–15:15 Eq/Fut • 09:15–15:40 Options.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = state.config.useFreePublicMarketFeed,
-                            onCheckedChange = viewModel::toggleFreePublicMarketFeed,
-                            modifier = Modifier.testTag("free_public_feed_switch")
-                        )
-                    }
-
-                    HorizontalDivider(color = tradingColors.border)
-
-                    Text("1-CLICK BROKER OAUTH LOGIN (LIVE STREAM)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { launchBrokerLogin("angel", "Angel One", angelApiKey) },
-                            modifier = Modifier.weight(1f).testTag("one_click_login_angel"),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Angel One", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            onClick = { launchBrokerLogin("kite", "Zerodha Kite", kiteApiKey) },
-                            modifier = Modifier.weight(1f).testTag("one_click_login_kite"),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Kite", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            onClick = { launchBrokerLogin("upstox", "Upstox", upstoxApiKey) },
-                            modifier = Modifier.weight(1f).testTag("one_click_login_upstox"),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Upstox", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    Text(
-                        "Opens securely inside PaperPulse and auto-captures the broker redirect token to return immediately.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                Text(
+                    text = "8 Categories • Tap to expand",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(
+                    onClick = {
+                        val target = !allExpanded
+                        expandConnections = target
+                        expandFeeds = target
+                        expandCredentials = target
+                        expandRisk = target
+                        expandCapital = target
+                        expandSimulation = target
+                        expandAiAlerts = target
+                        expandTelegram = target
+                    },
+                    modifier = Modifier.testTag("settings_expand_collapse_all")
+                ) {
+                    Icon(
+                        imageVector = if (allExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (allExpanded) "Collapse All" else "Expand All")
                 }
             }
 
+            // Category 1: Connections & 1-Click Broker Login (All 8 Brokers + Cloud Sync)
+            SettingsAccordionCard(
+                title = "Connections & 1-Click Login",
+                subtitle = "Public quotes, 8-broker login & cloud sync",
+                icon = Icons.Rounded.Public,
+                badgeText = if (state.config.useFreePublicMarketFeed) "Public ON" else "Manual",
+                expanded = expandConnections,
+                onToggle = { expandConnections = !expandConnections },
+                testTag = "settings_acc_connections"
+            ) {
+                CloudSyncSectionCard(
+                    summary = state.cloudSyncSummary,
+                    authBusy = state.cloudAuthBusy,
+                    onSignIn = viewModel::signInWithGoogle,
+                    onSwitchGoogleAccount = viewModel::switchGoogleAccount,
+                    onSignOut = viewModel::signOutGoogle,
+                    onBackupNow = viewModel::backupCloudData,
+                    onRestoreNow = viewModel::restoreCloudData,
+                    onActivateProfile = viewModel::activateCloudProfile,
+                    onToggleAutoSync = viewModel::setAutoCloudSyncEnabled
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, tradingColors.border)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Free Real Market Quotes (NSE / BSE / MCX / Crypto)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Anchors the default feed with live Yahoo Finance & Binance public quotes. India hours: 09:15–15:15 Eq/Fut • 09:15–15:40 Options.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = state.config.useFreePublicMarketFeed,
+                                onCheckedChange = viewModel::toggleFreePublicMarketFeed,
+                                modifier = Modifier.testTag("free_public_feed_switch")
+                            )
+                        }
+
+                        HorizontalDivider(color = tradingColors.border)
+
+                        Text("1-CLICK BROKER LOGIN (LIVE STREAM — ALL 8 BROKERS)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("India Equities / F&O / MCX", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { launchBrokerLogin("angel", "Angel One", angelApiKey) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("one_click_login_angel"),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Angel One", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { launchBrokerLogin("kite", "Zerodha Kite", kiteApiKey) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("one_click_login_kite"),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Kite", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { launchBrokerLogin("upstox", "Upstox", upstoxApiKey) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("one_click_login_upstox"),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Upstox", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { launchBrokerLogin("dhan", "DhanHQ", dhanClientId) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("one_click_login_dhan"),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("DhanHQ", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { launchBrokerLogin("shoonya", "Shoonya", shoonyaUserId) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("one_click_login_shoonya"),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Shoonya", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { launchBrokerLogin("breeze", "ICICI Breeze", breezeApiKey) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("one_click_login_breeze"),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Breeze", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                        }
+
+                        Text("Crypto Options & Perpetuals", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { launchBrokerLogin("delta", "Delta Exchange", deltaApiKey) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("one_click_login_delta"),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Delta Exchange", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { launchBrokerLogin("deribit", "Deribit", deribitClientId) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("one_click_login_deribit"),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Deribit", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                        }
+                        Text(
+                            "Opens securely inside PaperPulse and auto-captures redirect tokens (including Breeze apisession & Shoonya/Dhan tokens) or accepts a pasted session token below.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Category 6 content moved below into accordion wrapper: AI, Alerts & Interface
+            SettingsAccordionCard(
+                title = "AI, Alerts & Interface",
+                subtitle = "AI agent, notifications, chart engine & audio",
+                icon = Icons.Rounded.AutoAwesome,
+                badgeText = selectedAiProvider.shortLabel,
+                expanded = expandAiAlerts,
+                onToggle = { expandAiAlerts = !expandAiAlerts },
+                testTag = "settings_acc_ai_alerts"
+            ) {
             // 0a. AI Agent, Auto-Connect & Model Switcher Configuration
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -660,7 +827,18 @@ fun FeedSettingsScreen(
                 onPreviewEvent = viewModel::previewAudioCue,
                 onResetDefaults = viewModel::resetAudioCueSettings
             )
+            } // End Category: AI, Alerts & Interface
 
+            // Category 2: Segment Feed Matrix
+            SettingsAccordionCard(
+                title = "Segment Feed Matrix",
+                subtitle = "Concurrent feeds per exchange & depth status",
+                icon = Icons.Rounded.Bolt,
+                badgeText = "$liveSegmentCount live",
+                expanded = expandFeeds,
+                onToggle = { expandFeeds = !expandFeeds },
+                testTag = "settings_acc_feeds"
+            ) {
             // 1. Concurrent Per-Segment Feed Matrix
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -695,6 +873,18 @@ fun FeedSettingsScreen(
                                     upstoxAccessToken = upstoxToken,
                                     kiteApiKey = kiteApiKey,
                                     kiteAccessToken = kiteToken,
+                                    dhanClientId = dhanClientId,
+                                    dhanAccessToken = dhanToken,
+                                    shoonyaUserId = shoonyaUserId,
+                                    shoonyaVendorCode = shoonyaVendorCode,
+                                    shoonyaApiKey = shoonyaApiKey,
+                                    shoonyaSessionToken = shoonyaSessionToken,
+                                    deribitClientId = deribitClientId,
+                                    deribitClientSecret = deribitClientSecret,
+                                    deltaApiKey = deltaApiKey,
+                                    deltaUseGlobal = deltaUseGlobal,
+                                    breezeApiKey = breezeApiKey,
+                                    breezeSessionToken = breezeSessionToken,
                                     simulatedTickIntervalMs = (simIntervalText.toLongOrNull() ?: 1000L).coerceIn(300L, 5000L)
                                 )
                             )
@@ -826,6 +1016,18 @@ fun FeedSettingsScreen(
                 }
             }
 
+            } // End Category: Segment Feed Matrix
+
+            // Category 3: Broker API Credentials
+            SettingsAccordionCard(
+                title = "Broker API Credentials",
+                subtitle = "AES-256 encrypted keys for all 8 brokers",
+                icon = Icons.Rounded.Key,
+                badgeText = "$configuredBrokers/8 keys",
+                expanded = expandCredentials,
+                onToggle = { expandCredentials = !expandCredentials },
+                testTag = "settings_acc_credentials"
+            ) {
             // 2. Encrypted Broker Credentials & Simulator Interval
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -952,6 +1154,18 @@ fun FeedSettingsScreen(
                                     upstoxAccessToken = upstoxToken,
                                     kiteApiKey = kiteApiKey,
                                     kiteAccessToken = kiteToken,
+                                    dhanClientId = dhanClientId,
+                                    dhanAccessToken = dhanToken,
+                                    shoonyaUserId = shoonyaUserId,
+                                    shoonyaVendorCode = shoonyaVendorCode,
+                                    shoonyaApiKey = shoonyaApiKey,
+                                    shoonyaSessionToken = shoonyaSessionToken,
+                                    deribitClientId = deribitClientId,
+                                    deribitClientSecret = deribitClientSecret,
+                                    deltaApiKey = deltaApiKey,
+                                    deltaUseGlobal = deltaUseGlobal,
+                                    breezeApiKey = breezeApiKey,
+                                    breezeSessionToken = breezeSessionToken,
                                     simulatedTickIntervalMs = (simIntervalText.toLongOrNull() ?: 1000L).coerceIn(300L, 5000L)
                                 )
                             )
@@ -1019,6 +1233,123 @@ fun FeedSettingsScreen(
                         )
                     }
 
+                    HorizontalDivider(color = tradingColors.border)
+                    Text("DhanHQ v2 / Shoonya / ICICI Breeze (Optional)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = dhanClientId,
+                            onValueChange = { dhanClientId = it },
+                            label = { Text("Dhan Client ID") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("dhan_client_id_input")
+                        )
+                        OutlinedTextField(
+                            value = dhanToken,
+                            onValueChange = { dhanToken = it },
+                            label = { Text("Dhan Token") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("dhan_token_input")
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = shoonyaUserId,
+                            onValueChange = { shoonyaUserId = it },
+                            label = { Text("Shoonya User ID") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("shoonya_user_id_input")
+                        )
+                        OutlinedTextField(
+                            value = shoonyaSessionToken,
+                            onValueChange = { shoonyaSessionToken = it },
+                            label = { Text("Shoonya Token") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("shoonya_token_input")
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = shoonyaVendorCode,
+                            onValueChange = { shoonyaVendorCode = it },
+                            label = { Text("Shoonya Vendor Code") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = shoonyaApiKey,
+                            onValueChange = { shoonyaApiKey = it },
+                            label = { Text("Shoonya API Key") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = breezeApiKey,
+                            onValueChange = { breezeApiKey = it },
+                            label = { Text("Breeze API Key") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("breeze_api_key_input")
+                        )
+                        OutlinedTextField(
+                            value = breezeSessionToken,
+                            onValueChange = { breezeSessionToken = it },
+                            label = { Text("Breeze Session") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("breeze_session_input")
+                        )
+                    }
+
+                    HorizontalDivider(color = tradingColors.border)
+                    Text("Crypto F&O: Delta Exchange / Deribit (Public WS — Optional Keys)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (deltaUseGlobal) "Delta Endpoint: Global (socket.delta.exchange)"
+                            else "Delta Endpoint: India (socket.india.delta.exchange)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = deltaUseGlobal,
+                            onCheckedChange = { deltaUseGlobal = it },
+                            modifier = Modifier.testTag("delta_global_switch")
+                        )
+                    }
+                    OutlinedTextField(
+                        value = deltaApiKey,
+                        onValueChange = { deltaApiKey = it },
+                        label = { Text("Delta Exchange API Key (optional)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("delta_api_key_input")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = deribitClientId,
+                            onValueChange = { deribitClientId = it },
+                            label = { Text("Deribit Client ID") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("deribit_client_id_input")
+                        )
+                        OutlinedTextField(
+                            value = deribitClientSecret,
+                            onValueChange = { deribitClientSecret = it },
+                            label = { Text("Deribit Secret") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("deribit_secret_input")
+                        )
+                    }
+
                     OutlinedTextField(
                         value = simIntervalText,
                         onValueChange = { simIntervalText = it.filter(Char::isDigit) },
@@ -1040,6 +1371,18 @@ fun FeedSettingsScreen(
                                     upstoxAccessToken = upstoxToken,
                                     kiteApiKey = kiteApiKey,
                                     kiteAccessToken = kiteToken,
+                                    dhanClientId = dhanClientId,
+                                    dhanAccessToken = dhanToken,
+                                    shoonyaUserId = shoonyaUserId,
+                                    shoonyaVendorCode = shoonyaVendorCode,
+                                    shoonyaApiKey = shoonyaApiKey,
+                                    shoonyaSessionToken = shoonyaSessionToken,
+                                    deribitClientId = deribitClientId,
+                                    deribitClientSecret = deribitClientSecret,
+                                    deltaApiKey = deltaApiKey,
+                                    deltaUseGlobal = deltaUseGlobal,
+                                    breezeApiKey = breezeApiKey,
+                                    breezeSessionToken = breezeSessionToken,
                                     simulatedTickIntervalMs = (simIntervalText.toLongOrNull() ?: 1000L).coerceIn(300L, 5000L)
                                 )
                             )
@@ -1052,6 +1395,18 @@ fun FeedSettingsScreen(
                 }
             }
 
+            } // End Category: Broker API Credentials
+
+            // Category 4: Risk, Capital & Paper Rules
+            SettingsAccordionCard(
+                title = "Risk, Capital & Paper Rules",
+                subtitle = "Daily loss lock, square-off & wallet funds",
+                icon = Icons.Rounded.Security,
+                badgeText = RiskMath.formatPortfolioInr(state.accountState.availableMargin),
+                expanded = expandRisk,
+                onToggle = { expandRisk = !expandRisk },
+                testTag = "settings_acc_risk"
+            ) {
             // 2a. Daily Max-Loss Lock & Cooldown Guardrails
             RiskDisciplineCard(
                 config = state.riskGuardrailConfig,
@@ -1069,7 +1424,18 @@ fun FeedSettingsScreen(
                 onUpdateSquareOff = viewModel::updateCustomSquareOffConfig,
                 onUpdateChallenge = viewModel::updateChallengeBookConfig
             )
+            } // End Category: Risk, Capital & Paper Rules
 
+            // Category 5: Simulation & Test Controls
+            SettingsAccordionCard(
+                title = "Simulation & Test Controls",
+                subtitle = "Tick interval, slippage, brokerage & nudges",
+                icon = Icons.Rounded.Tune,
+                badgeText = "${state.config.slippageBps} bps",
+                expanded = expandSimulation,
+                onToggle = { expandSimulation = !expandSimulation },
+                testTag = "settings_acc_simulation"
+            ) {
             // 3. Slippage & Charges
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -1163,7 +1529,18 @@ fun FeedSettingsScreen(
                     }
                 }
             }
+            } // End Category: Simulation & Test Controls
 
+            // Category: Paper Capital Management
+            SettingsAccordionCard(
+                title = "Paper Capital & Wallets",
+                subtitle = "Add, reduce or reset India ₹ & Crypto $ funds",
+                icon = Icons.Rounded.AccountBalanceWallet,
+                badgeText = RiskMath.formatPortfolioInr(state.accountState.virtualCapital),
+                expanded = expandCapital,
+                onToggle = { expandCapital = !expandCapital },
+                testTag = "settings_acc_capital"
+            ) {
             // 5. Virtual Paper Capital Management (Add / Reduce / Reset + Record)
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -1297,7 +1674,18 @@ fun FeedSettingsScreen(
                     }
                 }
             }
+            } // End Category: Paper Capital & Wallets
 
+            // Category: Telegram Alerts
+            SettingsAccordionCard(
+                title = "Telegram Radar Alerts",
+                subtitle = "Mirror Big 3, Big 10 & Trap alerts to Telegram",
+                icon = Icons.Rounded.NotificationsActive,
+                badgeText = if (telegramEnabled) "ON" else "OFF",
+                expanded = expandTelegram,
+                onToggle = { expandTelegram = !expandTelegram },
+                testTag = "settings_acc_telegram"
+            ) {
             // Telegram Big 10 & Radar Alerts (encrypted on-device)
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -1367,6 +1755,7 @@ fun FeedSettingsScreen(
                     }
                 }
             }
+            } // End Category: Telegram Radar Alerts
 
             Spacer(Modifier.height(24.dp))
         }
@@ -1471,3 +1860,116 @@ private fun formatIstTime(millis: Long): String {
     }
     return fmt.format(Date(millis))
 }
+
+@Composable
+private fun SettingsAccordionCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    badgeText: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    testTag: String,
+    content: @Composable () -> Unit
+) {
+    val tradingColors = LocalTradingColors.current
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(),
+        label = "accordion_chevron_$testTag"
+    )
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else tradingColors.border
+        ),
+        modifier = Modifier.fillMaxWidth().testTag(testTag)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 60.dp)
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (expanded) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (expanded) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(8.dp).size(18.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp).rotate(rotation)
+                    )
+                }
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(animationSpec = spring()) + fadeIn(),
+                exit = shrinkVertically(animationSpec = spring()) + fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    HorizontalDivider(color = tradingColors.border.copy(alpha = 0.7f))
+                    content()
+                }
+            }
+        }
+    }
+}
+

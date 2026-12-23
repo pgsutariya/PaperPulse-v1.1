@@ -96,6 +96,18 @@ class SecureBrokerCredentialsStore @Inject constructor(
                 putString(KEY_UPSTOX_TOKEN, newSettings.upstoxAccessToken.trim())
                 putString(KEY_KITE_API_KEY, newSettings.kiteApiKey.trim())
                 putString(KEY_KITE_TOKEN, newSettings.kiteAccessToken.trim())
+                putString(KEY_DHAN_CLIENT_ID, newSettings.dhanClientId.trim())
+                putString(KEY_DHAN_TOKEN, newSettings.dhanAccessToken.trim())
+                putString(KEY_SHOONYA_USER_ID, newSettings.shoonyaUserId.trim())
+                putString(KEY_SHOONYA_VENDOR_CODE, newSettings.shoonyaVendorCode.trim())
+                putString(KEY_SHOONYA_API_KEY, newSettings.shoonyaApiKey.trim())
+                putString(KEY_SHOONYA_SESSION_TOKEN, newSettings.shoonyaSessionToken.trim())
+                putString(KEY_DERIBIT_CLIENT_ID, newSettings.deribitClientId.trim())
+                putString(KEY_DERIBIT_CLIENT_SECRET, newSettings.deribitClientSecret.trim())
+                putString(KEY_DELTA_API_KEY, newSettings.deltaApiKey.trim())
+                putBoolean(KEY_DELTA_USE_GLOBAL, newSettings.deltaUseGlobal)
+                putString(KEY_BREEZE_API_KEY, newSettings.breezeApiKey.trim())
+                putString(KEY_BREEZE_SESSION_TOKEN, newSettings.breezeSessionToken.trim())
                 putLong(KEY_SIM_INTERVAL, newSettings.simulatedTickIntervalMs.coerceIn(300L, 5000L))
                 putBoolean(KEY_TELEGRAM_ENABLED, newSettings.telegramAlertsEnabled)
                 putString(KEY_TELEGRAM_BOT_TOKEN, newSettings.telegramBotToken.trim())
@@ -182,6 +194,18 @@ class SecureBrokerCredentialsStore @Inject constructor(
             upstoxAccessToken = prefs.getString(KEY_UPSTOX_TOKEN, "") ?: "",
             kiteApiKey = prefs.getString(KEY_KITE_API_KEY, "") ?: "",
             kiteAccessToken = prefs.getString(KEY_KITE_TOKEN, "") ?: "",
+            dhanClientId = prefs.getString(KEY_DHAN_CLIENT_ID, "") ?: "",
+            dhanAccessToken = prefs.getString(KEY_DHAN_TOKEN, "") ?: "",
+            shoonyaUserId = prefs.getString(KEY_SHOONYA_USER_ID, "") ?: "",
+            shoonyaVendorCode = prefs.getString(KEY_SHOONYA_VENDOR_CODE, "") ?: "",
+            shoonyaApiKey = prefs.getString(KEY_SHOONYA_API_KEY, "") ?: "",
+            shoonyaSessionToken = prefs.getString(KEY_SHOONYA_SESSION_TOKEN, "") ?: "",
+            deribitClientId = prefs.getString(KEY_DERIBIT_CLIENT_ID, "") ?: "",
+            deribitClientSecret = prefs.getString(KEY_DERIBIT_CLIENT_SECRET, "") ?: "",
+            deltaApiKey = prefs.getString(KEY_DELTA_API_KEY, "") ?: "",
+            deltaUseGlobal = prefs.getBoolean(KEY_DELTA_USE_GLOBAL, false),
+            breezeApiKey = prefs.getString(KEY_BREEZE_API_KEY, "") ?: "",
+            breezeSessionToken = prefs.getString(KEY_BREEZE_SESSION_TOKEN, "") ?: "",
             simulatedTickIntervalMs = prefs.getLong(KEY_SIM_INTERVAL, 1000L),
             telegramAlertsEnabled = prefs.getBoolean(KEY_TELEGRAM_ENABLED, false),
             telegramBotToken = prefs.getString(KEY_TELEGRAM_BOT_TOKEN, "") ?: "",
@@ -228,6 +252,18 @@ class SecureBrokerCredentialsStore @Inject constructor(
         const val KEY_UPSTOX_TOKEN = "upstox_token"
         const val KEY_KITE_API_KEY = "kite_api_key"
         const val KEY_KITE_TOKEN = "kite_token"
+        const val KEY_DHAN_CLIENT_ID = "dhan_client_id"
+        const val KEY_DHAN_TOKEN = "dhan_token"
+        const val KEY_SHOONYA_USER_ID = "shoonya_user_id"
+        const val KEY_SHOONYA_VENDOR_CODE = "shoonya_vendor_code"
+        const val KEY_SHOONYA_API_KEY = "shoonya_api_key"
+        const val KEY_SHOONYA_SESSION_TOKEN = "shoonya_session_token"
+        const val KEY_DERIBIT_CLIENT_ID = "deribit_client_id"
+        const val KEY_DERIBIT_CLIENT_SECRET = "deribit_client_secret"
+        const val KEY_DELTA_API_KEY = "delta_api_key"
+        const val KEY_DELTA_USE_GLOBAL = "delta_use_global"
+        const val KEY_BREEZE_API_KEY = "breeze_api_key"
+        const val KEY_BREEZE_SESSION_TOKEN = "breeze_session_token"
         const val KEY_SIM_INTERVAL = "sim_interval_ms"
         const val KEY_TELEGRAM_ENABLED = "telegram_alerts_enabled"
         const val KEY_TELEGRAM_BOT_TOKEN = "telegram_bot_token"

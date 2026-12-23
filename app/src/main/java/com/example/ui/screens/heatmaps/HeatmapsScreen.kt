@@ -185,6 +185,13 @@ fun HeatmapsScreen(
             }
         }
 
+        // Big 3 & Big 10 Heavyweight Color-Intensity Grid
+        BigHeavyweightHeatmapSection(
+            allNseNodes = state.allNseNodes,
+            allCryptoNodes = state.allCryptoNodes,
+            onTapSymbol = { node -> viewModel.selectNode(node) }
+        )
+
         // Breadth Summary & Color Heat Scale Card
         Surface(
             shape = RoundedCornerShape(14.dp),

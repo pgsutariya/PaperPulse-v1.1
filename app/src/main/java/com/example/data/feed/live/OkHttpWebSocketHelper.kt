@@ -3,9 +3,11 @@ package com.example.data.feed.live
 import com.example.domain.model.PriceTick
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
@@ -216,7 +218,7 @@ fun OkHttpClient.webSocketEventsFlow(
         staleWatchdog?.cancel()
         activeSocket.close(1000, "Flow closed")
     }
-}
+}.buffer(capacity = 128, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
 /**
  * Reconnecting WebSocket wrapper with exponential backoff & jitter.

@@ -603,6 +603,7 @@ def login_smartapi() -> Tuple[str, str, str, str]:
 
 
 DASHBOARD_FILE = SCRIPT_DIR / "dashboard.html"
+NSE_EOD_FILE = Path(os.getenv("NSE_EOD_OUT", str(SCRIPT_DIR / "nse_eod.json")))
 
 
 def start_http_server(port: int, latest_snapshot_fn: Callable[[], Dict[str, Any]]) -> ThreadingHTTPServer:
@@ -614,6 +615,18 @@ def start_http_server(port: int, latest_snapshot_fn: Callable[[], Dict[str, Any]
                 body = json.dumps({"status": "ok"}).encode("utf-8")
             elif path == "/angel_live.json":
                 body = json.dumps(latest_snapshot_fn()).encode("utf-8")
+            elif path == "/nse_eod.json":
+                if NSE_EOD_FILE.exists():
+                    body = NSE_EOD_FILE.read_bytes()
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(
+                        json.dumps({"error": "nse_eod.json not found. Run: python3 nse_eod_sync.py"}).encode("utf-8")
+                    )
+                    return
             elif path in ("/", "/dashboard", "/dashboard.html"):
                 if DASHBOARD_FILE.exists():
                     body = DASHBOARD_FILE.read_bytes()

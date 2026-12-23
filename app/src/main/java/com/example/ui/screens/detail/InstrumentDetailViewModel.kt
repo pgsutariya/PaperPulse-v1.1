@@ -9,10 +9,12 @@ import com.example.data.ai.AiMarketRepository
 import com.example.data.feed.live.FeedType
 import com.example.data.feed.live.SegmentBadgeMode
 import com.example.data.feed.live.SegmentFeedStatus
+import com.example.data.iceberg.IcebergOrderStore
 import com.example.data.local.CandleDao
 import com.example.data.local.toDomain
 import com.example.data.pattern.PatternSignalService
 import com.example.data.repository.MarketDataRepository
+import com.example.domain.iceberg.IcebergSliceMode
 import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.data.signal.SignalRepository
@@ -162,8 +164,47 @@ class InstrumentDetailViewModel @Inject constructor(
     private val prefsRepository: TradingPreferencesRepository,
     private val patternSignalService: PatternSignalService,
     private val signalEngine: SignalEngine,
-    private val candleDao: CandleDao
+    private val candleDao: CandleDao,
+    private val icebergOrderStore: IcebergOrderStore
 ) : ViewModel() {
+
+    fun submitIcebergOrder(
+        side: OrderSide,
+        limitPrice: Double,
+        totalQty: Long,
+        sliceMode: IcebergSliceMode,
+        disclosedQty: Long?,
+        splitLegs: Int?,
+        applyFreezeAutoSplit: Boolean,
+        onDone: () -> Unit
+    ) {
+        val inst = uiState.value.instrument ?: return
+        viewModelScope.launch {
+            icebergOrderStore.placeIcebergOrder(
+                symbol = inst.symbol,
+                segment = inst.segment,
+                side = side,
+                limitPrice = limitPrice,
+                totalQty = totalQty,
+                sliceMode = sliceMode,
+                disclosedQty = disclosedQty,
+                splitLegCount = splitLegs,
+                lotSize = inst.lotSize,
+                applyFreezeAutoSplit = applyFreezeAutoSplit
+            ).onSuccess { order ->
+                onDone()
+                _events.emit(
+                    DetailEvent.OrderPlaced(
+                        message = "Iceberg placed: ${order.symbol} ${order.side.name} %,d (Leg 1: %,d | Hidden: %,d)"
+                            .format(order.totalQty, order.activeLegQty, order.hiddenReserveQty),
+                        goToOrdersTab = true
+                    )
+                )
+            }.onFailure { err ->
+                _events.emit(DetailEvent.ShowMessage(err.message ?: "Failed to place Iceberg order", isError = true))
+            }
+        }
+    }
 
     private val route = savedStateHandle.toRoute<InstrumentDetailRoute>()
     private val symbol: String = route.symbol

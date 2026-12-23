@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Mirrors ObsidianBg in ui/theme/Color.kt; used for the pre-Compose window background. -->
-    <color name="obsidian_bg">#FF0B0E14</color>
+    <!-- Mirrors ObsidianBg (#0B1B34 Midnight Navy) in ui/theme/Color.kt for zero-flash cold start. -->
+    <color name="obsidian_bg">#FF0B1B34</color>
 </resources>

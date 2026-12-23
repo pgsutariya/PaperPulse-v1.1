@@ -59,8 +59,11 @@ import com.example.ui.components.AiPostTradeCoachReviewCard
 import com.example.ui.components.ChallengeBookProgressCard
 import com.example.ui.components.GeminiEodDebriefCard
 import com.example.ui.components.DailyPnlBarChartCard
+import com.example.ui.components.DisciplineAndRMultipleCard
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.JournalEquityCurveCard
+import com.example.ui.components.JournalExportStrip
+import com.example.ui.components.MicroSlVsTiersCard
 import com.example.ui.components.MarketNewsArticleCard
 import com.example.ui.components.MarketNewsHeaderStrip
 import com.example.ui.components.PaperBookFilterStrip
@@ -98,8 +101,20 @@ fun JournalScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tradingColors = LocalTradingColors.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     var selectedTab by remember { mutableStateOf(JournalTab.TRADES) }
     var tagEditorEntryId by remember { mutableStateOf<String?>(null) }
+
+    fun shareExport(title: String, mimeType: String, content: String) {
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(android.content.Intent.EXTRA_SUBJECT, title)
+            putExtra(android.content.Intent.EXTRA_TEXT, content)
+        }
+        runCatching {
+            context.startActivity(android.content.Intent.createChooser(intent, title))
+        }
+    }
 
     val tagEditorEntry = remember(tagEditorEntryId, state.entries) {
         tagEditorEntryId?.let { id -> state.entries.firstOrNull { it.id == id } }
@@ -323,6 +338,36 @@ fun JournalScreen(
                         JournalEquityCurveCard(
                             indiaCurve = state.indiaEquityCurve,
                             cryptoCurve = state.cryptoEquityCurve
+                        )
+                    }
+
+                    item(key = "journal_discipline_r_multiple_card") {
+                        DisciplineAndRMultipleCard(
+                            rStats = state.rMultipleStats,
+                            discipline = state.disciplineSummary
+                        )
+                    }
+
+                    item(key = "journal_micro_sl_vs_tiers_card") {
+                        MicroSlVsTiersCard(comparison = state.microSlComparison)
+                    }
+
+                    item(key = "journal_export_strip") {
+                        JournalExportStrip(
+                            onExportCsv = {
+                                shareExport(
+                                    title = "RuVaiRa Trades CSV Export",
+                                    mimeType = "text/csv",
+                                    content = viewModel.exportJournalCsv()
+                                )
+                            },
+                            onExportJson = {
+                                shareExport(
+                                    title = "RuVaiRa Full Backup JSON",
+                                    mimeType = "application/json",
+                                    content = viewModel.exportFullBackupJson()
+                                )
+                            }
                         )
                     }
 

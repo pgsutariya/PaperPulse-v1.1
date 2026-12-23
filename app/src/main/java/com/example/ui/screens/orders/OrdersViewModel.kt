@@ -2,11 +2,13 @@ package com.example.ui.screens.orders
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.iceberg.IcebergOrderStore
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingRepository
 import com.example.domain.engine.OrderBookSnapshot
 import com.example.domain.engine.PriceAwareExecutionService
 import com.example.domain.engine.RiskMath
+import com.example.domain.iceberg.IcebergOrder
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.Order
 import com.example.domain.model.OrderSide
@@ -69,8 +71,11 @@ data class PendingOrderEditorDraft(
 @HiltViewModel
 class OrdersViewModel @Inject constructor(
     private val tradingRepository: TradingRepository,
-    private val marketDataRepository: MarketDataRepository
+    private val marketDataRepository: MarketDataRepository,
+    private val icebergOrderStore: IcebergOrderStore
 ) : ViewModel() {
+
+    val icebergOrders: StateFlow<List<IcebergOrder>> = icebergOrderStore.orders
 
     private val selectedTab = MutableStateFlow(OrderFilterTab.ALL)
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -250,6 +255,26 @@ class OrdersViewModel @Inject constructor(
         viewModelScope.launch {
             tradingRepository.cancelOrder(orderId)
             _messages.emit("Order cancelled")
+        }
+    }
+
+    fun cancelIcebergOrder(orderId: String) {
+        viewModelScope.launch {
+            if (icebergOrderStore.cancelOrder(orderId)) {
+                _messages.emit("Iceberg order canceled — hidden reserve released")
+            }
+        }
+    }
+
+    fun simulateIcebergFillTick(order: IcebergOrder) {
+        viewModelScope.launch {
+            val fillVol = order.activeLegRemainingQty.coerceAtLeast(order.disclosedQty).coerceAtLeast(1L)
+            icebergOrderStore.simulateMarketTick(
+                symbol = order.symbol,
+                tickPrice = order.limitPrice,
+                tickVolume = fillVol
+            )
+            _messages.emit("Simulated fill tick of %,d on %s @ %.2f".format(fillVol, order.symbol, order.limitPrice))
         }
     }
 

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "PaperPulse"
+rootProject.name = "RuVaiRa Fintech"
 
 include(":app")

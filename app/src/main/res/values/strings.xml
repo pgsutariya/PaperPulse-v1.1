@@ -1,4 +1,7 @@
 <resources>
-    <string name="app_name">PaperPulse</string>
-    <string name="widget_description">Live PaperPulse portfolio PnL, active Paper Book, and top watchlist ticks</string>
+    <string name="app_name">RuVaiRa Fintech</string>
+    <string name="app_full_name">RuVaiRa Fintech Paper Trading App</string>
+    <string name="app_tagline">Vivekena Vriddhih</string>
+    <string name="app_splash_motto">Niyamena Saphalata</string>
+    <string name="widget_description">Live RuVaiRa Fintech portfolio PnL, active Paper Book, and top watchlist ticks</string>
 </resources>

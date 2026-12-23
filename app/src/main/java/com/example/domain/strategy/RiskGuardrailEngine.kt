@@ -47,20 +47,31 @@ data class AutoPaperTradeConfig(
     val maxConcurrentAutoTrades: Int = 2,
     val riskPerTradePercent: Double = 1.0,
     val allowedPatterns: Set<String> = DEFAULT_PATTERNS,
+    val enabledTabKeys: Set<String> = DEFAULT_TAB_KEYS,
     val targetBookId: String = com.example.domain.model.PaperBook.SCALPING.id,
     val maxAutoTradesPerDay: Int = 5,
     val perSymbolCooldownMinutes: Int = 20,
     val sessionWindow: AutoTradeSessionWindow = AutoTradeSessionWindow.ALL,
-    val dryRunOnly: Boolean = false
+    val dryRunOnly: Boolean = false,
+    val pauseOnStaleFeed: Boolean = true,
+    val maxFeedStaleSeconds: Int = 60
 ) {
+    fun isTabEnabled(tabKey: String): Boolean =
+        enabled && enabledTabKeys.any {
+            it.equals(tabKey, ignoreCase = true) ||
+                (tabKey.equals("PATTERN_OTE", ignoreCase = true) && it.equals("SETUPS", ignoreCase = true))
+        }
+
     fun sanitized(): AutoPaperTradeConfig = copy(
         minConfidenceScore = minConfidenceScore.coerceIn(50, 95),
         maxConcurrentAutoTrades = maxConcurrentAutoTrades.coerceIn(1, 10),
         riskPerTradePercent = riskPerTradePercent.coerceIn(0.25, 5.0),
         allowedPatterns = allowedPatterns.ifEmpty { DEFAULT_PATTERNS },
+        enabledTabKeys = enabledTabKeys.ifEmpty { DEFAULT_TAB_KEYS },
         targetBookId = com.example.domain.model.PaperBook.fromId(targetBookId).id,
         maxAutoTradesPerDay = maxAutoTradesPerDay.coerceIn(1, 25),
-        perSymbolCooldownMinutes = perSymbolCooldownMinutes.coerceIn(0, 180)
+        perSymbolCooldownMinutes = perSymbolCooldownMinutes.coerceIn(0, 180),
+        maxFeedStaleSeconds = maxFeedStaleSeconds.coerceIn(15, 300)
     )
 
     companion object {
@@ -68,10 +79,26 @@ data class AutoPaperTradeConfig(
             "OTE_FIB_ENGULFING",
             "VWAP_EMA9_21_RSI5_SCALP",
             "EMA11_PIVOT_SCALP",
+            "LIQUIDITY_DELTA_HTF",
+            "WHALE_PIVOT",
+            "DELTA_FLIP",
             "BULLISH_ENGULFING",
             "BEARISH_ENGULFING",
             "KL_STRATEGY",
             "CZC"
+        )
+        val DEFAULT_TAB_KEYS = setOf(
+            "ACTIVE",
+            "MICRO_SL",
+            "GAMMA_BLAST",
+            "AMD_POC",
+            "QUANT_GROWTHVISTA",
+            "PATTERN_OTE",
+            "FNO_DATA_DASH",
+            "LIQ_DELTA_HTF",
+            "WHALE_FOOTPRINT",
+            "OPTION_SCALPER",
+            "SCANNER"
         )
         val DEFAULT = AutoPaperTradeConfig()
     }

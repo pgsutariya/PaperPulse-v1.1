@@ -117,6 +117,25 @@ private fun fmtCompactVol(v: Double): String = when {
     else -> String.format(Locale.US, "%.0f", v)
 }
 
+private val DASH_STANDARD = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+private val DASH_HTF_FORMING = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
+private val TEXT_STYLE_CACHE = object : LinkedHashMap<Triple<ULong, Int, Boolean>, TextStyle>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Triple<ULong, Int, Boolean>, TextStyle>?): Boolean = size > 64
+}
+
+private fun cachedTextStyle(color: Color, sizeSp: Int, bold: Boolean): TextStyle {
+    val key = Triple(color.value, sizeSp, bold)
+    synchronized(TEXT_STYLE_CACHE) {
+        return TEXT_STYLE_CACHE.getOrPut(key) {
+            TextStyle(
+                color = color,
+                fontSize = sizeSp.sp,
+                fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal
+            )
+        }
+    }
+}
+
 private fun DrawScope.safeText(
     tm: TextMeasurer,
     text: String,
@@ -126,6 +145,7 @@ private fun DrawScope.safeText(
     sizeSp: Int = 9,
     bold: Boolean = false
 ) {
+    if (text.isEmpty() || x > size.width || y > size.height || y < -18f) return
     // drawText throws if the remaining layout space is negative, so clamp inside the canvas.
     val maxX = (size.width - 28f).coerceAtLeast(0f)
     val maxY = (size.height - 14f).coerceAtLeast(0f)
@@ -135,11 +155,7 @@ private fun DrawScope.safeText(
         textMeasurer = tm,
         text = text,
         topLeft = Offset(cx, cy),
-        style = TextStyle(
-            color = color,
-            fontSize = sizeSp.sp,
-            fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal
-        ),
+        style = cachedTextStyle(color, sizeSp, bold),
         maxLines = 1
     )
 }
@@ -202,7 +218,7 @@ private fun DrawScope.hLine(
         start = Offset(fromX, yPos),
         end = Offset(toX, yPos),
         strokeWidth = width,
-        pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(10f, 8f)) else null
+        pathEffect = if (dashed) DASH_STANDARD else null
     )
 }
 
@@ -831,6 +847,7 @@ fun PriceChartCanvas(
 
         // Higher-timeframe shadow candles behind the chart candles
         if (overlays.htfShadow && analysis.htfCandles.isNotEmpty()) {
+            val htfLabel = analysis.higherTimeframe?.label ?: "HTF"
             analysis.htfCandles
                 .filter { it.lastBaseIndex >= window.start && it.firstBaseIndex < window.end }
                 .forEach { h ->
@@ -842,14 +859,17 @@ fun PriceChartCanvas(
                     val bodyTop = yOf(max(c.open, c.close))
                     val bodyBottom = yOf(min(c.open, c.close))
                     val mid = (left + right) / 2f
-                    drawLine(col.copy(alpha = 0.35f), Offset(mid, yOf(c.high)), Offset(mid, yOf(c.low)), strokeWidth = 2f)
-                    drawRect(col.copy(alpha = 0.10f), Offset(left, bodyTop), Size(right - left, (bodyBottom - bodyTop).coerceAtLeast(1f)))
+                    drawLine(col.copy(alpha = 0.52f), Offset(mid, yOf(c.high)), Offset(mid, yOf(c.low)), strokeWidth = 2.4f)
+                    drawRect(col.copy(alpha = 0.14f), Offset(left, bodyTop), Size((right - left).coerceAtLeast(2f), (bodyBottom - bodyTop).coerceAtLeast(1.5f)))
                     drawRect(
-                        col.copy(alpha = if (h.isComplete) 0.45f else 0.25f),
+                        col.copy(alpha = if (h.isComplete) 0.72f else 0.50f),
                         Offset(left, bodyTop),
-                        Size(right - left, (bodyBottom - bodyTop).coerceAtLeast(1f)),
-                        style = Stroke(1f, pathEffect = if (h.isComplete) null else PathEffect.dashPathEffect(floatArrayOf(6f, 5f)))
+                        Size((right - left).coerceAtLeast(2f), (bodyBottom - bodyTop).coerceAtLeast(1.5f)),
+                        style = Stroke(1.6f, pathEffect = if (h.isComplete) null else DASH_HTF_FORMING)
                     )
+                    if (right - left >= 28f) {
+                        safeText(tm, htfLabel, left + 3f, (yOf(c.high) - 11f).coerceAtLeast(2f), col.copy(alpha = 0.85f), 8)
+                    }
                 }
         }
 

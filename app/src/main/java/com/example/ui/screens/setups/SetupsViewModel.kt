@@ -2,6 +2,7 @@ package com.example.ui.screens.setups
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.pattern.AutoPaperTradeCoordinator
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.scan.ScheduledScanRunner
@@ -210,7 +211,8 @@ class SetupsViewModel @Inject constructor(
     optionScoreService: OptionScoreService,
     private val marketDataRepository: MarketDataRepository,
     private val prefsRepository: TradingPreferencesRepository,
-    private val scheduledScanRunner: ScheduledScanRunner
+    private val scheduledScanRunner: ScheduledScanRunner,
+    private val autoPaperTradeCoordinator: AutoPaperTradeCoordinator
 ) : ViewModel() {
 
     private val controlState = MutableStateFlow(SetupsControlState())
@@ -365,6 +367,39 @@ class SetupsViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = SetupsUiState()
     )
+
+    init {
+        viewModelScope.launch(Dispatchers.Default) {
+            uiState.collect { st ->
+                if (!st.isLoaded || st.signals.isEmpty()) return@collect
+                val candidates = st.signals.mapNotNull { sig ->
+                    if (sig.direction == 0) return@mapNotNull null
+                    val entry = sig.triggerPrice ?: sig.liveLtp ?: sig.spotPrice ?: return@mapNotNull null
+                    val sl = sig.stopLoss ?: return@mapNotNull null
+                    val t1 = sig.target1 ?: return@mapNotNull null
+                    val conf = (sig.chainScore ?: sig.strength ?: 0).coerceIn(0, 100)
+                    AutoPaperTradeCoordinator.AutoTradeCandidate(
+                        candidateId = "datadash_${sig.id}",
+                        symbol = sig.symbol,
+                        segment = sig.segment,
+                        isLong = sig.direction > 0,
+                        entryPrice = entry,
+                        stopLoss = sl,
+                        target1 = t1,
+                        confidenceScore = conf,
+                        isSwing = sig.tier == SetupTier.SWING,
+                        strategyTag = "AUTO_FNO_DATA_DASH_${sig.tier?.name ?: "PLAN"}"
+                    )
+                }
+                if (candidates.isNotEmpty()) {
+                    runCatching {
+                        autoPaperTradeCoordinator.autoExecuteSetupCandidates(candidates, "FNO_DATA_DASH")
+                    }
+                }
+                kotlinx.coroutines.delay(3_000L)
+            }
+        }
+    }
 
     fun selectFilter(filter: DataDashSignalFilter) {
         controlState.value = controlState.value.copy(selectedFilter = filter)

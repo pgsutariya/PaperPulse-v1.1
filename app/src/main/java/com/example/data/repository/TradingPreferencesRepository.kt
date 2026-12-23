@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.audio.AudioCueSettings
 import com.example.domain.chart.ChartIndicatorPreset
@@ -76,6 +77,7 @@ class TradingPreferencesRepository @Inject constructor(
         val BREADTH_FILTER_CONFIG = stringPreferencesKey("breadth_filter_config")
         val CAVEMAN_GATE_FILTER_ENABLED = booleanPreferencesKey("caveman_gate_filter_enabled")
         val CAVEMAN_JOURNAL_STORE = stringPreferencesKey("caveman_journal_store")
+        val PINNED_SIGNALS_TABS = stringSetPreferencesKey("pinned_signals_tabs")
     }
 
     // Lenient on decode so a blob written by an older build - or a half-written one -
@@ -375,6 +377,15 @@ class TradingPreferencesRepository @Inject constructor(
         context.dataStore.edit { it[Keys.CAVEMAN_GATE_FILTER_ENABLED] = enabled }
     }
 
+    val pinnedSignalsTabsFlow: Flow<Set<String>> = context.dataStore.data.map { prefs ->
+        prefs[Keys.PINNED_SIGNALS_TABS]?.takeIf { it.isNotEmpty() } ?: DEFAULT_PINNED_SIGNALS_TABS
+    }
+
+    suspend fun updatePinnedSignalsTabs(tabKeys: Set<String>) {
+        val clean = tabKeys.filter { it.isNotBlank() }.toSet().ifEmpty { DEFAULT_PINNED_SIGNALS_TABS }
+        context.dataStore.edit { it[Keys.PINNED_SIGNALS_TABS] = clean }
+    }
+
     val cavemanJournalStoreFlow: Flow<CavemanJournalStore> = context.dataStore.data.map { prefs ->
         prefs[Keys.CAVEMAN_JOURNAL_STORE]
             ?.let { raw ->
@@ -514,5 +525,17 @@ class TradingPreferencesRepository @Inject constructor(
             it[Keys.BROKER_WS_URL] = wsUrl
             it[Keys.BROKER_CLIENT_ID] = clientId
         }
+    }
+
+    companion object {
+        val DEFAULT_PINNED_SIGNALS_TABS: Set<String> = setOf(
+            "ACTIVE",
+            "MICRO_SL",
+            "GAMMA_BLAST",
+            "AMD_POC",
+            "SETUPS",
+            "SAVED",
+            "HISTORY"
+        )
     }
 }

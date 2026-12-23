@@ -58,7 +58,7 @@ class PaperPulseWidgetProvider : AppWidgetProvider() {
             val snap = WidgetSnapshotStore.load(context)
             val views = RemoteViews(context.packageName, R.layout.widget_paperpulse)
 
-            views.setTextViewText(R.id.widget_title, "PaperPulse • ${snap.activeBookLabel}")
+            views.setTextViewText(R.id.widget_title, "RuVaiRa Fintech • ${snap.activeBookLabel}")
             views.setTextViewText(
                 R.id.widget_positions_badge,
                 "${snap.openPositionsCount} open"

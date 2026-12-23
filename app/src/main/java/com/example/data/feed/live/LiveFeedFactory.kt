@@ -216,6 +216,41 @@ class DefaultLiveFeedFactory private constructor(
                 }
                 FeedInstanceBundle(slot.createHandle(), slot.liveStatusSource, slot.statusDetailSource)
             }
+            FeedType.DHAN_LIVE -> {
+                val slot = sharedSlots.computeIfAbsent(FeedType.DHAN_LIVE) {
+                    val dhan = DhanPriceFeed(okHttpClient, credentialsStore, appScope)
+                    SharedFeedSlot(dhan, dhan.liveStatus, dhan.statusDetail)
+                }
+                FeedInstanceBundle(slot.createHandle(), slot.liveStatusSource, slot.statusDetailSource)
+            }
+            FeedType.SHOONYA_LIVE -> {
+                val slot = sharedSlots.computeIfAbsent(FeedType.SHOONYA_LIVE) {
+                    val shoonya = ShoonyaPriceFeed(okHttpClient, credentialsStore, appScope)
+                    SharedFeedSlot(shoonya, shoonya.liveStatus, shoonya.statusDetail)
+                }
+                FeedInstanceBundle(slot.createHandle(), slot.liveStatusSource, slot.statusDetailSource)
+            }
+            FeedType.DERIBIT_LIVE -> {
+                val slot = sharedSlots.computeIfAbsent(FeedType.DERIBIT_LIVE) {
+                    val deribit = DeribitPriceFeed(okHttpClient, appScope)
+                    SharedFeedSlot(deribit, deribit.liveStatus, deribit.statusDetail)
+                }
+                FeedInstanceBundle(slot.createHandle(), slot.liveStatusSource, slot.statusDetailSource)
+            }
+            FeedType.DELTA_EXCHANGE_LIVE -> {
+                val slot = sharedSlots.computeIfAbsent(FeedType.DELTA_EXCHANGE_LIVE) {
+                    val delta = DeltaExchangePriceFeed(okHttpClient, credentialsStore, appScope)
+                    SharedFeedSlot(delta, delta.liveStatus, delta.statusDetail)
+                }
+                FeedInstanceBundle(slot.createHandle(), slot.liveStatusSource, slot.statusDetailSource)
+            }
+            FeedType.BREEZE_LIVE -> {
+                val slot = sharedSlots.computeIfAbsent(FeedType.BREEZE_LIVE) {
+                    val breeze = BreezePriceFeed(okHttpClient, credentialsStore, appScope)
+                    SharedFeedSlot(breeze, breeze.liveStatus, breeze.statusDetail)
+                }
+                FeedInstanceBundle(slot.createHandle(), slot.liveStatusSource, slot.statusDetailSource)
+            }
         }
     }
 }

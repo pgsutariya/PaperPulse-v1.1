@@ -74,6 +74,20 @@ object TrailingAtrCalculator {
         HIGH("High Vol", 1.25, "High-beta regime — 1.25× ATR buffer prevents premature whipsaws.")
     }
 
+    enum class TrailingTargetStepMode(
+        val label: String,
+        val subtitle: String
+    ) {
+        ATR_STEP("ATR Step", "Expands target steps by ATR × Tgt Step multiplier"),
+        R_MULTIPLE("R-Multiple", "Expands target steps in 0.5R risk increments")
+    }
+
+    enum class TrailingStepStatus(val label: String) {
+        LOCKED("LOCKED"),
+        ACTIVE("ACTIVE"),
+        UPCOMING("UPCOMING")
+    }
+
     data class Input(
         val symbol: String,
         val isLong: Boolean,
@@ -91,7 +105,13 @@ object TrailingAtrCalculator {
         val trailingTargetStepAtrMultiplier: Double = 0.75,
         val activationProfitAtr: Double = 1.0,
         val autoAdaptVolatility: Boolean = true,
-        val ladderSteps: Int = 4
+        val ladderSteps: Int = 4,
+        val autoTargetStepsEnabled: Boolean = true,
+        val targetStepMode: TrailingTargetStepMode = TrailingTargetStepMode.ATR_STEP,
+        val customTslStepDistance: BigDecimal? = null,
+        val customTargetStepDistance: BigDecimal? = null,
+        val customStepMultiplier: Double = 1.0,
+        val rStepIncrement: Double = 0.50
     )
 
     data class TrailingStepProjection(
@@ -99,7 +119,11 @@ object TrailingAtrCalculator {
         val triggerPrice: BigDecimal,
         val newStopLoss: BigDecimal,
         val newTrailingTarget: BigDecimal,
-        val lockedPnl: BigDecimal
+        val lockedPnl: BigDecimal,
+        val stepStatus: TrailingStepStatus = TrailingStepStatus.UPCOMING,
+        val targetPullbackTrigger: BigDecimal = triggerPrice,
+        val projectedTargetPnl: BigDecimal = BigDecimal.ZERO,
+        val rewardMultipleR: Double = 0.0
     )
 
     data class Plan(
@@ -129,7 +153,17 @@ object TrailingAtrCalculator {
         val unrealisedPnl: BigDecimal,
         val lockedPnlAtStop: BigDecimal,
         val projectedPnlAtTarget: BigDecimal,
-        val stepLadder: List<TrailingStepProjection>
+        val stepLadder: List<TrailingStepProjection>,
+        val autoTargetStepsEnabled: Boolean = true,
+        val targetStepMode: TrailingTargetStepMode = TrailingTargetStepMode.ATR_STEP,
+        val activeTargetStepNumber: Int = 0,
+        val nextTargetStepTrigger: BigDecimal? = null,
+        val targetPullbackExitTrigger: BigDecimal = optimalTargetPrice,
+        val recommendedTargetStep: TrailingStepProjection? = null,
+        val usedCustomTslStep: Boolean = false,
+        val usedCustomTargetStep: Boolean = false,
+        val customStepMultiplierApplied: Double = 1.0,
+        val rStepIncrementApplied: Double = 0.50
     )
 
     /**
@@ -194,9 +228,14 @@ object TrailingAtrCalculator {
         val actMult = input.activationProfitAtr.coerceIn(0.10, 10.0)
 
         val slDistance = max(tickD, roundToTickDouble(atrVal * slMult, tickD))
-        val tslStepDist = max(tickD, roundToTickDouble(atrVal * tslStepMult, tickD))
+        val customTslD = input.customTslStepDistance?.toDouble()?.takeIf { it > 0.0 }
+        val customTgtD = input.customTargetStepDistance?.toDouble()?.takeIf { it > 0.0 }
+        val stepMultiplier = input.customStepMultiplier.coerceIn(0.50, 3.00)
+        val rStepInc = input.rStepIncrement.coerceIn(0.10, 5.00)
+
+        val tslStepDist = max(tickD, roundToTickDouble(customTslD ?: (atrVal * tslStepMult), tickD))
         val targetDist = max(tickD * 2.0, roundToTickDouble(atrVal * tgtMult, tickD))
-        val targetStepDist = max(tickD, roundToTickDouble(atrVal * tgtStepMult, tickD))
+        val targetStepDist = max(tickD, roundToTickDouble(customTgtD ?: (atrVal * tgtStepMult), tickD))
         val activationDist = max(tickD, roundToTickDouble(atrVal * actMult, tickD))
 
         val initialSlD: Double
@@ -285,39 +324,125 @@ object TrailingAtrCalculator {
         val lockedPnlStopD = (if (input.isLong) dynamicSlD - entry else entry - dynamicSlD) * qtyD
         val projectedTargetPnlD = (if (input.isLong) optimalTargetD - entry else entry - optimalTargetD) * qtyD
 
-        // Build multi-step ratcheting projection ladder
+        // Automatic trailing target step spacing (custom override, ATR-based, or custom R increments)
+        val stepTargetAdvance = when {
+            customTgtD != null -> targetStepDist
+            input.targetStepMode == TrailingTargetStepMode.ATR_STEP -> targetStepDist
+            else -> {
+                val baseRisk = max(tickD, slDistance)
+                max(tickD, roundToTickDouble(baseRisk * rStepInc, tickD))
+            }
+        }
+        val targetPullbackExitD = if (input.isLong) {
+            max(tickD, roundToTickDouble(optimalTargetD - targetStepDist, tickD))
+        } else {
+            roundToTickDouble(optimalTargetD + targetStepDist, tickD)
+        }
+
+        // Helper for cumulative geometric step spacing: sum_{j=0}^{count-1} multiplier^j
+        fun cumulativeFactor(count: Int): Double {
+            if (count <= 0) return 0.0
+            var total = 0.0
+            var factor = 1.0
+            repeat(count) {
+                total += factor
+                factor *= stepMultiplier
+            }
+            return total
+        }
+
+        // Determine how many automatic target step milestones have already been cleared by live LTP
         val stepsCount = input.ladderSteps.coerceIn(1, 8)
+        val clearedTargetSteps = if (stepTargetAdvance > 0.0) {
+            var cleared = 0
+            val excessMove = favorableMove - targetDist
+            if (excessMove >= 0.0) {
+                for (k in 1..stepsCount) {
+                    if (excessMove + 1e-9 >= stepTargetAdvance * cumulativeFactor(k)) {
+                        cleared = k
+                    } else {
+                        break
+                    }
+                }
+            }
+            cleared
+        } else {
+            0
+        }
+        val isTrailActiveZone = input.autoTargetStepsEnabled && favorableMove >= activationDist
+
+        // Build multi-step ratcheting projection ladder
         val ladder = (1..stepsCount).map { k ->
+            val stepStatus = when {
+                !input.autoTargetStepsEnabled -> TrailingStepStatus.UPCOMING
+                k <= clearedTargetSteps -> TrailingStepStatus.LOCKED
+                isTrailActiveZone && k == clearedTargetSteps + 1 -> TrailingStepStatus.ACTIVE
+                else -> TrailingStepStatus.UPCOMING
+            }
+
+            val tslOffset = tslStepDist * cumulativeFactor(k)
+            val targetOffset = stepTargetAdvance * cumulativeFactor(k - 1)
+
             if (input.isLong) {
-                val trig = roundToTickDouble(favorableAnchor + k * tslStepDist, tickD)
+                val trig = roundToTickDouble(favorableAnchor + tslOffset, tickD)
                 val stepSl = max(dynamicSlD, roundToTickDouble(trig - slDistance, tickD))
                     .let { if (trig - entry >= activationDist) max(it, roundToTickDouble(entry + tickD, tickD)) else it }
                     .let { min(it, roundToTickDouble(trig - tickD, tickD)) }
-                val stepTarget = max(optimalTargetD, roundToTickDouble(optimalTargetD + (k - 1) * targetStepDist, tickD))
+                val stepTarget = max(optimalTargetD, roundToTickDouble(optimalTargetD + targetOffset, tickD))
+                val pullbackTrigger = max(tickD, roundToTickDouble(stepTarget - targetStepDist, tickD))
                 val locked = (stepSl - entry) * qtyD
+                val targetPnl = (stepTarget - entry) * qtyD
+                val rewardR = if (riskUnit > 0.0) (stepTarget - entry) / riskUnit else 0.0
                 TrailingStepProjection(
                     stepNumber = k,
                     triggerPrice = bd(trig),
                     newStopLoss = bd(stepSl),
                     newTrailingTarget = bd(stepTarget),
-                    lockedPnl = bd(locked)
+                    lockedPnl = bd(locked),
+                    stepStatus = stepStatus,
+                    targetPullbackTrigger = bd(pullbackTrigger),
+                    projectedTargetPnl = bd(targetPnl),
+                    rewardMultipleR = rewardR
                 )
             } else {
-                val trig = max(tickD, roundToTickDouble(favorableAnchor - k * tslStepDist, tickD))
+                val trig = max(tickD, roundToTickDouble(favorableAnchor - tslOffset, tickD))
                 val stepSl = min(dynamicSlD, roundToTickDouble(trig + slDistance, tickD))
                     .let { if (entry - trig >= activationDist) min(it, max(tickD, roundToTickDouble(entry - tickD, tickD))) else it }
                     .let { max(it, roundToTickDouble(trig + tickD, tickD)) }
-                val stepTarget = max(tickD, min(optimalTargetD, roundToTickDouble(optimalTargetD - (k - 1) * targetStepDist, tickD)))
+                val stepTarget = max(tickD, min(optimalTargetD, roundToTickDouble(optimalTargetD - targetOffset, tickD)))
+                val pullbackTrigger = roundToTickDouble(stepTarget + targetStepDist, tickD)
                 val locked = (entry - stepSl) * qtyD
+                val targetPnl = (entry - stepTarget) * qtyD
+                val rewardR = if (riskUnit > 0.0) (entry - stepTarget) / riskUnit else 0.0
                 TrailingStepProjection(
                     stepNumber = k,
                     triggerPrice = bd(trig),
                     newStopLoss = bd(stepSl),
                     newTrailingTarget = bd(stepTarget),
-                    lockedPnl = bd(locked)
+                    lockedPnl = bd(locked),
+                    stepStatus = stepStatus,
+                    targetPullbackTrigger = bd(pullbackTrigger),
+                    projectedTargetPnl = bd(targetPnl),
+                    rewardMultipleR = rewardR
                 )
             }
         }
+
+        val activeStep = ladder.firstOrNull { it.stepStatus == TrailingStepStatus.ACTIVE }
+        val activeTargetStepNumber = when {
+            !input.autoTargetStepsEnabled -> 0
+            activeStep != null -> activeStep.stepNumber
+            ladder.all { it.stepStatus == TrailingStepStatus.LOCKED } -> stepsCount
+            else -> 0
+        }
+        val nextTargetStepTrigger = when {
+            !input.autoTargetStepsEnabled -> null
+            activeStep != null -> activeStep.triggerPrice
+            ladder.all { it.stepStatus == TrailingStepStatus.LOCKED } -> null
+            else -> ladder.firstOrNull()?.triggerPrice
+        }
+        val recommendedTargetStep = activeStep
+            ?: if (ladder.all { it.stepStatus == TrailingStepStatus.LOCKED }) ladder.lastOrNull() else ladder.firstOrNull()
 
         return Plan(
             symbol = input.symbol,
@@ -346,7 +471,17 @@ object TrailingAtrCalculator {
             unrealisedPnl = bd(unrealisedPnlD),
             lockedPnlAtStop = bd(lockedPnlStopD),
             projectedPnlAtTarget = bd(projectedTargetPnlD),
-            stepLadder = ladder
+            stepLadder = ladder,
+            autoTargetStepsEnabled = input.autoTargetStepsEnabled,
+            targetStepMode = input.targetStepMode,
+            activeTargetStepNumber = activeTargetStepNumber,
+            nextTargetStepTrigger = nextTargetStepTrigger,
+            targetPullbackExitTrigger = bd(targetPullbackExitD),
+            recommendedTargetStep = recommendedTargetStep,
+            usedCustomTslStep = customTslD != null,
+            usedCustomTargetStep = customTgtD != null,
+            customStepMultiplierApplied = stepMultiplier,
+            rStepIncrementApplied = rStepInc
         )
     }
 

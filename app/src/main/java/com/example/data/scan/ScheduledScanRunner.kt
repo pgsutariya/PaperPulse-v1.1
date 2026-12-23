@@ -6,6 +6,8 @@ import com.example.data.pattern.PatternSignalService
 import com.example.data.repository.MarketDataRepository
 import com.example.data.score.OptionScoreService
 import com.example.data.signal.CandleAggregator
+import com.example.data.strategy.GammaBlastCoordinator
+import com.example.data.strategy.MicroSlCoordinator
 import com.example.domain.analysis.SessionCalendar
 import com.example.domain.calendar.EconomicCalendarRepository
 import com.example.domain.calendar.EconomicEvent
@@ -70,7 +72,9 @@ class ScheduledScanRunner @Inject constructor(
     private val candleAggregator: CandleAggregator,
     private val setupTracker: SetupTrackerRepository,
     private val optionScoreService: OptionScoreService,
-    private val economicCalendar: EconomicCalendarRepository
+    private val economicCalendar: EconomicCalendarRepository,
+    private val microSlCoordinator: MicroSlCoordinator,
+    private val gammaBlastCoordinator: GammaBlastCoordinator
 ) {
 
     private val cycle = AtomicLong(0L)
@@ -114,6 +118,8 @@ class ScheduledScanRunner @Inject constructor(
             while (true) {
                 val nowMs = System.currentTimeMillis()
                 runCatching { syncLiveTrackerNow(nowMs) }
+                runCatching { microSlCoordinator.syncBackgroundIfEnabled(nowMs) }
+                runCatching { gammaBlastCoordinator.syncBackgroundIfEnabled(nowMs) }
                 val cadenceMs = ScanSchedule.CADENCE_MINUTES * 60_000L
                 if (ScanSchedule.shouldScan(nowMs) && nowMs - lastFullScanAtMillis.get() >= cadenceMs) {
                     runCatching { runOnce(nowMs) }
@@ -1487,8 +1493,8 @@ class ScheduledScanRunner @Inject constructor(
         )
 
         private const val MAX_NOTIFIED_IDS = 500
-        private const val LIVE_TRACKER_INITIAL_DELAY_MILLIS = 2_500L
-        private const val LIVE_TRACKER_POLL_MILLIS = 15_000L
+        private const val LIVE_TRACKER_INITIAL_DELAY_MILLIS = 8_000L
+        private const val LIVE_TRACKER_POLL_MILLIS = 45_000L
         private const val MIN_ACTIVE_WINDOW_MILLIS = 30L * 60_000L
         private const val SWING_ACTIVE_WINDOW_MILLIS = 36L * 60L * 60_000L
         internal const val MANUAL_SCAN_CALL_BUDGET = 24

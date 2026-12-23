@@ -26,8 +26,45 @@ data class PairRatioPoint(
 )
 
 /**
- * Full statistical pair-trading analytics snapshot including correlation, cointegration proxy,
- * AR(1) mean-reversion half-life, live Z-Score, and actionable signal.
+ * Results of the **Engle & Granger (1987) two-step cointegration test**, **ECM**, and **Dynamic ADL(1,1)**
+ * model evaluated on log prices (`y_t = ln(A)`, `x_t = ln(B)`).
+ */
+data class EngleGrangerResult(
+    val sampleSize: Int,
+    /** Static OLS long-run intercept (`δ0` in `y_t = δ0 + δ1 * x_t + u_t`). */
+    val intercept: Double,
+    /** Static OLS long-run hedge ratio / elasticity (`δ1`). */
+    val hedgeRatio: Double,
+    /** ADF test statistic on static residuals `u_t`. */
+    val adfTStat: Double,
+    /** MacKinnon (1991) finite-sample 1%, 5%, and 10% critical values (`n = 2`, constant included). */
+    val critical1Pct: Double,
+    val critical5Pct: Double,
+    val critical10Pct: Double,
+    /** True when `adfTStat < critical5Pct` (rejects unit root in residuals at 5%). */
+    val isStationary5Pct: Boolean,
+    val isStationary10Pct: Boolean,
+    /** Error-Correction Model adjustment speed `α` (`Δy_t = φ0 + φ1 Δy_{t-1} + θ1 Δx_{t-1} + α û_{t-1} + ε_t`). Must be negative. */
+    val ecmAlpha: Double,
+    val ecmAlphaTStat: Double,
+    val ecmAlphaNegative: Boolean,
+    /** Dynamic ADL(1,1) long-run hedge ratio `(β0 + β1) / (1 - γ)` reducing small-sample OLS bias. */
+    val adlLongRunHedgeRatio: Double?,
+    val adlGamma: Double?,
+    /** Current disequilibrium residual `û_t = y_t - δ0 - δ1 * x_t`. */
+    val latestResidual: Double,
+    /** Z-Score of the current disequilibrium residual relative to its full-sample std dev. */
+    val residualZScore: Double,
+    /** True when raw correlation looks strong (`|r| >= 0.60`) yet residuals fail stationarity / ECM — classic spurious regression trap. */
+    val isSpuriousRisk: Boolean,
+    /** Plain-English verdict string for UI display. */
+    val verdict: String
+)
+
+/**
+ * Full statistical pair-trading analytics snapshot including correlation, true Engle-Granger
+ * cointegration (`ADF + MacKinnon 1991 + ECM + ADL(1,1)`), AR(1) mean-reversion half-life,
+ * live Z-Score, and actionable signal.
  */
 data class PairCointegrationResult(
     val symbolA: String,
@@ -42,7 +79,8 @@ data class PairCointegrationResult(
     val rollingStdDev: Double,
     val currentZScore: Double,
     val signal: PairTradingSignal,
-    val series: List<PairRatioPoint>
+    val series: List<PairRatioPoint>,
+    val engleGranger: EngleGrangerResult? = null
 ) {
     companion object {
         val EMPTY = PairCointegrationResult(
@@ -58,7 +96,8 @@ data class PairCointegrationResult(
             rollingStdDev = 0.0,
             currentZScore = 0.0,
             signal = PairTradingSignal.NEUTRAL,
-            series = emptyList()
+            series = emptyList(),
+            engleGranger = null
         )
     }
 }
@@ -92,22 +131,19 @@ data class PairCombinedPnl(
  * Pure-Kotlin Statistical Pair Trading & Ratio Analytics Engine:
  * - Synthetic Ratio (`Close_A / Close_B`) alignment
  * - Rolling Mean, Rolling StdDev, and Real-Time **Z-Score**
- * - Pearson Correlation, OLS AR(1) **Half-Life of Mean Reversion**, and **Cointegration Proxy**
+ * - **Engle & Granger (1987) two-step Cointegration**:
+ *   1. Static OLS long-run regression on log prices (`y_t = δ0 + δ1 * x_t + u_t`)
+ *   2. ADF unit-root test on residuals vs **MacKinnon (1991)** finite-sample critical values (`n=2`)
+ *   3. **Error Correction Model (ECM)** verifying negative adjustment coefficient `α < 0`
+ *   4. **Dynamic ADL(1,1)** long-run elasticity reducing small-sample bias
+ * - Spurious-regression warning when raw correlation is high yet residuals fail stationarity
  * - **Dollar-Neutral Position Sizing** and **Combined Pair P&L Tracking** (`BigDecimal`)
  */
 object PairTradingEngine {
 
     /**
      * Analyzes two OHLCV candle series to compute rolling Z-Score, correlation, AR(1) half-life,
-     * cointegration score, and mean-reversion pair-trading signal.
-     *
-     * @param symbolA Numerator symbol (`A`).
-     * @param symbolB Denominator symbol (`B`).
-     * @param candlesA Historical candles for symbol A.
-     * @param candlesB Historical candles for symbol B.
-     * @param lookback Rolling window length for mean/stdDev Z-Score (default 20 bars).
-     * @param entryZ Absolute Z-Score threshold for entry signals (default 2.0σ).
-     * @param exitZ Absolute Z-Score band indicating mean reversion (default 0.5σ).
+     * Engle-Granger cointegration diagnostics (ADF + ECM + ADL), and mean-reversion signal.
      */
     fun analyzePair(
         symbolA: String,
@@ -163,24 +199,39 @@ object PairTradingEngine {
         }
 
         val corr = pearsonCorrelation(closesA, closesB)
-        val halfLife = estimateHalfLifeBars(ratios)
-        // Stationary mean-reverting spread: negative AR(1) slope with finite short half-life & strong correlation
+        val eg = runEngleGrangerTest(closesA.map { ln(it) }, closesB.map { ln(it) }, corr)
+        val residualSeries = eg?.let { res ->
+            closesA.indices.map { i -> ln(closesA[i]) - res.intercept - res.hedgeRatio * ln(closesB[i]) }
+        }
+        val halfLife = estimateHalfLifeBars(residualSeries ?: ratios)
+
         val halfLifeScore = when {
             halfLife == null -> 0.0
             halfLife in 2.0..40.0 -> 1.0 - (halfLife / 50.0)
             halfLife > 40.0 -> 0.15
             else -> 0.0
         }
-        val stationarityScore = ((abs(corr) * 0.55) + (halfLifeScore * 0.45)).coerceIn(0.0, 1.0)
-        val isCointegrated = abs(corr) >= 0.60 && halfLife != null && halfLife in 1.5..60.0
+        val isCointegrated = if (eg != null && eg.sampleSize >= 25) {
+            eg.isStationary5Pct && eg.ecmAlphaNegative
+        } else {
+            abs(corr) >= 0.60 && halfLife != null && halfLife in 1.5..60.0
+        }
+        val stationarityScore = if (eg != null) {
+            val adfStrength = ((-eg.adfTStat) / (-eg.critical1Pct)).coerceIn(0.0, 1.0)
+            val ecmBonus = if (eg.ecmAlphaNegative) 0.25 else 0.0
+            ((adfStrength * 0.55) + (halfLifeScore * 0.20) + ecmBonus).coerceIn(0.0, 1.0)
+        } else {
+            ((abs(corr) * 0.55) + (halfLifeScore * 0.45)).coerceIn(0.0, 1.0)
+        }
 
         val lastPt = points.last()
         val lastMean = lastPt.rollingMean ?: ratios.average()
         val lastWindow = ratios.takeLast(win)
         val lastStd = sqrt(lastWindow.sumOf { (it - lastMean) * (it - lastMean) } / max(1, lastWindow.size))
-        val z = lastPt.zScore ?: 0.0
+        val z = eg?.residualZScore ?: lastPt.zScore ?: 0.0
 
         val signal = when {
+            eg != null && eg.isSpuriousRisk -> PairTradingSignal.NEUTRAL
             z <= -entryZ -> PairTradingSignal.LONG_SPREAD
             z >= entryZ -> PairTradingSignal.SHORT_SPREAD
             abs(z) <= exitZ -> PairTradingSignal.EXIT_MEAN_REVERT
@@ -200,8 +251,225 @@ object PairTradingEngine {
             rollingStdDev = lastStd,
             currentZScore = z,
             signal = signal,
-            series = points
+            series = points,
+            engleGranger = eg
         )
+    }
+
+    /**
+     * Runs the complete **Engle-Granger two-step cointegration test**, **ECM**, and **Dynamic ADL(1,1)**
+     * on two aligned log-price series `y` (`A`) and `x` (`B`). Returns `null` if fewer than 20 bars.
+     */
+    fun runEngleGrangerTest(
+        logY: List<Double>,
+        logX: List<Double>,
+        rawCorrelation: Double = 0.0
+    ): EngleGrangerResult? {
+        val n = minOf(logY.size, logX.size)
+        if (n < 20) return null
+        val y = logY.takeLast(n)
+        val x = logX.takeLast(n)
+
+        // Step 1: Static long-run OLS regression y_t = δ0 + δ1 * x_t + u_t
+        val meanX = x.average()
+        val meanY = y.average()
+        var sxx = 0.0
+        var sxy = 0.0
+        for (i in 0 until n) {
+            val dx = x[i] - meanX
+            sxx += dx * dx
+            sxy += dx * (y[i] - meanY)
+        }
+        if (sxx < 1e-12) return null
+        val hedgeRatio = sxy / sxx
+        val intercept = meanY - hedgeRatio * meanX
+        val u = DoubleArray(n) { i -> y[i] - intercept - hedgeRatio * x[i] }
+
+        // Residual Z-score
+        val uMean = u.average()
+        val uStd = sqrt(u.sumOf { (it - uMean) * (it - uMean) } / max(1, n - 2))
+        val latestU = u.last()
+        val resZ = if (uStd > 1e-9) (latestU - uMean) / uStd else 0.0
+
+        // Step 1b: ADF test on residuals Δu_t = γ * u_{t-1} + φ1 * Δu_{t-1} + e_t (no constant: residuals are zero-mean)
+        val m = n - 2
+        val adfRows = Array(m) { DoubleArray(2) }
+        val adfTarget = DoubleArray(m)
+        for (i in 0 until m) {
+            val t = i + 2
+            adfTarget[i] = u[t] - u[t - 1]
+            adfRows[i][0] = u[t - 1]
+            adfRows[i][1] = u[t - 1] - u[t - 2]
+        }
+        val adfOls = solveOls(adfRows, adfTarget)
+        val adfTStat = adfOls?.tStats?.getOrNull(0) ?: run {
+            // Fallback pure DF(0): Δu_t = γ * u_{t-1}
+            var num = 0.0
+            var den = 0.0
+            for (t in 1 until n) {
+                val du = u[t] - u[t - 1]
+                num += u[t - 1] * du
+                den += u[t - 1] * u[t - 1]
+            }
+            if (den < 1e-12) 0.0 else {
+                val g = num / den
+                var rss = 0.0
+                for (t in 1 until n) {
+                    val e = (u[t] - u[t - 1]) - g * u[t - 1]
+                    rss += e * e
+                }
+                val se = sqrt((rss / max(1, n - 2)) / den)
+                if (se > 1e-12) g / se else 0.0
+            }
+        }
+
+        // MacKinnon (1991) finite-sample critical values for Engle-Granger cointegration (n = 2, constant)
+        val tDouble = n.toDouble()
+        val t2 = tDouble * tDouble
+        val crit1 = -3.9001 - (10.534 / tDouble) - (30.03 / t2)
+        val crit5 = -3.3377 - (5.967 / tDouble) - (8.98 / t2)
+        val crit10 = -3.0462 - (4.069 / tDouble) - (5.73 / t2)
+        val stat5 = adfTStat < crit5
+        val stat10 = adfTStat < crit10
+
+        // Step 2: Error Correction Model (ECM) Δy_t = φ0 + φ1 Δy_{t-1} + θ1 Δx_{t-1} + α * u_{t-1} + ε_t
+        val ecmRows = Array(m) { DoubleArray(4) }
+        val ecmTarget = DoubleArray(m)
+        for (i in 0 until m) {
+            val t = i + 2
+            ecmTarget[i] = y[t] - y[t - 1]
+            ecmRows[i][0] = 1.0
+            ecmRows[i][1] = y[t - 1] - y[t - 2]
+            ecmRows[i][2] = x[t - 1] - x[t - 2]
+            ecmRows[i][3] = u[t - 1]
+        }
+        val ecmOls = solveOls(ecmRows, ecmTarget)
+        val ecmAlpha = ecmOls?.beta?.getOrNull(3) ?: 0.0
+        val ecmAlphaT = ecmOls?.tStats?.getOrNull(3) ?: 0.0
+        val ecmNegative = ecmAlpha < -1e-4
+
+        // Dynamic ADL(1,1): y_t = c + β0 * x_t + β1 * x_{t-1} + γ * y_{t-1} + ε_t
+        val adlRows = Array(n - 1) { DoubleArray(4) }
+        val adlTarget = DoubleArray(n - 1)
+        for (i in 0 until n - 1) {
+            val t = i + 1
+            adlTarget[i] = y[t]
+            adlRows[i][0] = 1.0
+            adlRows[i][1] = x[t]
+            adlRows[i][2] = x[t - 1]
+            adlRows[i][3] = y[t - 1]
+        }
+        val adlOls = solveOls(adlRows, adlTarget)
+        val adlGamma = adlOls?.beta?.getOrNull(3)
+        val adlLongRun = if (adlOls != null && adlGamma != null && abs(1.0 - adlGamma) > 0.05) {
+            (adlOls.beta[1] + adlOls.beta[2]) / (1.0 - adlGamma)
+        } else null
+
+        val isSpurious = abs(rawCorrelation) >= 0.60 && (!stat5 || !ecmNegative)
+        val verdict = when {
+            stat5 && ecmNegative -> "Cointegrated (5% MacKinnon, ECM α < 0)"
+            stat10 && ecmNegative -> "Borderline (10% MacKinnon, ECM α < 0)"
+            isSpurious -> "Spurious Risk (high corr, non-stationary spread)"
+            else -> "Not Cointegrated (unit root not rejected)"
+        }
+
+        return EngleGrangerResult(
+            sampleSize = n,
+            intercept = intercept,
+            hedgeRatio = hedgeRatio,
+            adfTStat = adfTStat,
+            critical1Pct = crit1,
+            critical5Pct = crit5,
+            critical10Pct = crit10,
+            isStationary5Pct = stat5,
+            isStationary10Pct = stat10,
+            ecmAlpha = ecmAlpha,
+            ecmAlphaTStat = ecmAlphaT,
+            ecmAlphaNegative = ecmNegative,
+            adlLongRunHedgeRatio = adlLongRun,
+            adlGamma = adlGamma,
+            latestResidual = latestU,
+            residualZScore = resZ,
+            isSpuriousRisk = isSpurious,
+            verdict = verdict
+        )
+    }
+
+    private data class OlsFit(val beta: DoubleArray, val tStats: DoubleArray)
+
+    /** Solves OLS `beta = (X^T X)^{-1} X^T y` with homoscedastic t-stats via Gaussian elimination. */
+    private fun solveOls(x: Array<DoubleArray>, y: DoubleArray): OlsFit? {
+        val rows = x.size
+        val cols = x.firstOrNull()?.size ?: return null
+        if (rows <= cols + 1) return null
+
+        val xtx = Array(cols) { DoubleArray(cols) }
+        val xty = DoubleArray(cols)
+        for (r in 0 until rows) {
+            for (i in 0 until cols) {
+                xty[i] += x[r][i] * y[r]
+                for (j in 0 until cols) {
+                    xtx[i][j] += x[r][i] * x[r][j]
+                }
+            }
+        }
+        val inv = invertMatrix(xtx) ?: return null
+        val beta = DoubleArray(cols) { i ->
+            var s = 0.0
+            for (j in 0 until cols) s += inv[i][j] * xty[j]
+            s
+        }
+        var rss = 0.0
+        for (r in 0 until rows) {
+            var pred = 0.0
+            for (c in 0 until cols) pred += x[r][c] * beta[c]
+            val e = y[r] - pred
+            rss += e * e
+        }
+        val sigma2 = rss / max(1, rows - cols)
+        val tStats = DoubleArray(cols) { i ->
+            val v = sigma2 * inv[i][i]
+            if (v > 1e-18) beta[i] / sqrt(v) else 0.0
+        }
+        return OlsFit(beta, tStats)
+    }
+
+    private fun invertMatrix(matrix: Array<DoubleArray>): Array<DoubleArray>? {
+        val n = matrix.size
+        val aug = Array(n) { r ->
+            DoubleArray(2 * n) { c ->
+                when {
+                    c < n -> matrix[r][c]
+                    c - n == r -> 1.0
+                    else -> 0.0
+                }
+            }
+        }
+        for (i in 0 until n) {
+            var pivotRow = i
+            var maxAbs = abs(aug[i][i])
+            for (r in i + 1 until n) {
+                val a = abs(aug[r][i])
+                if (a > maxAbs) {
+                    maxAbs = a
+                    pivotRow = r
+                }
+            }
+            if (maxAbs < 1e-12) return null
+            if (pivotRow != i) {
+                val tmp = aug[i]
+                aug[i] = aug[pivotRow]
+                aug[pivotRow] = tmp
+            }
+            val pivot = aug[i][i]
+            for (c in 0 until 2 * n) aug[i][c] /= pivot
+            for (r in 0 until n) {
+                if (r == i) continue
+                val factor = aug[r][i]
+                for (c in 0 until 2 * n) aug[r][c] -= factor * aug[i][c]
+            }
+        }
+        return Array(n) { r -> DoubleArray(n) { c -> aug[r][n + c] } }
     }
 
     /**

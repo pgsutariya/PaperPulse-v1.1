@@ -41,9 +41,18 @@ data class OptionLegQuote(
     val openInterest: Long = 0L,
     val oiChange: Long = 0L,
     val volume: Long = 0L,
-    val greeks: OptionGreeks? = null
+    val greeks: OptionGreeks? = null,
+    val bid: BigDecimal = BigDecimal.ZERO,
+    val ask: BigDecimal = BigDecimal.ZERO
 ) {
     val tokenKey: String get() = "$exchangeTypeCode:$symbolToken"
+
+    /** Returns bid/ask mid-price when both sides are positive and uncrossed; otherwise falls back to LTP. */
+    fun midPriceOrLtp(): Double {
+        val b = bid.toDouble()
+        val a = ask.toDouble()
+        return if (b > 0.0 && a > b) 0.5 * (b + a) else ltp.toDouble()
+    }
 }
 
 data class OptionChainRow(
@@ -175,8 +184,41 @@ object OptionGreeksCalculator {
     }
 
     /**
-     * Hybrid Newton-Raphson + bisection Implied Volatility solver.
-     * Guaranteed bounded convergence even for deep ITM / OTM options.
+     * Option price with continuous dividend/carry yield `q`.
+     * Set `q = r` for Black-76 futures/index/MCX pricing; `q = 0.0` (or dividend yield) for spot equities.
+     */
+    fun priceWithCarry(
+        spot: Double,
+        strike: Double,
+        t: Double,
+        r: Double,
+        q: Double,
+        sigma: Double,
+        isCall: Boolean
+    ): Double {
+        val safeT = max(t, MIN_TIME_YEARS)
+        val safeSpot = max(spot, 1e-6)
+        val safeStrike = max(strike, 1e-6)
+        val safeSigma = max(sigma, 1e-4)
+        val sqrtT = sqrt(safeT)
+        val discQ = exp(-q * safeT)
+        val discR = exp(-r * safeT)
+        val d1 = (ln(safeSpot / safeStrike) + (r - q + 0.5 * safeSigma * safeSigma) * safeT) / (safeSigma * sqrtT)
+        val d2 = d1 - safeSigma * sqrtT
+        return if (isCall) {
+            safeSpot * discQ * normCdf(d1) - safeStrike * discR * normCdf(d2)
+        } else {
+            safeStrike * discR * normCdf(-d2) - safeSpot * discQ * normCdf(-d1)
+        }
+    }
+
+    /**
+     * Hybrid Newton-Raphson + bisection Implied Volatility solver with Black-76 parity.
+     *
+     * - Returns `null` when `marketPrice` violates the intrinsic arbitrage floor (preserving clean skew/butterfly math).
+     * - Uses time-value Brenner-Subrahmanyam initial guess (avoids inflating deep-ITM guesses).
+     * - Runs 8 clamped Newton-Raphson iterations (`±0.50` max step, `vega > 1e-5` guard).
+     * - Automatically falls back to 24-iteration bisection over `[0.5%, 500%]` for deep-OTM/0-DTE/crypto wings.
      */
     fun solveImpliedVolatility(
         spot: Double,
@@ -184,33 +226,64 @@ object OptionGreeksCalculator {
         t: Double,
         r: Double,
         marketPrice: Double,
-        isCall: Boolean
+        isCall: Boolean,
+        dividendYield: Double = 0.0,
+        useBlack76: Boolean = false,
+        tol: Double = 1e-5,
+        maxNrIters: Int = 8,
+        maxBisectIters: Int = 24
     ): Double? {
-        val intrinsic = if (isCall) max(0.0, spot - strike * exp(-r * t)) else max(0.0, strike * exp(-r * t) - spot)
+        if (!marketPrice.isFinite() || !spot.isFinite() || !strike.isFinite() || spot <= 0.0 || strike <= 0.0) {
+            return null
+        }
+        val safeT = max(t, MIN_TIME_YEARS)
+        val q = if (useBlack76) r else dividendYield
+        val discQ = exp(-q * safeT)
+        val discR = exp(-r * safeT)
+        val intrinsic = if (isCall) {
+            max(0.0, spot * discQ - strike * discR)
+        } else {
+            max(0.0, strike * discR - spot * discQ)
+        }
         if (marketPrice <= intrinsic + 1e-4) return null
 
-        var low = 0.01
-        var high = 3.0
-        var sigma = 0.20
+        val minSigma = 0.005
+        val maxSigma = 5.0
+        val sqrtT = sqrt(safeT)
+        // Subtract intrinsic before Brenner-Subrahmanyam so deep-ITM options start sensibly too
+        val timeValue = max(marketPrice - intrinsic, 1e-4)
+        val atmGuess = sqrt(2.0 * Math.PI / safeT) * (timeValue / max(spot * discQ, 1e-6))
+        var sigma = atmGuess.coerceIn(0.03, 2.50)
 
-        for (i in 0 until 24) {
-            val price = blackScholesPrice(spot, strike, t, r, sigma, isCall)
+        // Phase 1: Clamped Newton-Raphson (fast convergence near ATM)
+        var converged = false
+        for (i in 0 until maxNrIters) {
+            val price = priceWithCarry(spot, strike, safeT, r, q, sigma, isCall)
             val diff = price - marketPrice
-            if (abs(diff) < 1e-4) return sigma
-
-            if (diff > 0.0) high = min(high, sigma) else low = max(low, sigma)
-
-            val sqrtT = sqrt(t)
-            val d1 = (ln(spot / strike) + (r + 0.5 * sigma * sigma) * t) / (sigma * sqrtT)
-            val vegaRaw = spot * normPdf(d1) * sqrtT
-            sigma = if (vegaRaw > 1e-6) {
-                val newton = sigma - diff / vegaRaw
-                if (newton > low && newton < high) newton else 0.5 * (low + high)
-            } else {
-                0.5 * (low + high)
+            if (abs(diff) < tol) {
+                converged = true
+                break
             }
+            val d1 = (ln(spot / strike) + (r - q + 0.5 * sigma * sigma) * safeT) / (sigma * sqrtT)
+            val vegaRaw = spot * discQ * normPdf(d1) * sqrtT
+            if (vegaRaw <= 1e-5) break
+            val step = (diff / vegaRaw).coerceIn(-0.50, 0.50)
+            sigma = (sigma - step).coerceIn(minSigma, maxSigma)
         }
-        return sigma.coerceIn(0.01, 3.0)
+        if (converged) return sigma
+
+        // Phase 2: Guaranteed bounded bisection fallback for low-vega wings & extreme tails
+        var low = minSigma
+        var high = maxSigma
+        var mid = 0.5 * (low + high)
+        for (i in 0 until maxBisectIters) {
+            val price = priceWithCarry(spot, strike, safeT, r, q, mid, isCall)
+            val diff = price - marketPrice
+            if (abs(diff) < tol) return mid
+            if (diff > 0.0) high = mid else low = mid
+            mid = 0.5 * (low + high)
+        }
+        return mid.coerceIn(minSigma, maxSigma)
     }
 
     fun parseExpiryToMillis(expiryLabel: String): Long? {

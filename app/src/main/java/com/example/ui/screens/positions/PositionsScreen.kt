@@ -704,13 +704,15 @@ private fun PositionsTableCard(
                                     .background(ltpFlashColor)
                                     .padding(horizontal = 4.dp, vertical = 1.dp)
                             )
-                            Text(
+                            com.example.ui.components.PulsingPnlBadge(
                                 text = RiskMath.formatSignedCurrency(item.unrealisedPnl, pos.segment),
+                                numericValue = item.unrealisedPnl.toDouble(),
+                                ltpKey = item.ltp,
+                                isPositive = isProfit,
                                 style = MonoPriceSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = pnlColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                horizontalPadding = 6.dp,
+                                verticalPadding = 2.dp,
+                                modifier = Modifier.testTag("position_table_pnl_${pos.symbol}")
                             )
                             pos.activeTargetPrice?.let { tgt ->
                                 Text(
@@ -964,10 +966,15 @@ private fun PositionCard(
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(
+                    com.example.ui.components.PulsingPnlBadge(
                         text = RiskMath.formatSignedCurrency(item.unrealisedPnl, pos.segment),
+                        numericValue = item.unrealisedPnl.toDouble(),
+                        ltpKey = item.ltp,
+                        isPositive = isProfit,
                         style = MonoPriceMedium,
-                        color = pnlColor
+                        horizontalPadding = 8.dp,
+                        verticalPadding = 3.dp,
+                        modifier = Modifier.testTag("position_card_pnl_${pos.symbol}")
                     )
                     if (tslTelemetry != null) {
                         Spacer(Modifier.height(4.dp))
@@ -1048,6 +1055,24 @@ private fun PositionCard(
                             text = displayPrice?.let { RiskMath.formatPrice(it, pos.segment) } ?: "None",
                             style = MonoPriceSmall
                         )
+                        if (pos.isTrailingTargetEnabled) {
+                            val stepSuffix = if (pos.trailingTargetTrailMode == com.example.domain.model.TrailMode.PERCENT) {
+                                "${pos.trailingTargetTrailValue.toPlainString()}%"
+                            } else {
+                                RiskMath.formatPrice(pos.trailingTargetTrailValue, pos.segment)
+                            }
+                            val statusMeta = if (pos.trailingTargetActivated) {
+                                val peak = pos.trailingTargetPeakPrice?.let { RiskMath.formatPrice(it, pos.segment) } ?: "--"
+                                "Step $stepSuffix • Peak $peak"
+                            } else {
+                                "Auto Step $stepSuffix • Waiting"
+                            }
+                            Text(
+                                text = statusMeta,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (pos.trailingTargetActivated) tradingColors.amber else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }

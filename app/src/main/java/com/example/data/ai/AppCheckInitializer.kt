@@ -35,6 +35,25 @@ fun ensureFirebaseInitialized(context: Context): Boolean {
 }
 
 /**
+ * Returns true if a debug App Check secret is already available either from the launch [intent]
+ * or persisted in Firebase's debug preference store for the active [FirebaseApp].
+ */
+fun hasAppCheckDebugToken(context: Context, intent: Intent?): Boolean {
+    if (!BuildConfig.DEBUG) return true
+    if (!intent?.getStringExtra(DEBUG_TOKEN_EXTRA)?.trim().isNullOrEmpty()) return true
+    val appContext = context.applicationContext ?: context
+    return runCatching {
+        if (!ensureFirebaseInitialized(appContext)) return@runCatching false
+        val persistenceKey = FirebaseApp.getInstance().persistenceKey
+        val debugPrefs = appContext.getSharedPreferences(
+            "$DEBUG_STORE_PREFIX$persistenceKey",
+            Context.MODE_PRIVATE
+        )
+        !debugPrefs.getString(DEBUG_SECRET_KEY, null).isNullOrBlank()
+    }.getOrDefault(false)
+}
+
+/**
  * Configures Firebase App Check before Compose UI or ViewModels initialize.
  * Must be invoked from MainActivity.onCreate() with the launch intent.
  */

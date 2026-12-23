@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -101,6 +102,7 @@ import com.example.domain.signal.SignalDirection
 import com.example.ui.components.AiSecondOpinionCard
 import com.example.ui.components.FeedHealthBadge
 import com.example.ui.components.FeedLostWarningBanner
+import com.example.ui.components.IcebergOrderTicketSheet
 import com.example.ui.components.InstrumentTypeBadge
 import com.example.ui.components.MarketDepthCard
 import com.example.ui.components.SegmentBadge
@@ -142,6 +144,7 @@ fun InstrumentDetailScreen(
     var showLiquidityProfilerSettings by remember { mutableStateOf(false) }
     var liquidityProfilerConfig by remember { mutableStateOf(LiquidityDeltaProfilerConfig()) }
     var showOrderConfirmDialog by remember { mutableStateOf(false) }
+    var showIcebergSheet by remember { mutableStateOf(false) }
     var quickTradeMode by remember { mutableStateOf(true) }
     var instantExecute by remember { mutableStateOf(true) }
     var fitContentSignal by remember { mutableStateOf(0) }
@@ -208,6 +211,29 @@ fun InstrumentDetailScreen(
                 viewModel.placeOrder()
             },
             onDismiss = { showOrderConfirmDialog = false }
+        )
+    }
+
+    if (showIcebergSheet && inst != null) {
+        IcebergOrderTicketSheet(
+            symbol = inst.symbol,
+            segment = inst.segment,
+            defaultSide = draft.side,
+            defaultLimitPrice = draft.limitPriceText.toDoubleOrNull() ?: inst.ltp.toDouble(),
+            lotSize = inst.lotSize,
+            onSubmit = { side, limitPrice, totalQty, sliceMode, disclosedQty, splitLegs, applyFreezeAutoSplit ->
+                viewModel.submitIcebergOrder(
+                    side = side,
+                    limitPrice = limitPrice,
+                    totalQty = totalQty,
+                    sliceMode = sliceMode,
+                    disclosedQty = disclosedQty,
+                    splitLegs = splitLegs,
+                    applyFreezeAutoSplit = applyFreezeAutoSplit,
+                    onDone = { showIcebergSheet = false }
+                )
+            },
+            onDismiss = { showIcebergSheet = false }
         )
     }
 
@@ -739,6 +765,23 @@ fun InstrumentDetailScreen(
                                 )
                             )
                         }
+                        FilterChip(
+                            selected = showIcebergSheet,
+                            onClick = { showIcebergSheet = true },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.AcUnit,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Iceberg", fontWeight = FontWeight.Bold) },
+                            modifier = Modifier.testTag("order_type_iceberg"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.primary
+                            )
+                        )
                     }
 
                     Text("PAPER BOOK", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

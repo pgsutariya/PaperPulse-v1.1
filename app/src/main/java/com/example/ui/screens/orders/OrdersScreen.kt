@@ -67,6 +67,7 @@ import com.example.domain.model.OrderSide
 import com.example.domain.model.OrderStatus
 import com.example.domain.model.ValidityType
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.IcebergOpenOrdersSection
 import com.example.ui.components.MarketDepthCard
 import com.example.ui.components.SegmentBadge
 import com.example.ui.components.ValidityStateBadge
@@ -81,6 +82,7 @@ fun OrdersScreen(
     viewModel: OrdersViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val icebergOrders by viewModel.icebergOrders.collectAsStateWithLifecycle()
     val editorDraft by viewModel.orderEditorDraft.collectAsStateWithLifecycle()
     val editorOrderBook by viewModel.editorOrderBook.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -131,7 +133,7 @@ fun OrdersScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            if (state.orders.isEmpty()) {
+            if (state.orders.isEmpty() && icebergOrders.isEmpty()) {
                 EmptyStatePanel(
                     icon = Icons.AutoMirrored.Rounded.ReceiptLong,
                     title = "No orders in ${state.selectedTab.label}",
@@ -143,6 +145,15 @@ fun OrdersScreen(
                     contentPadding = PaddingValues(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (icebergOrders.isNotEmpty()) {
+                        item(key = "iceberg_parent_orders_block") {
+                            IcebergOpenOrdersSection(
+                                orders = icebergOrders,
+                                onSimulateFillTick = viewModel::simulateIcebergFillTick,
+                                onCancelOrder = viewModel::cancelIcebergOrder
+                            )
+                        }
+                    }
                     items(state.orders, key = { it.id }) { order ->
                         OrderRowCard(
                             order = order,

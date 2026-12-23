@@ -122,3 +122,18 @@ data class StudyHubRoute(val initialTab: Int = 0)
 @Serializable
 data class DualScalpChartRoute(val initialSpotSymbol: String = "NIFTY")
 
+/** Style-filtered Quantsapp-style Tool Hub organizing every live desk and planned roadmap tool. */
+@Serializable
+data class ToolHubRoute(val initialCategory: String = "MARKETS")
+
+/** Phase 3 NSE EOD Desk: Ban List / MWPL, Participant OI, and Rollover %. */
+@Serializable
+data class NseEodDeskRoute(val initialTab: Int = 0)
+
+/** Phase 4 Static IP Broker Router: SEBI-compliant multi-broker VPS relay config & /health tester. */
+@Serializable
+data object BrokerRouterRoute
+
+/** Phase 4 Options Club & Live Sessions: Playbook modules, persistent bookmarks & daily checklist. */
+@Serializable
+data object OptionsClubRoute

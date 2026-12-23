@@ -41,6 +41,8 @@ import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.TableRows
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -61,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,9 +94,11 @@ import com.example.ui.components.InstrumentTypeBadge
 import com.example.ui.components.OptionChainModalSheet
 import com.example.ui.components.PortfolioPulseHeader
 import com.example.ui.components.PriceAlertsManagerDialog
+import com.example.ui.components.PulsingPnlBadge
 import com.example.ui.components.SegmentBadge
 import com.example.ui.components.SetPriceAlertDialog
 import com.example.ui.components.SparklineChart
+import com.example.ui.components.TodayCommandBar
 import com.example.ui.components.WatchlistNewsFeedSection
 import com.example.ui.screens.market.FundamentalAnalysisDialog
 import com.example.ui.theme.LocalTradingColors
@@ -127,6 +132,7 @@ fun WatchlistScreen(
     viewModel: WatchlistViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val commandBarState by viewModel.commandBarState.collectAsStateWithLifecycle()
     var alertTargetSymbol by remember { mutableStateOf<String?>(null) }
     var showAlertsManager by remember { mutableStateOf(false) }
     var showCreateWatchlistDialog by remember { mutableStateOf(false) }
@@ -195,6 +201,7 @@ fun WatchlistScreen(
 
     WatchlistScreenContent(
         state = state,
+        commandBarState = commandBarState,
         onSearchChange = viewModel::onSearchChange,
         onSegmentSelected = viewModel::onSegmentSelected,
         onTypeSelected = viewModel::onTypeSelected,
@@ -423,6 +430,7 @@ fun WatchlistScreen(
 @Composable
 fun WatchlistScreenContent(
     state: WatchlistUiState,
+    commandBarState: WatchlistViewModel.CommandBarState = WatchlistViewModel.CommandBarState(),
     onSearchChange: (String) -> Unit,
     onSegmentSelected: (MarketSegment?) -> Unit,
     onTypeSelected: (InstrumentType?) -> Unit,
@@ -462,6 +470,7 @@ fun WatchlistScreenContent(
 ) {
     val tradingColors = LocalTradingColors.current
     val showLiveSection = state.isLiveSearching || state.liveSearchResults.isNotEmpty() || state.liveSearchError != null
+    var compactTableMode by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -510,6 +519,20 @@ fun WatchlistScreenContent(
                     onSelectSpotSymbol = { sym -> onOpenChart(sym) }
                 )
             }
+        }
+
+        item(key = "watchlist_today_command_bar") {
+            TodayCommandBar(
+                todayTotalPnlInr = commandBarState.todayTotalPnlInr,
+                dailyLossUsedPercent = commandBarState.dailyLossUsedPercent,
+                maxDailyLossPercent = commandBarState.maxDailyLossPercent,
+                isGlobalLocked = commandBarState.isGlobalLocked,
+                lockReason = commandBarState.lockReason,
+                isAutoTradeEnabled = commandBarState.isAutoTradeEnabled,
+                isFeedStalePaused = commandBarState.isFeedStalePaused,
+                feedHealth = commandBarState.feedHealth,
+                onReconnectFeed = onReconnectFeed
+            )
         }
 
         item(key = "watchlist_portfolio_header") {
@@ -1017,15 +1040,62 @@ fun WatchlistScreenContent(
                 }
             }
 
-            if (state.instruments.isNotEmpty() && showLiveSection) {
+            if (state.instruments.isNotEmpty()) {
                 item(key = "watchlist_saved_header") {
-                    Text(
-                        text = "MY WATCHLIST",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (showLiveSection) "MY WATCHLIST (${state.instruments.size})" else "WATCHLIST (${state.instruments.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { compactTableMode = false },
+                                modifier = Modifier.testTag("watchlist_view_cards_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ViewAgenda,
+                                    contentDescription = "Card view",
+                                    tint = if (!compactTableMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { compactTableMode = true },
+                                modifier = Modifier.testTag("watchlist_view_table_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.TableRows,
+                                    contentDescription = "Compact table view",
+                                    tint = if (compactTableMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (compactTableMode && state.instruments.isNotEmpty()) {
+                item(key = "watchlist_table_column_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("SYMBOL", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1.3f))
+                        Text("LTP", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.9f))
+                        Text("CHG%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.9f))
+                        Text("ACT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(88.dp))
+                    }
                 }
             }
 
@@ -1037,29 +1107,140 @@ fun WatchlistScreenContent(
                     OptionChainEligibility.resolveUnderlying(instrument)
                 }
                 val isSearching = state.searchQuery.isNotBlank()
-                InstrumentRowCard(
-                    instrument = instrument,
-                    feedBadge = badge,
-                    activeAlerts = activeAlerts,
-                    canShowFundamentals = hasFundamentals,
-                    optionChainUnderlying = optionChainUnderlying,
-                    onClick = {
-                        if (isSearching) {
-                            onQuickTrade(instrument.symbol, OrderSide.BUY)
-                        } else {
-                            onOpenOrderTicket(instrument.symbol)
-                        }
-                    },
-                    onQuickBuy = { onQuickTrade(instrument.symbol, OrderSide.BUY) },
-                    onQuickSell = { onQuickTrade(instrument.symbol, OrderSide.SELL) },
-                    onOpenChart = { onOpenChart(instrument.symbol) },
-                    onOpenOrderTicket = { onOpenOrderTicket(instrument.symbol) },
-                    onSetPriceAlert = { onSetPriceAlertClick(instrument.symbol) },
-                    onFilterNewsForSymbol = { onSelectNewsSymbol(instrument.symbol) },
-                    onOpenFundamentals = { onOpenFundamentals(instrument.symbol) },
-                    onOpenOptionChain = { optionChainUnderlying?.let(onOpenOptionChain) },
-                    onRemoveFromWatchlist = { onRemoveFromActiveWatchlist(instrument.symbol) }
+                if (compactTableMode) {
+                    WatchlistCompactTableRow(
+                        instrument = instrument,
+                        onOpenTicket = { onOpenOrderTicket(instrument.symbol) },
+                        onQuickBuy = { onQuickTrade(instrument.symbol, OrderSide.BUY) },
+                        onQuickSell = { onQuickTrade(instrument.symbol, OrderSide.SELL) }
+                    )
+                } else {
+                    InstrumentRowCard(
+                        instrument = instrument,
+                        feedBadge = badge,
+                        activeAlerts = activeAlerts,
+                        canShowFundamentals = hasFundamentals,
+                        optionChainUnderlying = optionChainUnderlying,
+                        onClick = {
+                            if (isSearching) {
+                                onQuickTrade(instrument.symbol, OrderSide.BUY)
+                            } else {
+                                onOpenOrderTicket(instrument.symbol)
+                            }
+                        },
+                        onQuickBuy = { onQuickTrade(instrument.symbol, OrderSide.BUY) },
+                        onQuickSell = { onQuickTrade(instrument.symbol, OrderSide.SELL) },
+                        onOpenChart = { onOpenChart(instrument.symbol) },
+                        onOpenOrderTicket = { onOpenOrderTicket(instrument.symbol) },
+                        onSetPriceAlert = { onSetPriceAlertClick(instrument.symbol) },
+                        onFilterNewsForSymbol = { onSelectNewsSymbol(instrument.symbol) },
+                        onOpenFundamentals = { onOpenFundamentals(instrument.symbol) },
+                        onOpenOptionChain = { optionChainUnderlying?.let(onOpenOptionChain) },
+                        onRemoveFromWatchlist = { onRemoveFromActiveWatchlist(instrument.symbol) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchlistCompactTableRow(
+    instrument: Instrument,
+    onOpenTicket: () -> Unit,
+    onQuickBuy: () -> Unit,
+    onQuickSell: () -> Unit
+) {
+    val tradingColors = LocalTradingColors.current
+    val isPositive = instrument.changePercent >= BigDecimal.ZERO
+    val pctText = "${if (isPositive) "+" else ""}${String.format(Locale.US, "%.2f", instrument.changePercent.toDouble())}%"
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenTicket)
+            .testTag("watchlist_table_row_${instrument.symbol}"),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, tradingColors.border)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1.3f)) {
+                Text(
+                    text = instrument.symbol,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Text(
+                    text = instrument.segment.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = RiskMath.formatPrice(instrument.ltp, instrument.segment),
+                style = MonoPriceSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                modifier = Modifier.weight(0.9f)
+            )
+            Box(modifier = Modifier.weight(0.9f)) {
+                PulsingPnlBadge(
+                    text = pctText,
+                    numericValue = instrument.changePercent.toDouble(),
+                    ltpKey = instrument.ltp.toPlainString(),
+                    tickDirectionHint = instrument.lastTickDirection,
+                    isPositive = isPositive,
+                    style = MonoPriceSmall
+                )
+            }
+            Row(
+                modifier = Modifier.width(88.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = tradingColors.bullishContainer,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onQuickBuy)
+                        .testTag("watchlist_table_buy_${instrument.symbol}")
+                ) {
+                    Text(
+                        text = "B",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = tradingColors.bullish,
+                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = tradingColors.bearishContainer,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onQuickSell)
+                        .testTag("watchlist_table_sell_${instrument.symbol}")
+                ) {
+                    Text(
+                        text = "S",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = tradingColors.bearish,
+                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
             }
         }
     }
@@ -1426,18 +1607,18 @@ private fun InstrumentRowCard(
                     }
                     Spacer(Modifier.height(4.dp))
                     val sign = if (isPositive) "+" else ""
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (isPositive) tradingColors.bullishContainer else tradingColors.bearishContainer
-                    ) {
-                        Text(
-                            text = "$sign${instrument.changePercent}%",
-                            style = MonoPriceSmall,
-                            color = pctColor,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
+                    com.example.ui.components.PulsingPnlBadge(
+                        text = "$sign${instrument.changePercent}%",
+                        numericValue = instrument.changePercent.toDouble(),
+                        ltpKey = instrument.ltp,
+                        isPositive = isPositive,
+                        tickDirectionHint = instrument.lastTickDirection,
+                        style = MonoPriceSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        horizontalPadding = 6.dp,
+                        verticalPadding = 2.dp,
+                        modifier = Modifier.testTag("watchlist_pnl_badge_${instrument.symbol}")
+                    )
                     Spacer(Modifier.height(6.dp))
                     // 1-Tap Direct Quick Trade & Chart actions right on each row
                     Row(

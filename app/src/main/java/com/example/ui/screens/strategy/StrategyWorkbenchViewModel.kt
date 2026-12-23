@@ -2,10 +2,16 @@ package com.example.ui.screens.strategy
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.preferences.TrailingAtrPreset
+import com.example.data.preferences.TrailingAtrPresetBundle
+import com.example.data.preferences.TrailingAtrPresetStore
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.data.signal.SignalRepository
+import com.example.data.workspace.WorkspaceRepository
+import com.example.domain.analysis.AdvancedIndicators
+import com.example.domain.signal.TechnicalIndicators
 import com.example.domain.model.AccountState
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
@@ -36,11 +42,15 @@ import com.example.domain.strategy.WorkbenchState
 import com.example.domain.strategy.defaultScreenRules
 import com.example.ui.screens.chart.FallbackCandleSynthesizer
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -52,8 +62,10 @@ import javax.inject.Inject
 /** Which pane of the workbench is showing. */
 enum class WorkbenchTab(val label: String) {
     SCANNER("Scanner"),
+    RSI_DIVERGENCE("RSI Div"),
     PLAN_AND_SIZE("Plan & Size"),
     TRAILING_ATR("Trailing ATR"),
+    MICRO_SL("Micro SL"),
     SIMULATOR("Simulator"),
     TAX_LOTS("Tax lots"),
     REBALANCE("Rebalance"),
@@ -99,6 +111,15 @@ data class StrategyWorkbenchUiState(
     val scannerDeltaVetoedCount: Int = 0,
     val scannerHasRun: Boolean = false,
 
+    // --- rsi divergence scanner (watchlist)
+    val rsiDivRows: List<RsiDivergenceRow> = emptyList(),
+    val rsiDivTimeframe: Timeframe = Timeframe.M15,
+    val rsiDivPeriod: Int = 14,
+    val rsiDivFilter: RsiDivergenceFilter = RsiDivergenceFilter.ALL,
+    val rsiDivScannedCount: Int = 0,
+    val rsiDivUsingWatchlist: Boolean = true,
+    val rsiDivHasRun: Boolean = false,
+
     // --- plan & size
     val planSymbol: String = "",
     val planEntry: String = "",
@@ -131,6 +152,16 @@ data class StrategyWorkbenchUiState(
     val trailingTargetStepMult: String = "0.75",
     val trailingActivationAtr: String = "1.0",
     val trailingAutoAdaptVol: Boolean = true,
+    val trailingAutoTargetSteps: Boolean = true,
+    val trailingTargetStepMode: TrailingAtrCalculator.TrailingTargetStepMode = TrailingAtrCalculator.TrailingTargetStepMode.ATR_STEP,
+    val trailingLadderSteps: Int = 4,
+    val trailingCustomTslStepDist: String = "",
+    val trailingCustomTargetStepDist: String = "",
+    val trailingStepMultiplier: String = "1.00",
+    val trailingRStepIncrement: String = "0.50",
+    val trailingPresetSource: String = "Built-in",
+    val trailingHasSymbolPreset: Boolean = false,
+    val trailingRecentCandles: List<com.example.domain.signal.Candle> = emptyList(),
     val trailingPlan: TrailingAtrCalculator.Plan? = null,
     val trailingError: String? = null,
 
@@ -202,7 +233,9 @@ class StrategyWorkbenchViewModel @Inject constructor(
     private val tradingRepository: TradingRepository,
     private val signalRepository: SignalRepository,
     private val preferencesRepository: TradingPreferencesRepository,
-    private val orderflowTapeRepository: OrderflowTapeRepository
+    private val orderflowTapeRepository: OrderflowTapeRepository,
+    private val trailingAtrPresetStore: TrailingAtrPresetStore,
+    private val workspaceRepository: WorkspaceRepository
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(StrategyWorkbenchUiState())
@@ -211,8 +244,24 @@ class StrategyWorkbenchViewModel @Inject constructor(
     /** Daily closes are reread per scan but cached within one, so a scan walks each symbol once. */
     private val dailyCloseCache = mutableMapOf<String, List<Double>>()
     private var scannerAutoRunTriggered = false
+    private var presetBundle: TrailingAtrPresetBundle = TrailingAtrPresetBundle()
 
     init {
+        viewModelScope.launch {
+            trailingAtrPresetStore.presetsFlow.collect { bundle ->
+                presetBundle = bundle
+                val sym = _state.value.trailingSymbol
+                if (sym.isNotBlank()) {
+                    val (_, source) = bundle.resolveFor(sym)
+                    _state.update {
+                        it.copy(
+                            trailingPresetSource = source,
+                            trailingHasSymbolPreset = bundle.symbolPresets.containsKey(sym.trim().uppercase())
+                        )
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             marketDataRepository.instruments.collect { list ->
                 _state.update { s ->
@@ -251,8 +300,104 @@ class StrategyWorkbenchViewModel @Inject constructor(
     fun selectTab(tab: WorkbenchTab) {
         _state.update { it.copy(tab = tab, message = null) }
         if (tab == WorkbenchTab.SCANNER && !_state.value.scannerHasRun) runScanner()
+        if (tab == WorkbenchTab.RSI_DIVERGENCE && !_state.value.rsiDivHasRun) runRsiDivergenceScan()
         if (tab == WorkbenchTab.TRAILING_ATR) ensureTrailingSeeded()
         if (tab == WorkbenchTab.TAX_LOTS) refreshHarvest()
+    }
+
+    fun setRsiDivTimeframe(tf: Timeframe) {
+        _state.update { it.copy(rsiDivTimeframe = tf) }
+        runRsiDivergenceScan()
+    }
+
+    fun setRsiDivPeriod(period: Int) {
+        _state.update { it.copy(rsiDivPeriod = period) }
+        runRsiDivergenceScan()
+    }
+
+    fun setRsiDivFilter(filter: RsiDivergenceFilter) {
+        _state.update { it.copy(rsiDivFilter = filter) }
+    }
+
+    fun runRsiDivergenceScan() {
+        val snapshot = _state.value
+        val tf = snapshot.rsiDivTimeframe
+        val rsiPeriod = snapshot.rsiDivPeriod
+        viewModelScope.launch {
+            _state.update { it.copy(isWorking = true) }
+            val result = withContext(Dispatchers.Default) {
+                val allInstruments = snapshot.instruments.ifEmpty {
+                    runCatching { marketDataRepository.instruments.first() }.getOrDefault(emptyList())
+                }
+                val watchlistSymbols = runCatching {
+                    workspaceRepository.activeWatchlistItems.first().map { it.symbol.uppercase(java.util.Locale.US) }.toSet()
+                }.getOrDefault(emptySet())
+                val usingWatchlist = watchlistSymbols.isNotEmpty()
+                val universe = if (usingWatchlist) {
+                    val matched = allInstruments.filter { it.symbol.uppercase(java.util.Locale.US) in watchlistSymbols }
+                    matched.ifEmpty { allInstruments }
+                } else {
+                    allInstruments
+                }
+
+                val out = mutableListOf<RsiDivergenceRow>()
+                for (inst in universe) {
+                    val cached = signalRepository.getRecentCandles(inst.symbol, tf)
+                    val candles = if (cached.size >= 40) {
+                        cached
+                    } else {
+                        FallbackCandleSynthesizer.synthesize(inst.symbol, tf, inst, count = 90)
+                    }
+                    if (candles.size < rsiPeriod + 12) continue
+                    val rsiSeries = TechnicalIndicators.rsi(candles.map { it.close }, rsiPeriod)
+                    val currentRsi = rsiSeries.lastOrNull() ?: continue
+                    val divs = runCatching {
+                        AdvancedIndicators.rsiDivergences(
+                            candles = candles,
+                            rsiPeriod = rsiPeriod,
+                            swingStrength = 3,
+                            maxBarsApart = 60
+                        )
+                    }.getOrDefault(emptyList())
+                    val latest = divs.maxByOrNull { it.toIndex } ?: continue
+                    val barsAgo = (candles.lastIndex - latest.toIndex).coerceAtLeast(0)
+                    if (barsAgo > 30) continue
+                    val rsiDelta = abs(latest.toOsc - latest.fromOsc)
+                    val strength = ((rsiDelta * 3.5) + (30 - barsAgo) * 1.4).toInt().coerceIn(25, 99)
+                    out += RsiDivergenceRow(
+                        id = "${inst.symbol}_${tf.name}_${rsiPeriod}_${latest.kind.name}_${latest.toIndex}",
+                        symbol = inst.symbol,
+                        displayName = inst.displayName,
+                        segment = inst.segment,
+                        timeframe = tf,
+                        kind = latest.kind,
+                        ltp = inst.ltp,
+                        currentRsi = currentRsi,
+                        fromPrice = latest.fromPrice,
+                        toPrice = latest.toPrice,
+                        fromRsi = latest.fromOsc,
+                        toRsi = latest.toOsc,
+                        barsAgo = barsAgo,
+                        strengthScore = strength
+                    )
+                }
+                Triple(
+                    out.sortedWith(compareBy<RsiDivergenceRow> { it.barsAgo }.thenByDescending { it.strengthScore }),
+                    universe.size,
+                    usingWatchlist
+                )
+            }
+            val (rows, scannedCount, usingWatchlist) = result
+            _state.update {
+                it.copy(
+                    rsiDivRows = rows,
+                    rsiDivScannedCount = scannedCount,
+                    rsiDivUsingWatchlist = usingWatchlist,
+                    rsiDivHasRun = true,
+                    isWorking = false
+                )
+            }
+        }
     }
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
@@ -620,8 +765,9 @@ class StrategyWorkbenchViewModel @Inject constructor(
     fun selectTrailingPosition(pos: Position) {
         val inst = _state.value.instruments.firstOrNull { it.symbol == pos.symbol }
         val liveLtp = inst?.ltp ?: pos.averageEntryPrice
-        _state.update {
-            it.copy(
+        _state.update { cur ->
+            val withPreset = applyResolvedPreset(cur, pos.symbol)
+            withPreset.copy(
                 trailingPositionId = pos.id,
                 trailingSymbol = pos.symbol,
                 trailingIsLong = pos.side == OrderSide.BUY,
@@ -637,16 +783,115 @@ class StrategyWorkbenchViewModel @Inject constructor(
     fun selectTrailingManualSymbol(symbol: String) {
         val inst = _state.value.instruments.firstOrNull { it.symbol == symbol }
         val ltp = inst?.ltp?.toDouble()
-        _state.update {
-            it.copy(
+        _state.update { cur ->
+            val withPreset = applyResolvedPreset(cur, symbol)
+            withPreset.copy(
                 trailingPositionId = null,
                 trailingSymbol = symbol,
-                trailingEntry = ltp?.let(::fmt2) ?: it.trailingEntry,
-                trailingLtp = ltp?.let(::fmt2) ?: it.trailingLtp,
+                trailingEntry = ltp?.let(::fmt2) ?: cur.trailingEntry,
+                trailingLtp = ltp?.let(::fmt2) ?: cur.trailingLtp,
                 trailingError = null
             )
         }
         refreshTrailingAtrFromMarket()
+    }
+
+    private fun currentTrailingPreset(s: StrategyWorkbenchUiState): TrailingAtrPreset = TrailingAtrPreset(
+        profileName = s.trailingProfile.name,
+        timeframeName = s.trailingTimeframe.name,
+        atrPeriod = s.trailingAtrPeriod,
+        slMult = s.trailingSlMult,
+        tslStepMult = s.trailingTslStepMult,
+        targetMult = s.trailingTargetMult,
+        targetStepMult = s.trailingTargetStepMult,
+        activationAtr = s.trailingActivationAtr,
+        autoAdaptVol = s.trailingAutoAdaptVol,
+        autoTargetSteps = s.trailingAutoTargetSteps,
+        targetStepModeName = s.trailingTargetStepMode.name,
+        ladderSteps = s.trailingLadderSteps,
+        customTslStepDist = s.trailingCustomTslStepDist,
+        customTargetStepDist = s.trailingCustomTargetStepDist,
+        stepMultiplier = s.trailingStepMultiplier,
+        rStepIncrement = s.trailingRStepIncrement
+    )
+
+    private fun applyResolvedPreset(cur: StrategyWorkbenchUiState, symbol: String): StrategyWorkbenchUiState {
+        val (preset, source) = presetBundle.resolveFor(symbol)
+        val hasSym = presetBundle.symbolPresets.containsKey(symbol.trim().uppercase())
+        if (preset == null) {
+            return cur.copy(trailingPresetSource = source, trailingHasSymbolPreset = false)
+        }
+        return cur.copy(
+            trailingProfile = runCatching { TrailingAtrCalculator.TrailingProfile.valueOf(preset.profileName) }
+                .getOrDefault(cur.trailingProfile),
+            trailingTimeframe = runCatching { Timeframe.valueOf(preset.timeframeName) }
+                .getOrDefault(cur.trailingTimeframe),
+            trailingAtrPeriod = preset.atrPeriod.coerceIn(5, 50),
+            trailingSlMult = preset.slMult,
+            trailingTslStepMult = preset.tslStepMult,
+            trailingTargetMult = preset.targetMult,
+            trailingTargetStepMult = preset.targetStepMult,
+            trailingActivationAtr = preset.activationAtr,
+            trailingAutoAdaptVol = preset.autoAdaptVol,
+            trailingAutoTargetSteps = preset.autoTargetSteps,
+            trailingTargetStepMode = runCatching { TrailingAtrCalculator.TrailingTargetStepMode.valueOf(preset.targetStepModeName) }
+                .getOrDefault(cur.trailingTargetStepMode),
+            trailingLadderSteps = preset.ladderSteps.coerceIn(2, 8),
+            trailingCustomTslStepDist = preset.customTslStepDist,
+            trailingCustomTargetStepDist = preset.customTargetStepDist,
+            trailingStepMultiplier = preset.stepMultiplier,
+            trailingRStepIncrement = preset.rStepIncrement,
+            trailingPresetSource = source,
+            trailingHasSymbolPreset = hasSym
+        )
+    }
+
+    fun saveTrailingPresetForSymbol() {
+        val s = _state.value
+        val symbol = s.trailingSymbol.trim().uppercase()
+        if (symbol.isEmpty()) return
+        val preset = currentTrailingPreset(s)
+        viewModelScope.launch {
+            trailingAtrPresetStore.saveSymbolPreset(symbol, preset)
+            _state.update {
+                it.copy(
+                    trailingPresetSource = "Symbol Preset",
+                    trailingHasSymbolPreset = true,
+                    message = "Saved Trailing ATR preset for $symbol."
+                )
+            }
+        }
+    }
+
+    fun saveTrailingPresetAsGlobal() {
+        val s = _state.value
+        val preset = currentTrailingPreset(s)
+        viewModelScope.launch {
+            trailingAtrPresetStore.saveGlobalDefault(preset)
+            _state.update {
+                it.copy(
+                    trailingPresetSource = if (it.trailingHasSymbolPreset) "Symbol Preset" else "Global Default",
+                    message = "Saved Global Default Trailing ATR preset."
+                )
+            }
+        }
+    }
+
+    fun clearTrailingPresetForSymbol() {
+        val s = _state.value
+        val symbol = s.trailingSymbol.trim().uppercase()
+        if (symbol.isEmpty()) return
+        viewModelScope.launch {
+            trailingAtrPresetStore.deleteSymbolPreset(symbol)
+            _state.update { cur ->
+                val (_, src) = presetBundle.copy(symbolPresets = presetBundle.symbolPresets - symbol).resolveFor(symbol)
+                cur.copy(
+                    trailingPresetSource = src,
+                    trailingHasSymbolPreset = false,
+                    message = "Cleared $symbol preset (reverted to $src)."
+                )
+            }
+        }
     }
 
     fun setTrailingIsLong(isLong: Boolean) {
@@ -654,10 +899,25 @@ class StrategyWorkbenchViewModel @Inject constructor(
         calculateTrailingPlan()
     }
 
-    fun setTrailingEntry(v: String) = _state.update { it.copy(trailingEntry = v, trailingError = null) }
-    fun setTrailingLtp(v: String) = _state.update { it.copy(trailingLtp = v, trailingError = null) }
-    fun setTrailingQuantity(v: String) = _state.update { it.copy(trailingQuantity = v, trailingError = null) }
-    fun setTrailingAtr(v: String) = _state.update { it.copy(trailingAtr = v, trailingError = null) }
+    fun setTrailingEntry(v: String) {
+        _state.update { it.copy(trailingEntry = v, trailingError = null) }
+        recalculateTrailingIfReady()
+    }
+
+    fun setTrailingLtp(v: String) {
+        _state.update { it.copy(trailingLtp = v, trailingError = null) }
+        recalculateTrailingIfReady()
+    }
+
+    fun setTrailingQuantity(v: String) {
+        _state.update { it.copy(trailingQuantity = v, trailingError = null) }
+        recalculateTrailingIfReady()
+    }
+
+    fun setTrailingAtr(v: String) {
+        _state.update { it.copy(trailingAtr = v, trailingError = null) }
+        recalculateTrailingIfReady()
+    }
 
     fun setTrailingTimeframe(tf: Timeframe) {
         _state.update { it.copy(trailingTimeframe = tf, trailingError = null) }
@@ -684,29 +944,119 @@ class StrategyWorkbenchViewModel @Inject constructor(
         calculateTrailingPlan()
     }
 
-    fun setTrailingSlMult(v: String) = _state.update {
-        it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingSlMult = v)
+    fun setTrailingSlMult(v: String) {
+        _state.update { it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingSlMult = v) }
+        recalculateTrailingIfReady()
     }
 
-    fun setTrailingTslStepMult(v: String) = _state.update {
-        it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingTslStepMult = v)
+    fun setTrailingTslStepMult(v: String) {
+        _state.update { it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingTslStepMult = v) }
+        recalculateTrailingIfReady()
     }
 
-    fun setTrailingTargetMult(v: String) = _state.update {
-        it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingTargetMult = v)
+    fun setTrailingTargetMult(v: String) {
+        _state.update { it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingTargetMult = v) }
+        recalculateTrailingIfReady()
     }
 
-    fun setTrailingTargetStepMult(v: String) = _state.update {
-        it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingTargetStepMult = v)
+    fun setTrailingTargetStepMult(v: String) {
+        _state.update { it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingTargetStepMult = v) }
+        recalculateTrailingIfReady()
     }
 
-    fun setTrailingActivationAtr(v: String) = _state.update {
-        it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingActivationAtr = v)
+    fun setTrailingActivationAtr(v: String) {
+        _state.update { it.copy(trailingProfile = TrailingAtrCalculator.TrailingProfile.CUSTOM, trailingActivationAtr = v) }
+        recalculateTrailingIfReady()
     }
 
     fun setTrailingAutoAdaptVol(enabled: Boolean) {
         _state.update { it.copy(trailingAutoAdaptVol = enabled) }
         calculateTrailingPlan()
+    }
+
+    fun setTrailingAutoTargetSteps(enabled: Boolean) {
+        _state.update { it.copy(trailingAutoTargetSteps = enabled, trailingError = null) }
+        recalculateTrailingIfReady()
+    }
+
+    fun setTrailingTargetStepMode(mode: TrailingAtrCalculator.TrailingTargetStepMode) {
+        _state.update { it.copy(trailingTargetStepMode = mode, trailingError = null) }
+        recalculateTrailingIfReady()
+    }
+
+    fun setTrailingLadderSteps(count: Int) {
+        _state.update { it.copy(trailingLadderSteps = count.coerceIn(2, 8), trailingError = null) }
+        recalculateTrailingIfReady()
+    }
+
+    fun setTrailingCustomTslStepDist(v: String) {
+        _state.update { it.copy(trailingCustomTslStepDist = v, trailingError = null) }
+        recalculateTrailingIfReady(alwaysIfPlanExists = true)
+    }
+
+    fun setTrailingCustomTargetStepDist(v: String) {
+        _state.update { it.copy(trailingCustomTargetStepDist = v, trailingError = null) }
+        recalculateTrailingIfReady(alwaysIfPlanExists = true)
+    }
+
+    fun setTrailingStepMultiplier(v: String) {
+        _state.update { it.copy(trailingStepMultiplier = v, trailingError = null) }
+        recalculateTrailingIfReady(alwaysIfPlanExists = true)
+    }
+
+    fun setTrailingRStepIncrement(v: String) {
+        _state.update { it.copy(trailingRStepIncrement = v, trailingError = null) }
+        recalculateTrailingIfReady(alwaysIfPlanExists = true)
+    }
+
+    fun nudgeTrailingCustomTslStepDist(delta: Double) {
+        val s = _state.value
+        val activePos = s.trailingPositionId?.let { id -> s.positions.firstOrNull { it.id == id } }
+        val symbol = activePos?.symbol ?: s.trailingSymbol
+        val tick = s.instruments.firstOrNull { it.symbol == symbol }?.tickSize?.toDouble()?.takeIf { it > 0.0 } ?: 0.05
+        val base = s.trailingCustomTslStepDist.toDoubleOrNull()?.takeIf { it > 0.0 }
+            ?: s.trailingPlan?.optimalTslStepDistance?.toDouble()
+            ?: 0.0
+        val next = (base + delta).coerceAtLeast(tick)
+        _state.update { it.copy(trailingCustomTslStepDist = fmt2(next), trailingError = null) }
+        recalculateTrailingIfReady(alwaysIfPlanExists = true)
+    }
+
+    fun nudgeTrailingCustomTargetStepDist(delta: Double) {
+        val s = _state.value
+        val activePos = s.trailingPositionId?.let { id -> s.positions.firstOrNull { it.id == id } }
+        val symbol = activePos?.symbol ?: s.trailingSymbol
+        val tick = s.instruments.firstOrNull { it.symbol == symbol }?.tickSize?.toDouble()?.takeIf { it > 0.0 } ?: 0.05
+        val base = s.trailingCustomTargetStepDist.toDoubleOrNull()?.takeIf { it > 0.0 }
+            ?: s.trailingPlan?.optimalTargetStepDistance?.toDouble()
+            ?: 0.0
+        val next = (base + delta).coerceAtLeast(tick)
+        _state.update { it.copy(trailingCustomTargetStepDist = fmt2(next), trailingError = null) }
+        recalculateTrailingIfReady(alwaysIfPlanExists = true)
+    }
+
+    fun resetCustomTrailingStepOverrides() {
+        _state.update {
+            it.copy(
+                trailingCustomTslStepDist = "",
+                trailingCustomTargetStepDist = "",
+                trailingStepMultiplier = "1.00",
+                trailingRStepIncrement = "0.50",
+                trailingError = null
+            )
+        }
+        recalculateTrailingIfReady(alwaysIfPlanExists = true)
+    }
+
+    private fun recalculateTrailingIfReady(alwaysIfPlanExists: Boolean = false) {
+        val s = _state.value
+        if (!s.trailingAutoTargetSteps && !(alwaysIfPlanExists && s.trailingPlan != null)) return
+        val entry = s.trailingEntry.toBigDecimalOrNull() ?: return
+        val ltp = s.trailingLtp.toBigDecimalOrNull() ?: return
+        val atr = s.trailingAtr.toBigDecimalOrNull() ?: return
+        if (entry > BigDecimal.ZERO && ltp > BigDecimal.ZERO && atr > BigDecimal.ZERO) {
+            calculateTrailingPlan()
+        }
     }
 
     fun refreshTrailingAtrFromMarket() {
@@ -743,6 +1093,7 @@ class StrategyWorkbenchViewModel @Inject constructor(
                         cur.trailingEntry.ifBlank { fmt2(liveLtp) }
                     },
                     trailingAtr = fmt2(computedAtr),
+                    trailingRecentCandles = bars.takeLast(18),
                     trailingError = null
                 )
             }
@@ -788,7 +1139,14 @@ class StrategyWorkbenchViewModel @Inject constructor(
                     targetAtrMultiplier = s.trailingTargetMult.toDoubleOrNull() ?: 2.5,
                     trailingTargetStepAtrMultiplier = s.trailingTargetStepMult.toDoubleOrNull() ?: 0.75,
                     activationProfitAtr = s.trailingActivationAtr.toDoubleOrNull() ?: 1.0,
-                    autoAdaptVolatility = s.trailingAutoAdaptVol
+                    autoAdaptVolatility = s.trailingAutoAdaptVol,
+                    ladderSteps = s.trailingLadderSteps,
+                    autoTargetStepsEnabled = s.trailingAutoTargetSteps,
+                    targetStepMode = s.trailingTargetStepMode,
+                    customTslStepDistance = s.trailingCustomTslStepDist.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO },
+                    customTargetStepDistance = s.trailingCustomTargetStepDist.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO },
+                    customStepMultiplier = s.trailingStepMultiplier.toDoubleOrNull()?.coerceIn(0.50, 3.00) ?: 1.0,
+                    rStepIncrement = s.trailingRStepIncrement.toDoubleOrNull()?.coerceIn(0.10, 5.00) ?: 0.50
                 )
             )
         }
@@ -820,19 +1178,62 @@ class StrategyWorkbenchViewModel @Inject constructor(
                 isTslEnabled = true,
                 tslMode = TrailMode.ABSOLUTE,
                 tslValue = plan.optimalTslStepDistance,
-                isTrailingTargetEnabled = true,
+                isTrailingTargetEnabled = s.trailingAutoTargetSteps,
+                trailingTargetMode = TrailMode.ABSOLUTE,
+                trailingTargetValue = plan.optimalTargetStepDistance
+            )
+            res.onSuccess {
+                val targetLabel = if (s.trailingAutoTargetSteps) {
+                    "Auto Trailing Target (${plan.optimalTargetPrice}, step ${plan.optimalTargetStepDistance}, ${plan.targetStepMode.label})"
+                } else {
+                    "Fixed Target (${plan.optimalTargetPrice})"
+                }
+                _state.update {
+                    it.copy(
+                        message = "Applied ATR Trailing SL (${plan.dynamicTrailingStopLoss}, step ${plan.optimalTslStepDistance}) & $targetLabel to ${activePos.symbol}."
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(message = err.message ?: "Could not apply trailing controls.")
+                }
+            }
+        }
+    }
+
+    fun applyTrailingStepToActivePosition(step: TrailingAtrCalculator.TrailingStepProjection) {
+        val s = _state.value
+        val activePos = s.trailingPositionId?.let { id -> s.positions.firstOrNull { it.id == id } }
+        val plan = s.trailingPlan
+        if (activePos == null) {
+            _state.update { it.copy(message = "Select an active open position to apply a target step.") }
+            return
+        }
+        if (plan == null) {
+            _state.update { it.copy(message = "Calculate an ATR trailing plan first.") }
+            return
+        }
+        viewModelScope.launch {
+            val res = tradingRepository.updatePositionRiskControls(
+                positionId = activePos.id,
+                newSlPrice = step.newStopLoss,
+                newTargetPrice = step.newTrailingTarget,
+                isTslEnabled = true,
+                tslMode = TrailMode.ABSOLUTE,
+                tslValue = plan.optimalTslStepDistance,
+                isTrailingTargetEnabled = s.trailingAutoTargetSteps,
                 trailingTargetMode = TrailMode.ABSOLUTE,
                 trailingTargetValue = plan.optimalTargetStepDistance
             )
             res.onSuccess {
                 _state.update {
                     it.copy(
-                        message = "Applied ATR Trailing SL (${plan.dynamicTrailingStopLoss}, step ${plan.optimalTslStepDistance}) & Trailing Target (${plan.optimalTargetPrice}, step ${plan.optimalTargetStepDistance}) to ${activePos.symbol}."
+                        message = "Armed Step #${step.stepNumber} on ${activePos.symbol}: SL ${step.newStopLoss} · Target ${step.newTrailingTarget} (${if (s.trailingAutoTargetSteps) "Auto-Trail ON" else "Auto-Trail OFF"})."
                     )
                 }
             }.onFailure { err ->
                 _state.update {
-                    it.copy(message = err.message ?: "Could not apply trailing controls.")
+                    it.copy(message = err.message ?: "Could not arm target step #${step.stepNumber}.")
                 }
             }
         }

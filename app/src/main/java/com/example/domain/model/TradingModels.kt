@@ -96,8 +96,14 @@ enum class ExitReason(val label: String) {
 
 enum class FeedSourceType(val label: String) {
     SIMULATED("Simulated Feed"),
-    BROKER_ANGEL_ONE("Angel One SmartAPI (Stub)"),
-    BROKER_UPSTOX("Upstox WS (Stub)")
+    BROKER_ANGEL_ONE("Angel One SmartAPI"),
+    BROKER_UPSTOX("Upstox V3 Live"),
+    BROKER_KITE("Zerodha KiteTicker"),
+    BROKER_DHAN("DhanHQ v2 Live"),
+    BROKER_SHOONYA("Shoonya (Finvasia)"),
+    BROKER_DERIBIT("Deribit Options WS"),
+    BROKER_DELTA_EXCHANGE("Delta Exchange WS"),
+    BROKER_BREEZE("ICICI Breeze Live")
 }
 
 sealed interface FeedConnectionState {

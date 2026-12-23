@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -33,6 +34,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -100,6 +102,11 @@ fun SetupsScreen(
     onOpenOptionChain: (String) -> Unit = {},
     onOpenChart: (symbol: String, timeframe: String) -> Unit = { _, _ -> },
     onCreateOrderFromSetup: (InstrumentDetailRoute) -> Unit = { onOpenInstrument(it.symbol) },
+    strictMtfConfluence: Boolean = false,
+    onToggleStrictMtf: ((Boolean) -> Unit)? = null,
+    autoPaperTradeConfig: com.example.domain.strategy.AutoPaperTradeConfig? = null,
+    autoTradeStatus: String? = null,
+    onOpenAutoTradeSettings: (() -> Unit)? = null,
     viewModel: SetupsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -130,6 +137,54 @@ fun SetupsScreen(
             onOpenNotificationSettings = { showNotificationPrefsSheet = true },
             onScanNow = viewModel::scanNow
         )
+
+        if (onToggleStrictMtf != null || (autoPaperTradeConfig != null && onOpenAutoTradeSettings != null)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onToggleStrictMtf != null) {
+                    FilterChip(
+                        selected = strictMtfConfluence,
+                        onClick = { onToggleStrictMtf(!strictMtfConfluence) },
+                        label = {
+                            Text(if (strictMtfConfluence) "Strict MTF: ON (15m+1H)" else "Strict MTF: OFF")
+                        },
+                        modifier = Modifier.testTag("datadash_strict_mtf_chip")
+                    )
+                }
+                if (autoPaperTradeConfig != null && onOpenAutoTradeSettings != null) {
+                    val fnoAutoOn = autoPaperTradeConfig.isTabEnabled("FNO_DATA_DASH")
+                    FilterChip(
+                        selected = fnoAutoOn,
+                        onClick = onOpenAutoTradeSettings,
+                        label = {
+                            Text(
+                                if (fnoAutoOn) {
+                                    "Auto Trade: ON (${autoPaperTradeConfig.minConfidenceScore}%+)"
+                                } else {
+                                    "Auto Paper-Trade: OFF"
+                                }
+                            )
+                        },
+                        modifier = Modifier.testTag("datadash_auto_trade_chip")
+                    )
+                }
+                if (!autoTradeStatus.isNullOrBlank()) {
+                    Text(
+                        text = autoTradeStatus,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
 
         ScrollableTabRow(
             selectedTabIndex = tab.ordinal,

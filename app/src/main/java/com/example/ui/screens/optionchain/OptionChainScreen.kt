@@ -347,6 +347,8 @@ fun OptionChainScreen(
                     state = state,
                     onSelectExpiry = viewModel::selectExpiry,
                     onOpenFeedSettings = onOpenFeedSettings,
+                    onSnapshotNow = viewModel::recordSnapshotNow,
+                    onClearSession = viewModel::clearRecordedSession,
                     modifier = Modifier.weight(1f)
                 )
 
@@ -354,6 +356,14 @@ fun OptionChainScreen(
                     state = state,
                     onSelectHistoricalExpiry = viewModel::selectHistoricalExpiry,
                     onSelectBacktestPreset = viewModel::selectBacktestPreset,
+                    onUpdateBacktestConfig = viewModel::updateBacktestConfig,
+                    modifier = Modifier.weight(1f)
+                )
+
+                OptionsHubTab.QUANT_LAB -> OptionQuantLabTab(
+                    state = state,
+                    onOpenLegDetail = onOpenInstrumentDetail,
+                    onLoadLegsIntoBuilder = viewModel::loadLegsIntoBuilder,
                     modifier = Modifier.weight(1f)
                 )
             }

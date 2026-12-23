@@ -13,7 +13,12 @@ import com.example.data.alerts.PriceAlert
 import com.example.data.alerts.PriceAlertCondition
 import com.example.data.alerts.PriceAlertRepository
 import com.example.data.alerts.TriggeredPriceAlertEvent
+import com.example.data.iceberg.IcebergOrderStore
 import com.example.data.repository.MarketDataRepository
+import com.example.domain.iceberg.DetectedIcebergMarker
+import com.example.domain.iceberg.DomDepthSnapshot
+import com.example.domain.iceberg.IcebergOrder
+import com.example.domain.iceberg.IcebergOrderEngine
 import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.repository.TradingRepository
 import com.example.data.signal.SignalRepository
@@ -352,8 +357,67 @@ class ChartViewModel @Inject constructor(
     private val aiMarketRepository: AiMarketRepository,
     private val marketDepthRepository: MarketDepthRepository,
     private val orderflowTapeRepository: OrderflowTapeRepository,
-    private val priceAlertRepository: PriceAlertRepository
+    private val priceAlertRepository: PriceAlertRepository,
+    private val icebergOrderStore: IcebergOrderStore
 ) : ViewModel() {
+
+    val detectedIcebergsBySymbol: StateFlow<Map<String, List<DetectedIcebergMarker>>> =
+        icebergOrderStore.detectedBySymbol
+    val icebergOrders: StateFlow<List<IcebergOrder>> = icebergOrderStore.orders
+
+    fun ensureIcebergsForCurrentSymbol(referencePrice: Double, vwap: Double?, pdh: Double?, pdl: Double?, tickSize: Double, lotSize: Int) {
+        if (referencePrice <= 0.0) return
+        viewModelScope.launch {
+            icebergOrderStore.ensureIcebergsForSymbol(
+                symbol = _symbol.value,
+                referencePrice = referencePrice,
+                vwap = vwap,
+                pdh = pdh,
+                pdl = pdl,
+                tickSize = tickSize,
+                lotSize = lotSize
+            )
+        }
+    }
+
+    fun simulateIcebergAbsorptionHit(currentPrice: Double, tickSize: Double, lotSize: Int) {
+        val sym = _symbol.value
+        val activeMarkers = icebergOrderStore.detectedBySymbol.value[sym.uppercase()].orEmpty()
+        val targetMarker = activeMarkers.firstOrNull { it.status == com.example.domain.iceberg.DetectedIcebergStatus.ACTIVE }
+        val hitPrice = targetMarker?.priceLevel ?: currentPrice
+        val hitVol = (targetMarker?.displayedSize ?: (lotSize.coerceAtLeast(1).toLong() * 50L))
+        viewModelScope.launch {
+            icebergOrderStore.simulateMarketTick(sym, hitPrice, hitVol, tickSize)
+        }
+    }
+
+    fun respawnIcebergWalls(referencePrice: Double, vwap: Double?, pdh: Double?, pdl: Double?, tickSize: Double, lotSize: Int) {
+        if (referencePrice <= 0.0) return
+        viewModelScope.launch {
+            icebergOrderStore.respawnInstitutionalIcebergs(
+                symbol = _symbol.value,
+                referencePrice = referencePrice,
+                vwap = vwap,
+                pdh = pdh,
+                pdl = pdl,
+                tickSize = tickSize,
+                lotSize = lotSize
+            )
+        }
+    }
+
+    fun buildDomSnapshot(depth: Int, midPrice: Double, tickSize: Double): DomDepthSnapshot {
+        val sym = _symbol.value
+        val markers = icebergOrderStore.detectedBySymbol.value[sym.uppercase()].orEmpty()
+        return IcebergOrderEngine.buildDomLadder(
+            symbol = sym,
+            midPrice = midPrice,
+            tickSize = tickSize,
+            depth = depth,
+            markers = markers,
+            userOrders = icebergOrderStore.orders.value
+        )
+    }
 
     private val route = savedStateHandle.toRoute<ChartRoute>()
     private val _symbol = MutableStateFlow(route.symbol)
@@ -362,11 +426,13 @@ class ChartViewModel @Inject constructor(
     private val _timeframe = MutableStateFlow(
         route.timeframe?.let { name -> Timeframe.entries.firstOrNull { it.name == name } } ?: Timeframe.M5
     )
-    private val _htf = MutableStateFlow(_timeframe.value.higherTimeframes.firstOrNull())
     private val initialIndicatorSet: Set<ChartIndicator> =
         if (route.analyticalMode) ChartIndicatorPreset.GROWTHVISTA_ANALYTICAL_ENABLED
         else ChartIndicatorPreset.DEFAULT_ENABLED
     private val _overlays = MutableStateFlow(ChartOverlays.fromPreset(ChartIndicatorPreset(initialIndicatorSet)))
+    private val _htf = MutableStateFlow(
+        if (_overlays.value.htfShadow) _timeframe.value.higherTimeframes.firstOrNull() else null
+    )
     private val _activeIndicators = MutableStateFlow(initialIndicatorSet)
     private val _savedDefaultPreset = MutableStateFlow(ChartIndicatorPreset.DEFAULT)
     private val _presetSavedFeedback = MutableStateFlow<String?>(null)
@@ -1418,13 +1484,21 @@ class ChartViewModel @Inject constructor(
         replayPlayJob?.cancel()
         _replayState.value = BarReplayState()
         _timeframe.value = tf
-        _htf.value = tf.higherTimeframes.firstOrNull()
+        _htf.value = if (_overlays.value.htfShadow) tf.higherTimeframes.firstOrNull() else null
         _pan.value = 0
         startRefreshLoop(loadHistoryFirst = true)
     }
 
     fun setHigherTimeframe(htf: Timeframe?) {
         _htf.value = htf
+        _overlays.update { it.copy(htfShadow = htf != null) }
+        if (htf != null && htf != _timeframe.value) {
+            val curSym = _symbol.value
+            viewModelScope.launch {
+                signalRepository.loadHistory(curSym, htf)
+                recomputeSoon()
+            }
+        }
         recomputeSoon()
     }
 
@@ -1872,7 +1946,27 @@ class ChartViewModel @Inject constructor(
                     o.copy(vwap = next)
                 }
                 OverlayKey.VWAP_BANDS -> o.copy(vwapBands = !o.vwapBands)
-                OverlayKey.HTF -> o.copy(htfShadow = !o.htfShadow)
+                OverlayKey.HTF -> {
+                    val next = !o.htfShadow
+                    if (next) {
+                        val currentHtf = _htf.value
+                        val tf = _timeframe.value
+                        val resolvedHtf = if (currentHtf == null || currentHtf.durationMillis <= tf.durationMillis) {
+                            tf.higherTimeframes.firstOrNull().also { _htf.value = it }
+                        } else {
+                            currentHtf
+                        }
+                        if (resolvedHtf != null && resolvedHtf != tf) {
+                            val curSym = _symbol.value
+                            viewModelScope.launch {
+                                signalRepository.loadHistory(curSym, resolvedHtf)
+                                recomputeSoon()
+                            }
+                        }
+                        recomputeSoon()
+                    }
+                    o.copy(htfShadow = next)
+                }
                 OverlayKey.PIVOTS -> {
                     val next = !o.pivots
                     syncIndicatorFlag(ChartIndicator.PIVOTS, next)
@@ -1928,6 +2022,17 @@ class ChartViewModel @Inject constructor(
 
     fun updateLiquidityProfilerConfig(config: LiquidityDeltaProfilerConfig) {
         _interactive.update { it.copy(liquidityProfilerConfig = config) }
+        if (config.showHtf) {
+            val tf = _timeframe.value
+            val profHtfTf = LiquidityDeltaProfilerEngine.resolveHtfTimeframe(tf, config.htfOption)
+            if (profHtfTf != tf) {
+                val curSym = _symbol.value
+                viewModelScope.launch {
+                    signalRepository.loadHistory(curSym, profHtfTf)
+                    recomputeSoon()
+                }
+            }
+        }
         recomputeSoon()
     }
 
@@ -2243,7 +2348,103 @@ class ChartViewModel @Inject constructor(
         )
     }
 
+    fun buildOneTapTicket(side: OrderSide, riskPercentOverride: Double? = null): OneTapChartTicket? {
+        val state = uiState.value
+        val inst = state.instrument
+        val candles = state.analysis?.candles.orEmpty()
+        val entry = inst?.ltp?.toDouble()?.takeIf { it > 0.0 }
+            ?: candles.lastOrNull()?.close?.takeIf { it > 0.0 }
+            ?: return null
+        val segment = inst?.segment
+            ?: if (state.symbol.contains("USD", ignoreCase = true)) MarketSegment.CRYPTO else MarketSegment.NSE
+        val lotSize = inst?.lotSize?.coerceAtLeast(1) ?: 1
+        val riskPct = (riskPercentOverride ?: state.riskPercent).coerceIn(0.25, 5.0)
+        val atr14 = if (candles.size >= 15) {
+            com.example.domain.strategy.TrailingAtrCalculator.computeWilderAtr(candles, 14)
+        } else null
+        val slDist = when {
+            atr14 != null && atr14 > 0.0 -> atr14 * 1.5
+            else -> entry * 0.01
+        }
+        val slBasis = if (atr14 != null && atr14 > 0.0) "1.5× ATR14" else "1.0% fallback"
+        val sl = if (side == OrderSide.BUY) (entry - slDist).coerceAtLeast(0.01) else entry + slDist
+        val target = if (side == OrderSide.BUY) entry + (slDist * 2.0) else (entry - (slDist * 2.0)).coerceAtLeast(0.01)
+        val capital = state.accountCapital.toDouble().takeIf { it > 0.0 }
+            ?: if (segment.isUsdDenominated) 10_000.0 else 1_000_000.0
+        val qty = AdvancedIndicators.positionSizeForRisk(
+            capital = capital,
+            riskPercent = riskPct,
+            entry = entry,
+            stopLoss = sl,
+            lotSize = lotSize
+        )
+        return OneTapChartTicket(
+            symbol = inst?.symbol ?: state.symbol,
+            segment = segment,
+            side = side,
+            entryPrice = entry,
+            stopLoss = sl,
+            targetPrice = target,
+            quantity = qty,
+            lotSize = lotSize,
+            riskPercent = riskPct,
+            riskAmount = kotlin.math.abs(entry - sl) * qty.coerceAtLeast(0),
+            slBasisLabel = slBasis
+        )
+    }
+
+    fun buildOneTapRoute(ticket: OneTapChartTicket): InstrumentDetailRoute {
+        val scale = if (ticket.entryPrice < 10.0) 4 else 2
+        fun fmt(v: Double) = BigDecimal.valueOf(v).setScale(scale, RoundingMode.HALF_UP).toPlainString()
+        return InstrumentDetailRoute(
+            symbol = ticket.symbol,
+            prefillSide = ticket.side.name,
+            prefillEntry = fmt(ticket.entryPrice),
+            prefillSl = fmt(ticket.stopLoss),
+            prefillTarget = fmt(ticket.targetPrice),
+            prefillProduct = ProductType.INTRADAY.name,
+            prefillValidity = ValidityType.DAY.name,
+            prefillQuantity = ticket.quantity.takeIf { it > 0 }?.toString(),
+            prefillStrategyTag = "ONE_TAP_CHART"
+        )
+    }
+
+    fun placeOneTapOrder(ticket: OneTapChartTicket, onResult: (Boolean, String) -> Unit) {
+        if (ticket.quantity <= 0) {
+            onResult(false, "Quantity is 0 for selected risk budget")
+            return
+        }
+        val scale = if (ticket.entryPrice < 10.0) 4 else 2
+        val req = OrderPlacementRequest(
+            symbol = ticket.symbol,
+            side = ticket.side,
+            orderType = OrderType.MARKET,
+            productType = ProductType.INTRADAY,
+            quantity = ticket.quantity,
+            slEnabled = true,
+            slMode = RiskInputMode.PRICE,
+            slValue = BigDecimal.valueOf(ticket.stopLoss).setScale(scale, RoundingMode.HALF_UP),
+            targetEnabled = true,
+            targetMode = RiskInputMode.PRICE,
+            targetValue = BigDecimal.valueOf(ticket.targetPrice).setScale(scale, RoundingMode.HALF_UP),
+            validityType = ValidityType.DAY,
+            strategyTag = "ONE_TAP_CHART"
+        )
+        viewModelScope.launch {
+            tradingRepository.placeOrder(req)
+                .onSuccess {
+                    onResult(true, "Placed ${ticket.side.name} ${ticket.quantity} ${ticket.symbol} (SL ${req.slValue})")
+                }
+                .onFailure { err ->
+                    onResult(false, err.message ?: "Order rejected by risk guardrails")
+                }
+        }
+    }
+
+    private val recomputePending = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun recomputeSoon() {
+        recomputePending.set(true)
         viewModelScope.launch { recompute() }
     }
 
@@ -2280,9 +2481,15 @@ class ChartViewModel @Inject constructor(
     }
 
     private suspend fun recompute() {
-        if (!isRecomputing.compareAndSet(false, true)) return
+        if (!isRecomputing.compareAndSet(false, true)) {
+            recomputePending.set(true)
+            return
+        }
         try {
-            recomputeInternal()
+            do {
+                recomputePending.set(false)
+                recomputeInternal()
+            } while (recomputePending.getAndSet(false))
         } finally {
             isRecomputing.set(false)
         }
@@ -2291,7 +2498,12 @@ class ChartViewModel @Inject constructor(
     private suspend fun recomputeInternal() {
         val curSym = _symbol.value
         val tf = _timeframe.value
-        val htf = _htf.value
+        val rawHtf = _htf.value
+        val htf = when {
+            rawHtf != null && rawHtf.durationMillis > tf.durationMillis -> rawHtf
+            _overlays.value.htfShadow -> tf.higherTimeframes.firstOrNull()
+            else -> null
+        }
         val instrumentSnapshot = signalRepository.getInstrumentSnapshot(curSym) ?: uiState.value.instrument
         val segment: MarketSegment? = instrumentSnapshot?.segment
         val rawCandles = signalRepository.getRecentCandles(curSym, tf)
@@ -2480,7 +2692,24 @@ class ChartViewModel @Inject constructor(
                 val profCfg = amdState.liquidityProfilerConfig
                 val profHtfTf = LiquidityDeltaProfilerEngine.resolveHtfTimeframe(tf, profCfg.htfOption)
                 val profHtfCandles = if (profCfg.showHtf && profHtfTf != tf) {
-                    signalRepository.getRecentCandles(curSym, profHtfTf).takeIf { it.size >= 15 }
+                    val fetched = signalRepository.getRecentCandles(curSym, profHtfTf).takeIf { it.size >= 15 }
+                    if (fetched != null && candles.isNotEmpty()) {
+                        // Keep the latest HTF forming candle synchronized with live LTF ticks
+                        val liveTip = candles.last()
+                        val lastHtf = fetched.last()
+                        val patchedLast = if (liveTip.timestamp >= lastHtf.timestamp) {
+                            lastHtf.copy(
+                                high = maxOf(lastHtf.high, liveTip.high),
+                                low = minOf(lastHtf.low, liveTip.low),
+                                close = liveTip.close
+                            )
+                        } else {
+                            lastHtf
+                        }
+                        fetched.dropLast(1) + patchedLast
+                    } else {
+                        fetched
+                    }
                 } else {
                     null
                 }

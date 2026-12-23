@@ -120,6 +120,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.ai.configureAppCheck
+import com.example.data.ai.hasAppCheckDebugToken
 import com.example.data.engine.ExecutionEngine
 import com.example.data.market.MarketIntelligenceRepository
 import com.example.data.repository.MarketDataRepository
@@ -163,9 +164,19 @@ import com.example.ui.navigation.SignalsRoute
 import com.example.ui.navigation.SpreadChartRoute
 import com.example.ui.navigation.StrategyCoachesRoute
 import com.example.ui.navigation.StrategyWorkbenchRoute
+import com.example.domain.hub.ToolDestination
+import com.example.ui.navigation.BrokerRouterRoute
+import com.example.ui.navigation.NseEodDeskRoute
+import com.example.ui.navigation.OptionsClubRoute
 import com.example.ui.navigation.StudyHubRoute
+import com.example.ui.navigation.ToolHubRoute
+import com.example.ui.screens.hub.OptionsClubScreen
 import com.example.ui.screens.hub.StudyHubScreen
+import com.example.ui.screens.hub.ToolHubScreen
+import com.example.ui.screens.market.NseEodDeskScreen
+import com.example.ui.screens.settings.BrokerRouterScreen
 import androidx.navigation.toRoute
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.School
 import com.example.ui.navigation.WatchlistRoute
 import com.example.ui.screens.chart.ChartScreen
@@ -191,6 +202,7 @@ import com.example.ui.screens.quant.QuantDeskScreen
 import com.example.ui.screens.settings.FeedSettingsScreen
 import com.example.ui.screens.signals.SignalsScreen
 import com.example.ui.screens.watchlist.WatchlistScreen
+import com.example.ui.components.RuVaiRaSplashOverlay
 import com.example.ui.theme.PaperPulseTheme
 import com.example.ui.screens.chart.ChartLibrary
 import com.example.ui.screens.chart.LocalChartLibrary
@@ -454,7 +466,15 @@ class MainActivity : ComponentActivity() {
             delay(1200L)
             val repo = aiMarketRepository.get()
             val cfg = repo.activeConfig.value
-            if (cfg.autoConnect && (!cfg.provider.requiresApiKey || cfg.apiKey.isNotBlank())) {
+            val needsDebugToken = BuildConfig.DEBUG &&
+                cfg.provider == com.example.data.ai.AiProvider.FIREBASE_AI_LOGIC &&
+                !hasAppCheckDebugToken(this@MainActivity, intent)
+            if (needsDebugToken) {
+                android.util.Log.w(
+                    "MainActivity",
+                    "Skipping background AI auto-connect: waiting for FIREBASE_APPCHECK_DEBUG_TOKEN intent extra."
+                )
+            } else if (cfg.autoConnect && (!cfg.provider.requiresApiKey || cfg.apiKey.isNotBlank())) {
                 repo.autoConnectAndFetchModels(cfg)
             }
         }
@@ -480,16 +500,23 @@ class MainActivity : ComponentActivity() {
                     // Every web chart reads the library chosen in Settings from here.
                     LocalChartLibrary provides ChartLibrary.fromStored(chartLibraryName)
                 ) {
-                    PaperPulseApp(
-                        isDarkTheme = isDarkTheme,
-                        onToggleTheme = {
-                            lifecycleScope.launch { preferencesRepository.updateDarkTheme(!isDarkTheme) }
-                        },
-                        brokerCallbackMessage = brokerCallbackMessage,
-                        onConsumeBrokerMessage = { brokerCallbackMessage = null },
-                        hotkeyEvents = _hotkeyEvents.asSharedFlow(),
-                        hotkeyGuard = hotkeyGuard
-                    )
+                    var showSplash by rememberSaveable { mutableStateOf(true) }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        PaperPulseApp(
+                            isDarkTheme = isDarkTheme,
+                            onToggleTheme = {
+                                lifecycleScope.launch { preferencesRepository.updateDarkTheme(!isDarkTheme) }
+                            },
+                            brokerCallbackMessage = brokerCallbackMessage,
+                            onConsumeBrokerMessage = { brokerCallbackMessage = null },
+                            hotkeyEvents = _hotkeyEvents.asSharedFlow(),
+                            hotkeyGuard = hotkeyGuard
+                        )
+                        RuVaiRaSplashOverlay(
+                            visible = showSplash,
+                            onDismiss = { showSplash = false }
+                        )
+                    }
                 }
             }
         }
@@ -608,7 +635,6 @@ fun PaperPulseApp(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val badges by shellViewModel.badges.collectAsStateWithLifecycle()
-    val instruments by shellViewModel.instruments.collectAsStateWithLifecycle()
     val activeSymbol by shellViewModel.activeSymbol.collectAsStateWithLifecycle()
     val voiceOrderFeedback by shellViewModel.voiceOrderFeedback.collectAsStateWithLifecycle()
     val marketSentiment by shellViewModel.marketSentiment.collectAsStateWithLifecycle()
@@ -792,8 +818,8 @@ fun PaperPulseApp(
                             title = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Image(
-                                        painter = painterResource(id = R.drawable.paperpulse_logo),
-                                        contentDescription = "PaperPulse App Logo",
+                                        painter = painterResource(id = R.drawable.ruvaira_icon_mark),
+                                        contentDescription = "RuVaiRa Fintech Logo",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .size(32.dp)
@@ -801,13 +827,22 @@ fun PaperPulseApp(
                                             .testTag("topbar_app_logo")
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = "PaperPulse",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Column {
+                                        Text(
+                                            text = "RuVaiRa Fintech",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Vivekena Vriddhih",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     if (showPaperBadge) {
                                         Surface(
                                             modifier = Modifier.padding(start = 6.dp),
@@ -856,6 +891,12 @@ fun PaperPulseApp(
                                     )
                                 }
                                 if (useRail) {
+                                    IconButton(
+                                        onClick = { navController.navigate(ToolHubRoute()) },
+                                        modifier = Modifier.testTag("topbar_tool_hub_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Apps, contentDescription = "All Tools Hub")
+                                    }
                                     IconButton(
                                         onClick = { showHotkeysDialog = true },
                                         modifier = Modifier.testTag("topbar_hotkeys_button")
@@ -1238,6 +1279,76 @@ fun PaperPulseApp(
                             }
                         )
                     }
+                    composable<ToolHubRoute> { entry ->
+                        val args = entry.toRoute<ToolHubRoute>()
+                        ToolHubScreen(
+                            initialCategoryName = args.initialCategory,
+                            onBack = { navController.popBackStack() },
+                            onNavigate = { destination ->
+                                when (destination) {
+                                    ToolDestination.Watchlist -> navigateTopLevel(WatchlistRoute, true)
+                                    ToolDestination.Heatmaps -> navigateTopLevel(HeatmapsRoute, false)
+                                    ToolDestination.Signals -> navigateTopLevel(SignalsRoute, false)
+                                    ToolDestination.Positions -> navigateTopLevel(PositionsRoute, false)
+                                    ToolDestination.Orders -> navigateTopLevel(OrdersRoute, false)
+                                    ToolDestination.Journal -> navigateTopLevel(JournalRoute, false)
+                                    ToolDestination.FeedSettings -> navController.navigate(FeedSettingsRoute)
+                                    ToolDestination.News -> navController.navigate(NewsRoute)
+                                    ToolDestination.EconomicCalendar -> navController.navigate(EconomicCalendarRoute)
+                                    ToolDestination.Setups -> navigateTopLevel(SetupsRoute, false)
+                                    ToolDestination.StrategyWorkbench -> navController.navigate(StrategyWorkbenchRoute)
+                                    ToolDestination.StrategyCoaches -> navController.navigate(StrategyCoachesRoute)
+                                    ToolDestination.MultiChart -> navController.navigate(MultiChartRoute())
+                                    ToolDestination.GoCharting -> navController.navigate(GoChartingRoute(activeSymbol))
+                                    ToolDestination.LipiScript -> navController.navigate(LipiScriptRoute(activeSymbol))
+                                    ToolDestination.DualScalp -> navController.navigate(DualScalpChartRoute(activeSymbol))
+                                    ToolDestination.ChartActive -> navController.navigate(ChartRoute(activeSymbol))
+                                    ToolDestination.SpreadChart -> navController.navigate(SpreadChartRoute())
+                                    is ToolDestination.OptionChain -> navController.navigate(
+                                        OptionChainRoute(destination.underlying, destination.initialTab)
+                                    )
+                                    is ToolDestination.MarketPulse -> navController.navigate(
+                                        MarketPulseRoute(destination.initialTab)
+                                    )
+                                    is ToolDestination.QuantDesk -> navController.navigate(
+                                        QuantDeskRoute(initialTab = destination.initialTab, symbol = activeSymbol)
+                                    )
+                                    is ToolDestination.StudyHub -> navController.navigate(
+                                        StudyHubRoute(destination.initialTab)
+                                    )
+                                    is ToolDestination.NseEodDesk -> navController.navigate(
+                                        NseEodDeskRoute(destination.initialTab)
+                                    )
+                                    ToolDestination.BrokerRouter -> navController.navigate(BrokerRouterRoute)
+                                    ToolDestination.OptionsClub -> navController.navigate(OptionsClubRoute)
+                                }
+                            }
+                        )
+                    }
+                    composable<NseEodDeskRoute> { entry ->
+                        val args = entry.toRoute<NseEodDeskRoute>()
+                        NseEodDeskScreen(
+                            initialTab = args.initialTab,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable<BrokerRouterRoute> {
+                        BrokerRouterScreen(onBack = { navController.popBackStack() })
+                    }
+                    composable<OptionsClubRoute> {
+                        OptionsClubScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenDestination = { dest ->
+                                when (dest) {
+                                    ToolDestination.ChartActive -> navController.navigate(ChartRoute(activeSymbol))
+                                    ToolDestination.BrokerRouter -> navController.navigate(BrokerRouterRoute)
+                                    is ToolDestination.OptionChain -> navController.navigate(OptionChainRoute(dest.underlying, dest.initialTab))
+                                    is ToolDestination.NseEodDesk -> navController.navigate(NseEodDeskRoute(dest.initialTab))
+                                    else -> navController.navigate(ToolHubRoute())
+                                }
+                            }
+                        )
+                    }
                     composable<NewsRoute> {
                         MarketNewsScreen(
                             onBack = { navController.popBackStack() },
@@ -1448,8 +1559,9 @@ fun PaperPulseApp(
         }
 
         if (showVoiceModal) {
+            val modalInstruments by shellViewModel.instruments.collectAsStateWithLifecycle()
             VoiceOrderBottomSheet(
-                instruments = instruments,
+                instruments = modalInstruments,
                 activeSymbol = activeSymbol,
                 executionFeedback = voiceOrderFeedback,
                 onConfirmOrder = { parsedOrder ->
@@ -1501,6 +1613,10 @@ fun PaperPulseApp(
                 activeSymbol = activeSymbol,
                 cloudUserEmail = cloudSyncSummary.user?.email,
                 onDismiss = { showTopOverflowSheet = false },
+                onOpenToolHub = {
+                    showTopOverflowSheet = false
+                    navController.navigate(ToolHubRoute())
+                },
                 onOpenDualScalp = {
                     showTopOverflowSheet = false
                     navController.navigate(DualScalpChartRoute(activeSymbol))
@@ -1576,8 +1692,9 @@ fun PaperPulseApp(
         }
 
         if (showGlobalSearchSheet) {
+            val searchInstruments by shellViewModel.instruments.collectAsStateWithLifecycle()
             GlobalSearchSheet(
-                instruments = instruments,
+                instruments = searchInstruments,
                 onDismiss = { showGlobalSearchSheet = false },
                 onOpenChart = { sym ->
                     shellViewModel.setActiveSymbol(sym)
@@ -1619,6 +1736,7 @@ private fun CategorizedToolsOverflowSheet(
     activeSymbol: String,
     cloudUserEmail: String?,
     onDismiss: () -> Unit,
+    onOpenToolHub: () -> Unit,
     onOpenDualScalp: () -> Unit,
     onOpenGoCharting: () -> Unit,
     onOpenLipiScript: () -> Unit,
@@ -1651,6 +1769,14 @@ private fun CategorizedToolsOverflowSheet(
                 text = "Trading Desk & Tools",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
+            )
+
+            OverflowToolRow(
+                title = "All Tools Hub (Style Filter)",
+                subtitle = "Quantsapp-style catalog • Intraday, Options, Expiry & Hedging",
+                icon = Icons.Rounded.Apps,
+                onClick = onOpenToolHub,
+                testTag = "menu_tool_hub"
             )
 
             OverflowCategoryHeader("Charts & Execution")

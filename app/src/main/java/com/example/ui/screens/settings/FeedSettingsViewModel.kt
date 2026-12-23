@@ -390,26 +390,8 @@ class FeedSettingsViewModel @Inject constructor(
     }
 
     fun buildBrokerOAuthUrl(broker: String, apiKey: String): String {
-        val cleanKey = apiKey.trim()
-        val encodedRedirect = URLEncoder.encode("paperpulse://broker-callback?broker=$broker", "UTF-8")
-        return when (broker) {
-            "angel" -> if (cleanKey.isNotEmpty()) {
-                "https://smartapi.angelbroking.com/publisher-login?api_key=$cleanKey&state=paperpulse"
-            } else {
-                "https://smartapi.angelbroking.com/enable-totp"
-            }
-            "kite" -> if (cleanKey.isNotEmpty()) {
-                "https://kite.zerodha.com/connect/login?v=3&api_key=$cleanKey"
-            } else {
-                "https://developers.kite.trade/"
-            }
-            "upstox" -> if (cleanKey.isNotEmpty()) {
-                "https://api.upstox.com/v2/login/authorization/dialog?response_type=code&client_id=$cleanKey&redirect_uri=$encodedRedirect"
-            } else {
-                "https://account.upstox.com/developer/apps"
-            }
-            else -> "https://smartapi.angelbroking.com/"
-        }
+        val deltaGlobal = marketDataRepository.brokerSettings.value.deltaUseGlobal
+        return resolveBrokerOAuthUrl(broker, apiKey, deltaGlobal)
     }
 
     fun onBrokerOAuthTokenCaptured(broker: String, token: String, feedToken: String?) {
@@ -433,6 +415,46 @@ class FeedSettingsViewModel @Inject constructor(
                     }
                     current.copy(kiteAccessToken = clean, segmentConfigs = segs)
                 }
+                "dhan" -> {
+                    val segs = current.segmentConfigs.toMutableMap().apply {
+                        put(MarketSegment.NSE, SegmentFeedConfig(MarketSegment.NSE, FeedType.DHAN_LIVE, true))
+                        put(MarketSegment.BSE, SegmentFeedConfig(MarketSegment.BSE, FeedType.DHAN_LIVE, true))
+                        put(MarketSegment.MCX, SegmentFeedConfig(MarketSegment.MCX, FeedType.DHAN_LIVE, true))
+                    }
+                    current.copy(dhanAccessToken = clean, segmentConfigs = segs)
+                }
+                "shoonya" -> {
+                    val segs = current.segmentConfigs.toMutableMap().apply {
+                        put(MarketSegment.NSE, SegmentFeedConfig(MarketSegment.NSE, FeedType.SHOONYA_LIVE, true))
+                        put(MarketSegment.BSE, SegmentFeedConfig(MarketSegment.BSE, FeedType.SHOONYA_LIVE, true))
+                        put(MarketSegment.MCX, SegmentFeedConfig(MarketSegment.MCX, FeedType.SHOONYA_LIVE, true))
+                    }
+                    current.copy(shoonyaSessionToken = clean, segmentConfigs = segs)
+                }
+                "breeze" -> {
+                    val segs = current.segmentConfigs.toMutableMap().apply {
+                        put(MarketSegment.NSE, SegmentFeedConfig(MarketSegment.NSE, FeedType.BREEZE_LIVE, true))
+                        put(MarketSegment.BSE, SegmentFeedConfig(MarketSegment.BSE, FeedType.BREEZE_LIVE, true))
+                    }
+                    current.copy(breezeSessionToken = clean, segmentConfigs = segs)
+                }
+                "delta" -> {
+                    val segs = current.segmentConfigs.toMutableMap().apply {
+                        put(MarketSegment.CRYPTO, SegmentFeedConfig(MarketSegment.CRYPTO, FeedType.DELTA_EXCHANGE_LIVE, true))
+                    }
+                    current.copy(deltaApiKey = clean, segmentConfigs = segs)
+                }
+                "deribit" -> {
+                    val segs = current.segmentConfigs.toMutableMap().apply {
+                        put(MarketSegment.CRYPTO, SegmentFeedConfig(MarketSegment.CRYPTO, FeedType.DERIBIT_LIVE, true))
+                    }
+                    val parts = clean.split(":", limit = 2)
+                    if (parts.size == 2) {
+                        current.copy(deribitClientId = parts[0].trim(), deribitClientSecret = parts[1].trim(), segmentConfigs = segs)
+                    } else {
+                        current.copy(deribitClientId = clean, segmentConfigs = segs)
+                    }
+                }
                 else -> {
                     val segs = current.segmentConfigs.toMutableMap().apply {
                         put(MarketSegment.NSE, SegmentFeedConfig(MarketSegment.NSE, FeedType.ANGEL_ONE_LIVE, true))
@@ -443,12 +465,55 @@ class FeedSettingsViewModel @Inject constructor(
                 }
             }
             marketDataRepository.updateBrokerSettings(updated)
-            if (broker != "upstox" && broker != "kite") {
+            if (broker == "angel") {
                 angelOnePriceFeed.adoptOAuthSession(updated, clean, feedToken)
             }
             marketDataRepository.reconnectActiveFeed()
             val suffix = if (!feedToken.isNullOrBlank()) " + feed token" else ""
             _messages.emit("${broker.uppercase(java.util.Locale.US)} login complete — token$suffix captured & live feed reconnecting")
+        }
+    }
+
+    companion object {
+        fun resolveBrokerOAuthUrl(
+            broker: String,
+            apiKey: String,
+            deltaUseGlobal: Boolean = false
+        ): String {
+            val cleanKey = apiKey.trim()
+            val encodedRedirect = URLEncoder.encode("paperpulse://broker-callback?broker=$broker", "UTF-8")
+            val encodedKey = URLEncoder.encode(cleanKey, "UTF-8")
+            return when (broker) {
+                "angel" -> if (cleanKey.isNotEmpty()) {
+                    "https://smartapi.angelbroking.com/publisher-login?api_key=$encodedKey&state=paperpulse"
+                } else {
+                    "https://smartapi.angelbroking.com/enable-totp"
+                }
+                "kite" -> if (cleanKey.isNotEmpty()) {
+                    "https://kite.zerodha.com/connect/login?v=3&api_key=$encodedKey"
+                } else {
+                    "https://developers.kite.trade/"
+                }
+                "upstox" -> if (cleanKey.isNotEmpty()) {
+                    "https://api.upstox.com/v2/login/authorization/dialog?response_type=code&client_id=$encodedKey&redirect_uri=$encodedRedirect"
+                } else {
+                    "https://account.upstox.com/developer/apps"
+                }
+                "dhan" -> "https://login.dhan.co/"
+                "shoonya" -> "https://trade.shoonya.com/"
+                "breeze" -> if (cleanKey.isNotEmpty()) {
+                    "https://api.icicidirect.com/apiuser/login?api_key=$encodedKey"
+                } else {
+                    "https://api.icicidirect.com/apiuser/home"
+                }
+                "delta" -> if (deltaUseGlobal) {
+                    "https://www.delta.exchange/app/account/manageapikeys"
+                } else {
+                    "https://india.delta.exchange/app/account/manageapikeys"
+                }
+                "deribit" -> "https://www.deribit.com/account/BTC/API"
+                else -> "https://smartapi.angelbroking.com/"
+            }
         }
     }
 

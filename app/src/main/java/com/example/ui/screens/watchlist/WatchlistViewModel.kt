@@ -15,8 +15,14 @@ import com.example.data.news.MarketNewsArticle
 import com.example.data.news.MarketNewsFeedState
 import com.example.data.news.MarketNewsRepository
 import com.example.data.news.WatchlistNewsGroundingEngine
+import com.example.data.pattern.AutoPaperTradeCoordinator
 import com.example.data.repository.MarketDataRepository
+import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.repository.TradingRepository
+import com.example.domain.strategy.FeedHealthEvaluator
+import com.example.domain.strategy.FeedHealthLevel
+import com.example.domain.strategy.FeedHealthSnapshot as LiveFeedHealthSnapshot
+import com.example.domain.strategy.RiskGuardrailEvaluator
 import com.example.data.workspace.WatchlistImportResult
 import com.example.data.workspace.WatchlistTransferRepository
 import com.example.data.workspace.WorkspaceRepository
@@ -128,7 +134,9 @@ class WatchlistViewModel @Inject constructor(
     private val priceAlertRepository: PriceAlertRepository,
     private val marketIntelligenceRepository: MarketIntelligenceRepository,
     private val workspaceRepository: WorkspaceRepository,
-    private val watchlistTransferRepository: WatchlistTransferRepository
+    private val watchlistTransferRepository: WatchlistTransferRepository,
+    private val prefsRepository: TradingPreferencesRepository,
+    private val autoPaperTradeCoordinator: AutoPaperTradeCoordinator
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
@@ -267,6 +275,81 @@ class WatchlistViewModel @Inject constructor(
             savedWorkspaces = workspaces
         )
     }
+
+    data class CommandBarState(
+        val todayTotalPnlInr: BigDecimal = BigDecimal.ZERO,
+        val dailyLossUsedPercent: Double = 0.0,
+        val maxDailyLossPercent: Double = 3.0,
+        val isGlobalLocked: Boolean = false,
+        val lockReason: String? = null,
+        val isAutoTradeEnabled: Boolean = false,
+        val isFeedStalePaused: Boolean = false,
+        val feedHealth: LiveFeedHealthSnapshot = LiveFeedHealthSnapshot(
+            level = FeedHealthLevel.SIMULATED,
+            label = "SIM",
+            detail = "Paper simulation feed active"
+        )
+    )
+
+    val commandBarState: StateFlow<CommandBarState> = combine(
+        combine(
+            tradingRepository.accountState,
+            tradingRepository.positions,
+            tradingRepository.journalEntries,
+            marketDataRepository.instruments
+        ) { acc, pos, journal, insts -> listOf(acc, pos, journal, insts) },
+        prefsRepository.riskGuardrailConfigFlow,
+        prefsRepository.autoPaperTradeConfigFlow,
+        autoPaperTradeCoordinator.isPausedForStaleFeed,
+        feedHealthFlow
+    ) { coreList, guardrailCfg, autoCfg, stalePausedFromCoord, health ->
+        @Suppress("UNCHECKED_CAST")
+        val account = coreList[0] as AccountState
+        @Suppress("UNCHECKED_CAST")
+        val positions = coreList[1] as List<Position>
+        @Suppress("UNCHECKED_CAST")
+        val journal = coreList[2] as List<com.example.domain.model.TradeJournalEntry>
+        @Suppress("UNCHECKED_CAST")
+        val instruments = coreList[3] as List<Instrument>
+
+        val ltpMap = instruments.associate { it.symbol to it.ltp }
+        var indiaUnreal = BigDecimal.ZERO
+        positions.forEach { pos ->
+            if (!pos.segment.isUsdDenominated) {
+                val ltp = ltpMap[pos.symbol] ?: pos.averageEntryPrice
+                indiaUnreal = indiaUnreal.add(
+                    RiskMath.calculateUnrealisedPnl(pos.averageEntryPrice, ltp, pos.quantity, pos.side == OrderSide.BUY)
+                )
+            }
+        }
+        val guardrail = RiskGuardrailEvaluator.evaluate(
+            config = guardrailCfg,
+            accountState = account,
+            journalEntries = journal,
+            isUsdBook = false
+        )
+        val feedEval = FeedHealthEvaluator.evaluateOverall(
+            activeFeedType = health.activeFeed,
+            connectionStatus = health.liveStatus,
+            segmentStatuses = health.segmentStatuses,
+            riskControlsSuspended = health.riskControlsSuspended,
+            maxStaleSeconds = autoCfg.maxFeedStaleSeconds
+        )
+        CommandBarState(
+            todayTotalPnlInr = guardrail.todayRealizedPnlInr.add(indiaUnreal),
+            dailyLossUsedPercent = guardrail.todayLossUsedPercent,
+            maxDailyLossPercent = guardrailCfg.maxDailyLossPercent,
+            isGlobalLocked = guardrail.isLocked,
+            lockReason = guardrail.primaryReason,
+            isAutoTradeEnabled = autoCfg.enabled,
+            isFeedStalePaused = stalePausedFromCoord || (autoCfg.pauseOnStaleFeed && feedEval.isStaleForAutoTrade),
+            feedHealth = feedEval
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = CommandBarState()
+    )
 
     private val coreMarketFlow = combine(
         marketDataRepository.instruments,

@@ -77,6 +77,26 @@ class BrokerFeed @Inject constructor(
             FeedSourceType.BROKER_UPSTOX -> {
                 requestBuilder.addHeader("Authorization", "Bearer $feedToken")
             }
+            FeedSourceType.BROKER_KITE -> {
+                requestBuilder.addHeader("X-Kite-Version", "3")
+            }
+            FeedSourceType.BROKER_DHAN -> {
+                requestBuilder
+                    .addHeader("access-token", feedToken)
+                    .addHeader("client-id", clientId)
+            }
+            FeedSourceType.BROKER_SHOONYA -> {
+                requestBuilder.addHeader("Authorization", "Bearer $feedToken")
+            }
+            FeedSourceType.BROKER_DERIBIT,
+            FeedSourceType.BROKER_DELTA_EXCHANGE -> {
+                if (feedToken.isNotBlank()) {
+                    requestBuilder.addHeader("Authorization", "Bearer $feedToken")
+                }
+            }
+            FeedSourceType.BROKER_BREEZE -> {
+                requestBuilder.addHeader("X-SessionToken", feedToken)
+            }
             FeedSourceType.SIMULATED -> Unit
         }
 

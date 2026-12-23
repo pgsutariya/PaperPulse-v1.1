@@ -57,11 +57,14 @@ fun AutoPaperTradeSheetContent(
     var maxConcurrent by remember(config) { mutableIntStateOf(config.maxConcurrentAutoTrades) }
     var riskPct by remember(config) { mutableFloatStateOf(config.riskPerTradePercent.toFloat()) }
     var selectedPatterns by remember(config) { mutableStateOf(config.allowedPatterns) }
+    var enabledTabs by remember(config) { mutableStateOf(config.enabledTabKeys) }
     var targetBook by remember(config) { mutableStateOf(PaperBook.fromId(config.targetBookId)) }
     var maxPerDay by remember(config) { mutableIntStateOf(config.maxAutoTradesPerDay) }
     var symbolCooldownMin by remember(config) { mutableIntStateOf(config.perSymbolCooldownMinutes) }
     var sessionWindow by remember(config) { mutableStateOf(config.sessionWindow) }
     var dryRunOnly by remember(config) { mutableStateOf(config.dryRunOnly) }
+    var pauseOnStaleFeed by remember(config) { mutableStateOf(config.pauseOnStaleFeed) }
+    var maxFeedStaleSec by remember(config) { mutableIntStateOf(config.maxFeedStaleSeconds) }
 
     Column(
         modifier = Modifier
@@ -248,6 +251,44 @@ fun AutoPaperTradeSheetContent(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Enabled Signals Tabs", style = MaterialTheme.typography.labelMedium)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val tabOptions = listOf(
+                    "ACTIVE" to "Active",
+                    "MICRO_SL" to "Micro SL",
+                    "GAMMA_BLAST" to "Blast",
+                    "AMD_POC" to "AMD + POC",
+                    "QUANT_GROWTHVISTA" to "Quant",
+                    "PATTERN_OTE" to "Pattern & OTE",
+                    "FNO_DATA_DASH" to "F&O Data Dash",
+                    "LIQ_DELTA_HTF" to "Liq Delta",
+                    "WHALE_FOOTPRINT" to "Whale/Delta",
+                    "OPTION_SCALPER" to "Opt Scalper",
+                    "SCANNER" to "Scanner"
+                )
+                tabOptions.forEach { (key, label) ->
+                    val active = key in enabledTabs || (key == "PATTERN_OTE" && "SETUPS" in enabledTabs)
+                    FilterChip(
+                        selected = active,
+                        onClick = {
+                            val next = enabledTabs.toMutableSet()
+                            if (key == "PATTERN_OTE") next.remove("SETUPS")
+                            if (active && next.size > 1) next.remove(key) else next.add(key)
+                            enabledTabs = next
+                        },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("auto_paper_tab_${key.lowercase()}")
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Session Window", style = MaterialTheme.typography.labelMedium)
             Row(
                 modifier = Modifier
@@ -314,6 +355,42 @@ fun AutoPaperTradeSheetContent(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Pause on Stale Broker Feed", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Auto-pause new entries if live feed disconnects or stops ticking",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = pauseOnStaleFeed,
+                onCheckedChange = { pauseOnStaleFeed = it },
+                modifier = Modifier.testTag("auto_paper_stale_pause_switch")
+            )
+        }
+        if (pauseOnStaleFeed) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Stale timeout:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                listOf(30, 60, 120).forEach { sec ->
+                    FilterChip(
+                        selected = maxFeedStaleSec == sec,
+                        onClick = { maxFeedStaleSec = sec },
+                        label = { Text("${sec}s") },
+                        modifier = Modifier.testTag("auto_paper_stale_sec_$sec")
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             TextButton(
@@ -334,11 +411,14 @@ fun AutoPaperTradeSheetContent(
                             maxConcurrentAutoTrades = maxConcurrent,
                             riskPerTradePercent = riskPct.toDouble(),
                             allowedPatterns = selectedPatterns,
+                            enabledTabKeys = enabledTabs,
                             targetBookId = targetBook.id,
                             maxAutoTradesPerDay = maxPerDay,
                             perSymbolCooldownMinutes = symbolCooldownMin,
                             sessionWindow = sessionWindow,
-                            dryRunOnly = dryRunOnly
+                            dryRunOnly = dryRunOnly,
+                            pauseOnStaleFeed = pauseOnStaleFeed,
+                            maxFeedStaleSeconds = maxFeedStaleSec
                         ).sanitized()
                     )
                 },

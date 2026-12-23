@@ -103,7 +103,8 @@ class PaperPulseApplication : Application(), Configuration.Provider {
         // frame well within Android's 1000ms SurfaceSyncGroup window. All background engines,
         // WorkManager scheduling, and WebAudio warm-up initialize asynchronously off the UI thread.
         appScope.launch(Dispatchers.IO) {
-            delay(350L)
+            // Phase 1: Lightweight preferences & core order execution after first frame settles
+            delay(750L)
             val prefsRepo = tradingPreferencesRepository.get()
             val sigRepo = signalRepository.get()
             val alertScanner = alertScannerService.get()
@@ -128,13 +129,17 @@ class PaperPulseApplication : Application(), Configuration.Provider {
 
             executionEngine.get().start()
             priceAlertRepository.get().startMonitoring()
+
+            // Phase 2: Pattern & alert scanners after UI interaction window stabilizes
+            delay(1_500L)
             patternSignalService.get().ensureStarted()
             autoPaperTradeCoordinator.get().ensureStarted()
             alertScanner.ensureStarted()
-            priceBreakoutAudioMonitor.get().start()
             scheduledScanRunner.get().startLiveBridge(appScope)
-            // Register the watchdog, then start scanning straight away if a market is already open:
-            // WorkManager's first periodic run can be up to its interval away.
+
+            // Phase 3: Periodic workers, audio cue engine & throttled widget updater
+            delay(2_000L)
+            priceBreakoutAudioMonitor.get().start()
             marketScanScheduler.get().ensureScheduled()
             WidgetRefreshWorker.schedulePeriodic(this@PaperPulseApplication)
             MarketScanService.startIfMarketOpen(this@PaperPulseApplication)
@@ -152,7 +157,7 @@ class PaperPulseApplication : Application(), Configuration.Provider {
                         positions = positions,
                         instruments = instruments
                     )
-                }.sample(15_000L).collectLatest { snap ->
+                }.sample(30_000L).collectLatest { snap ->
                     WidgetSnapshotStore.save(this@PaperPulseApplication, snap)
                     PaperPulseWidgetProvider.pushUpdateToAllWidgets(this@PaperPulseApplication)
                 }

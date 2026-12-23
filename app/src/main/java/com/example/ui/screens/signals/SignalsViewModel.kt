@@ -117,6 +117,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -132,6 +133,8 @@ import javax.inject.Inject
 
 enum class SignalsTab(val label: String) {
     ACTIVE("Active"),
+    MICRO_SL("Micro SL"),
+    GAMMA_BLAST("Blast"),
     AMD_POC("AMD + POC"),
     QUANT_GROWTHVISTA("Quant & Growthvista"),
     SETUPS("Setups"),
@@ -251,6 +254,15 @@ class SignalsViewModel @Inject constructor(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private val _selectedTab = MutableStateFlow(SignalsTab.ACTIVE)
+    val selectedTab: StateFlow<SignalsTab> = _selectedTab.asStateFlow()
+
+    val pinnedTabKeys: StateFlow<Set<String>> = prefsRepository.pinnedSignalsTabsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = TradingPreferencesRepository.DEFAULT_PINNED_SIGNALS_TABS
+    )
+
     private val _filters = MutableStateFlow(SignalsFilterState())
     private val _historySubTab = MutableStateFlow(HistorySubTab.BACKTESTER)
     private val _selectedId = MutableStateFlow<String?>(null)
@@ -296,6 +308,18 @@ class SignalsViewModel @Inject constructor(
     private val whaleTrailGuard = com.example.domain.score.SetupTrailGuard()
     private val optionScalperTrailGuard = com.example.domain.score.SetupTrailGuard()
     private val isComputingAnalytics = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    @Volatile
+    private var lastTrackerSyncMs: Long = 0L
+
+    private fun syncTrackerThrottled(cooldownMs: Long = 30_000L) {
+        val now = System.currentTimeMillis()
+        if (now - lastTrackerSyncMs < cooldownMs) return
+        lastTrackerSyncMs = now
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { scheduledScanRunner.syncLiveTrackerNow() }
+        }
+    }
 
     @Volatile
     private var cachedAstroNowSnapshot: AstroCycleSnapshot? = null
@@ -375,6 +399,52 @@ class SignalsViewModel @Inject constructor(
                     if (!isAppStarted() || open.isEmpty() || liveInstruments.isEmpty()) return@collect
                     val quotesMap = liveInstruments.associateBy { it.symbol.uppercase(java.util.Locale.US) }
                     evaluateAndPersistSetupTrails(open, quotesMap)
+                }
+        }
+        // Background Auto Paper-Trade forwarding for Active & Quant/Growthvista signals
+        val quantAutoStrategies = setOf(
+            SignalStrategy.GROWTHVISTA_CONFLUENCE,
+            SignalStrategy.QUANT_DESK_ALPHA,
+            SignalStrategy.DATA_DRIVEN_QUANT,
+            SignalStrategy.QUANT_MEAN_REVERSION,
+            SignalStrategy.QUANT_BREAKOUT
+        )
+        viewModelScope.launch(Dispatchers.Default) {
+            signalRepository.activeSignals
+                .conflate()
+                .collect { active ->
+                    if (!isAppStarted() || active.isEmpty()) return@collect
+                    runCatching {
+                        autoPaperTradeCoordinator.autoExecuteSignalItems(active, "ACTIVE")
+                        val quant = active.filter { it.signal.strategy in quantAutoStrategies }
+                        if (quant.isNotEmpty()) {
+                            autoPaperTradeCoordinator.autoExecuteSignalItems(quant, "QUANT_GROWTHVISTA")
+                        }
+                    }
+                    delay(2_500L)
+                }
+        }
+        // Background Auto Paper-Trade forwarding for AMD + POC setups
+        viewModelScope.launch(Dispatchers.Default) {
+            _amdPocItems
+                .collect { items ->
+                    if (!isAppStarted() || items.isEmpty()) return@collect
+                    runCatching {
+                        autoPaperTradeCoordinator.autoExecuteAmdPocItems(items.map { it.analysis })
+                    }
+                    delay(2_500L)
+                }
+        }
+        // Background Auto Paper-Trade forwarding for Scanner alert events
+        viewModelScope.launch(Dispatchers.Default) {
+            alertScannerService.events
+                .conflate()
+                .collect { events ->
+                    if (!isAppStarted() || events.isEmpty()) return@collect
+                    runCatching {
+                        autoPaperTradeCoordinator.autoExecuteAlertEvents(events)
+                    }
+                    delay(2_500L)
                 }
         }
     }
@@ -874,7 +944,7 @@ class SignalsViewModel @Inject constructor(
             SignalsTab.ACTIVE -> active
             SignalsTab.QUANT_GROWTHVISTA -> quantGrowthvistaItems
             SignalsTab.SAVED -> saved
-            SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.OPTION_SCALPER, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
+            SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.OPTION_SCALPER, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
         }
         val preRsiSignals = source.filter { item ->
             val sig = item.signal
@@ -919,14 +989,20 @@ class SignalsViewModel @Inject constructor(
         val cavemanGateMap = HashMap<String, com.example.domain.caveman.CavemanGateResult>()
         val cavemanEnabled = disciplineBundle.cavemanFilterEnabled
         val breadthCfg = disciplineBundle.breadthFilterConfig
-        val breadthBundle = BreadthSnapshotBuilder.build(
-            instruments = liveInstruments,
-            stocks = disciplineBundle.nseStocks,
-            globals = disciplineBundle.globalQuotes,
-            config = breadthCfg,
-            nowMillis = nowMillis
-        )
-        afterRsiSignals.forEach { item ->
+        val needSetupEval = filters.tab == SignalsTab.SETUPS && setupsBundle.setups.isNotEmpty()
+        val breadthBundle = if (afterRsiSignals.isNotEmpty() || needSetupEval) {
+            BreadthSnapshotBuilder.build(
+                instruments = liveInstruments,
+                stocks = disciplineBundle.nseStocks,
+                globals = disciplineBundle.globalQuotes,
+                config = breadthCfg,
+                nowMillis = nowMillis
+            )
+        } else {
+            null
+        }
+        if (breadthBundle != null) {
+            afterRsiSignals.forEach { item ->
             val sig = item.signal
             val cMap = candlesFor(sig.symbol)
             val mtf = MtfConfluenceEvaluator.evaluateForSymbol(
@@ -978,43 +1054,46 @@ class SignalsViewModel @Inject constructor(
                 breadthBadge = breadthBadgeMap["signal:${sig.id}"],
                 isOption = sig.instrumentType == InstrumentType.OPTIONS
             )
-        }
-        setupsBundle.setups.forEach { setup ->
-            val cMap = candlesFor(setup.symbol)
-            val mtf = MtfConfluenceEvaluator.evaluateForSymbol(
-                directionIsLong = setup.side == TradeSide.LONG,
-                candlesByTimeframe = cMap
-            )
-            mtfMap["setup:${setup.id}"] = mtf
-            val vrpCandles = cMap[setup.timeframe] ?: cMap[Timeframe.M5] ?: cMap.values.firstOrNull().orEmpty()
-            vrpBadgeMap["setup:${setup.id}"] = VrpVolatilityEngine.evaluateSignalBadge(
-                directionIsLong = setup.side == TradeSide.LONG,
-                segment = setup.segment,
-                candles = vrpCandles,
-                liveAtmIvPercent = cachedLiveIvBySymbol[setup.symbol.uppercase(java.util.Locale.US)],
-                timeframe = setup.timeframe,
-                config = vrpCfg
-            )
-            breadthBadgeMap["setup:${setup.id}"] = IndexBreadthAlignmentEngine.evaluateSignalBreadthBadge(
-                symbol = setup.symbol,
-                segment = setup.segment,
-                directionIsLong = setup.side == TradeSide.LONG,
-                bundle = breadthBundle,
-                config = breadthCfg
-            )
-            val inst = quotesMap[setup.symbol.uppercase(java.util.Locale.US)]
-            val capital = if (setup.segment.isUsdDenominated) {
-                disciplineBundle.accountState.cryptoVirtualCapital.toDouble()
-            } else {
-                disciplineBundle.accountState.virtualCapital.toDouble()
             }
-            quickQtyMap["setup:${setup.id}"] = AdvancedIndicators.positionSizeForRisk(
-                capital = capital,
-                riskPercent = riskPct,
-                entry = setup.entryPrice,
-                stopLoss = setup.stopLoss,
-                lotSize = inst?.lotSize ?: 1
-            )
+        }
+        if (needSetupEval && breadthBundle != null) {
+            setupsBundle.setups.forEach { setup ->
+                val cMap = candlesFor(setup.symbol)
+                val mtf = MtfConfluenceEvaluator.evaluateForSymbol(
+                    directionIsLong = setup.side == TradeSide.LONG,
+                    candlesByTimeframe = cMap
+                )
+                mtfMap["setup:${setup.id}"] = mtf
+                val vrpCandles = cMap[setup.timeframe] ?: cMap[Timeframe.M5] ?: cMap.values.firstOrNull().orEmpty()
+                vrpBadgeMap["setup:${setup.id}"] = VrpVolatilityEngine.evaluateSignalBadge(
+                    directionIsLong = setup.side == TradeSide.LONG,
+                    segment = setup.segment,
+                    candles = vrpCandles,
+                    liveAtmIvPercent = cachedLiveIvBySymbol[setup.symbol.uppercase(java.util.Locale.US)],
+                    timeframe = setup.timeframe,
+                    config = vrpCfg
+                )
+                breadthBadgeMap["setup:${setup.id}"] = IndexBreadthAlignmentEngine.evaluateSignalBreadthBadge(
+                    symbol = setup.symbol,
+                    segment = setup.segment,
+                    directionIsLong = setup.side == TradeSide.LONG,
+                    bundle = breadthBundle,
+                    config = breadthCfg
+                )
+                val inst = quotesMap[setup.symbol.uppercase(java.util.Locale.US)]
+                val capital = if (setup.segment.isUsdDenominated) {
+                    disciplineBundle.accountState.cryptoVirtualCapital.toDouble()
+                } else {
+                    disciplineBundle.accountState.virtualCapital.toDouble()
+                }
+                quickQtyMap["setup:${setup.id}"] = AdvancedIndicators.positionSizeForRisk(
+                    capital = capital,
+                    riskPercent = riskPct,
+                    entry = setup.entryPrice,
+                    stopLoss = setup.stopLoss,
+                    lotSize = inst?.lotSize ?: 1
+                )
+            }
         }
         val mtfFilteredOutCount = if (disciplineBundle.strictMtfConfluence && filters.tab != SignalsTab.SAVED) {
             afterRsiSignals.count { mtfMap["signal:${it.signal.id}"]?.status != MtfConfluenceStatus.ALIGNED }
@@ -1056,20 +1135,29 @@ class SignalsViewModel @Inject constructor(
         } else {
             afterBreadthSignals
         }
-        val displayedPatternSetups = setupsBundle.setups.filter { setup ->
-            val mtfOk = !disciplineBundle.strictMtfConfluence || mtfMap["setup:${setup.id}"]?.status == MtfConfluenceStatus.ALIGNED
-            val vrpOk = !vrpCfg.enabled || vrpBadgeMap["setup:${setup.id}"]?.passesFilter != false
-            val brOk = !breadthCfg.enabled || breadthBadgeMap["setup:${setup.id}"]?.passesFilter != false
-            mtfOk && vrpOk && brOk
+        val displayedPatternSetups = if (needSetupEval) {
+            setupsBundle.setups.filter { setup ->
+                val mtfOk = !disciplineBundle.strictMtfConfluence || mtfMap["setup:${setup.id}"]?.status == MtfConfluenceStatus.ALIGNED
+                val vrpOk = !vrpCfg.enabled || vrpBadgeMap["setup:${setup.id}"]?.passesFilter != false
+                val brOk = !breadthCfg.enabled || breadthBadgeMap["setup:${setup.id}"]?.passesFilter != false
+                mtfOk && vrpOk && brOk
+            }
+        } else {
+            setupsBundle.setups
         }
-        val filteredRecords = records.filter { rec ->
-            matchesAssetCategory(rec.symbol, rec.segment, rec.instrumentType, rec.strategy, filters.assetCategory) &&
-                (filters.strategy == null || rec.strategy == filters.strategy) &&
-                (filters.direction == null || rec.direction == filters.direction) &&
-                (filters.segment == null || rec.segment == filters.segment) &&
-                (filters.confidence == null || rec.confidence == filters.confidence)
+        val isHistoryTab = filters.tab == SignalsTab.HISTORY
+        val filteredRecords = if (isHistoryTab) {
+            records.filter { rec ->
+                matchesAssetCategory(rec.symbol, rec.segment, rec.instrumentType, rec.strategy, filters.assetCategory) &&
+                    (filters.strategy == null || rec.strategy == filters.strategy) &&
+                    (filters.direction == null || rec.direction == filters.direction) &&
+                    (filters.segment == null || rec.segment == filters.segment) &&
+                    (filters.confidence == null || rec.confidence == filters.confidence)
+            }
+        } else {
+            emptyList()
         }
-        val filteredAccuracy = if (filteredRecords.size == records.size) {
+        val filteredAccuracy = if (!isHistoryTab || filteredRecords.size == records.size) {
             stats
         } else {
             SignalAccuracyStats(
@@ -1080,25 +1168,29 @@ class SignalsViewModel @Inject constructor(
                 expiredCount = filteredRecords.count { it.outcome == SignalOutcome.EXPIRED }
             )
         }
-        val instPerf = filteredRecords
-            .groupBy { it.symbol }
-            .map { (sym, list) ->
-                InstrumentSignalPerformance(
-                    symbol = sym,
-                    segment = list.first().segment,
-                    totalSignals = list.size,
-                    t1Hits = list.count { it.outcome == SignalOutcome.HIT_T1 },
-                    t2Hits = list.count { it.outcome == SignalOutcome.HIT_T2 },
-                    slHits = list.count { it.outcome == SignalOutcome.HIT_SL },
-                    expiredCount = list.count { it.outcome == SignalOutcome.EXPIRED },
-                    avgPnlPercent = if (list.isEmpty()) 0.0 else list.map { it.pnlPercent }.average()
+        val instPerf = if (isHistoryTab) {
+            filteredRecords
+                .groupBy { it.symbol }
+                .map { (sym, list) ->
+                    InstrumentSignalPerformance(
+                        symbol = sym,
+                        segment = list.first().segment,
+                        totalSignals = list.size,
+                        t1Hits = list.count { it.outcome == SignalOutcome.HIT_T1 },
+                        t2Hits = list.count { it.outcome == SignalOutcome.HIT_T2 },
+                        slHits = list.count { it.outcome == SignalOutcome.HIT_SL },
+                        expiredCount = list.count { it.outcome == SignalOutcome.EXPIRED },
+                        avgPnlPercent = if (list.isEmpty()) 0.0 else list.map { it.pnlPercent }.average()
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<InstrumentSignalPerformance> { it.decidedCount > 0 }
+                        .thenByDescending { it.accuracyPercent }
+                        .thenByDescending { it.totalSignals }
                 )
-            }
-            .sortedWith(
-                compareByDescending<InstrumentSignalPerformance> { it.decidedCount > 0 }
-                    .thenByDescending { it.accuracyPercent }
-                    .thenByDescending { it.totalSignals }
-            )
+        } else {
+            emptyList()
+        }
 
         val selected = (active + saved).firstOrNull { it.signal.id == meta.selectedId }
         val selectedAi = selected?.let { meta.aiStates[it.signal.id] } ?: AiUiState.Idle
@@ -1106,8 +1198,12 @@ class SignalsViewModel @Inject constructor(
         val stockOptCount = active.count {
             matchesAssetCategory(it.signal.symbol, it.signal.segment, it.signal.instrumentType, it.signal.strategy, SignalAssetCategory.STOCK_OPTIONS)
         }
-        val astroMatchCount = active.count {
-            AstroTradingEngine.evaluateFilterMatch(astroSnap, it.signal.direction, astroCfg.copy(enabled = true)).passes
+        val astroMatchCount = if (astroCfg.enabled || filters.tab == SignalsTab.ACTIVE || filters.tab == SignalsTab.QUANT_GROWTHVISTA) {
+            active.count {
+                AstroTradingEngine.evaluateFilterMatch(astroSnap, it.signal.direction, astroCfg.copy(enabled = true)).passes
+            }
+        } else {
+            0
         }
 
         // Planetary & Lunar Event Calendar + Historical Volatility & Signal Performance Mapping (memoized)
@@ -1254,52 +1350,41 @@ class SignalsViewModel @Inject constructor(
     )
 
     fun setTab(tab: SignalsTab) {
+        _selectedTab.value = tab
         _filters.update { it.copy(tab = tab) }
         when (tab) {
             SignalsTab.VOLATILITY, SignalsTab.HISTORY ->
                 viewModelScope.launch { computeAnalytics(forceHistoryFetch = false) }
             SignalsTab.SETUPS -> {
-                viewModelScope.launch(Dispatchers.Default) {
-                    runCatching { scheduledScanRunner.syncLiveTrackerNow() }
-                }
+                syncTrackerThrottled()
                 if (uiState.value.patternSetups.isEmpty()) scanPatternSetups()
             }
             SignalsTab.LIQ_DELTA_HTF -> {
-                viewModelScope.launch(Dispatchers.Default) {
-                    runCatching { scheduledScanRunner.syncLiveTrackerNow() }
-                }
+                syncTrackerThrottled()
                 if (uiState.value.liqDeltaTab.setups.isEmpty()) scanLiqDeltaSetups()
             }
             SignalsTab.WHALE_FOOTPRINT -> {
-                viewModelScope.launch(Dispatchers.Default) {
-                    runCatching { scheduledScanRunner.syncLiveTrackerNow() }
-                }
+                syncTrackerThrottled()
                 if (uiState.value.whaleFootprintTab.setups.isEmpty()) scanWhaleFootprintSetups()
             }
             SignalsTab.OPTION_SCALPER -> {
-                viewModelScope.launch(Dispatchers.Default) {
-                    runCatching { scheduledScanRunner.syncLiveTrackerNow() }
-                }
+                syncTrackerThrottled()
                 if (uiState.value.optionScalperTab.setups.isEmpty()) scanOptionScalperSetups()
             }
             SignalsTab.AMD_POC ->
-                if (_amdPocItems.value.isEmpty()) scanAmdPocSetups(forceHistoryFetch = true)
+                if (_amdPocItems.value.isEmpty()) scanAmdPocSetups(forceHistoryFetch = false)
             else -> Unit
         }
     }
 
     fun setPatternSetupsSubTab(subTab: PatternSetupsSubTab) {
         _patternSubTab.value = subTab
-        viewModelScope.launch(Dispatchers.Default) {
-            runCatching { scheduledScanRunner.syncLiveTrackerNow() }
-        }
+        syncTrackerThrottled()
     }
 
     fun setLiqDeltaSubTab(subTab: PatternSetupsSubTab) {
         _liqDeltaSubTab.value = subTab
-        viewModelScope.launch(Dispatchers.Default) {
-            runCatching { scheduledScanRunner.syncLiveTrackerNow() }
-        }
+        syncTrackerThrottled()
     }
 
     fun setLiqDeltaMarketFilter(market: LiquidityProfilerMarket) {
@@ -1312,9 +1397,7 @@ class SignalsViewModel @Inject constructor(
 
     fun setWhaleFootprintSubTab(subTab: PatternSetupsSubTab) {
         _whaleSubTab.value = subTab
-        viewModelScope.launch(Dispatchers.Default) {
-            runCatching { scheduledScanRunner.syncLiveTrackerNow() }
-        }
+        syncTrackerThrottled()
     }
 
     fun setWhaleFootprintFilter(filter: WhaleFootprintFilter) {
@@ -1323,9 +1406,7 @@ class SignalsViewModel @Inject constructor(
 
     fun setOptionScalperSubTab(subTab: PatternSetupsSubTab) {
         _optionScalperSubTab.value = subTab
-        viewModelScope.launch(Dispatchers.Default) {
-            runCatching { scheduledScanRunner.syncLiveTrackerNow() }
-        }
+        syncTrackerThrottled()
     }
 
     fun setOptionScalperFilter(filter: OptionScalperFilter) {
@@ -2165,16 +2246,19 @@ class SignalsViewModel @Inject constructor(
 
     fun applyCalibrationAndRescanSignals() {
         refreshSignals()
+        _selectedTab.value = SignalsTab.ACTIVE
         _filters.update { it.copy(tab = SignalsTab.ACTIVE) }
     }
 
     fun openBacktesterFromVolatility() {
         _historySubTab.value = HistorySubTab.BACKTESTER
+        _selectedTab.value = SignalsTab.HISTORY
         _filters.update { it.copy(tab = SignalsTab.HISTORY) }
         viewModelScope.launch { computeAnalytics(forceHistoryFetch = false) }
     }
 
     fun openVolatilityFromBacktester() {
+        _selectedTab.value = SignalsTab.VOLATILITY
         _filters.update { it.copy(tab = SignalsTab.VOLATILITY) }
         viewModelScope.launch { computeAnalytics(forceHistoryFetch = false) }
     }
@@ -2428,8 +2512,28 @@ class SignalsViewModel @Inject constructor(
                 avoidMercuryRetrograde = event.avoidMercuryRxRecommended
             )
         )
+        _selectedTab.value = SignalsTab.ACTIVE
         _filters.update { it.copy(tab = SignalsTab.ACTIVE) }
         refreshSignals()
+    }
+
+    fun togglePinnedTab(tab: SignalsTab) {
+        viewModelScope.launch {
+            val current = pinnedTabKeys.value
+            val key = tab.name
+            val next = if (key in current) {
+                if (current.size <= 1) current else current - key
+            } else {
+                current + key
+            }
+            prefsRepository.updatePinnedSignalsTabs(next)
+        }
+    }
+
+    fun resetPinnedTabs() {
+        viewModelScope.launch {
+            prefsRepository.updatePinnedSignalsTabs(TradingPreferencesRepository.DEFAULT_PINNED_SIGNALS_TABS)
+        }
     }
 
     fun toggleSignalNotifications(enabled: Boolean) {

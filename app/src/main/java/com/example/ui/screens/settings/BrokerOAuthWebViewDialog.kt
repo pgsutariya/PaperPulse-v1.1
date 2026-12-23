@@ -254,11 +254,12 @@ fun BrokerOAuthWebViewDialog(
 
 private fun extractBrokerToken(rawUrl: String): Pair<String, String?>? {
     val uri = runCatching { rawUrl.toUri() }.getOrNull() ?: return null
-    val token = uri.getQueryParameter("auth_token")
-        ?: uri.getQueryParameter("request_token")
-        ?: uri.getQueryParameter("access_token")
-        ?: uri.getQueryParameter("code")
-        ?: extractFragmentParam(uri.fragment, listOf("auth_token", "request_token", "access_token", "code"))
+    val paramKeys = listOf(
+        "auth_token", "request_token", "access_token", "apisession",
+        "session_token", "susertoken", "tokenId", "code"
+    )
+    val token = paramKeys.firstNotNullOfOrNull { k -> uri.getQueryParameter(k)?.takeIf { it.isNotBlank() } }
+        ?: extractFragmentParam(uri.fragment, paramKeys)
     val feedToken = uri.getQueryParameter("feed_token")
         ?: extractFragmentParam(uri.fragment, listOf("feed_token"))
     return if (!token.isNullOrBlank()) token.trim() to feedToken?.trim() else null

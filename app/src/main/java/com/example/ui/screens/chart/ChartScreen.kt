@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CandlestickChart
@@ -160,9 +161,20 @@ fun ChartScreen(
     var showChartOverflowMenu by remember { mutableStateOf(false) }
     var showPriceAlertDialog by remember { mutableStateOf(false) }
     var alertPrefillPrice by remember { mutableStateOf<BigDecimal?>(null) }
+    var oneTapSide by remember { mutableStateOf<com.example.domain.model.OrderSide?>(null) }
+    var oneTapStatusMsg by remember { mutableStateOf<String?>(null) }
+    var oneTapRiskOverride by remember { mutableStateOf<Double?>(null) }
     val sdZonesOn by viewModel.sdZonesOn.collectAsStateWithLifecycle()
     val mtfaState by viewModel.mtfa.collectAsStateWithLifecycle()
     var showMtfa by remember { mutableStateOf(false) }
+    var showIcebergDetection by remember { mutableStateOf(false) }
+    var showIcebergDomSheet by remember { mutableStateOf(false) }
+    var selectedDomDepth by remember { mutableStateOf(5) }
+    val detectedIcebergsMap by viewModel.detectedIcebergsBySymbol.collectAsStateWithLifecycle()
+    val icebergOrders by viewModel.icebergOrders.collectAsStateWithLifecycle()
+    val currentIcebergMarkers = remember(detectedIcebergsMap, state.symbol) {
+        detectedIcebergsMap[state.symbol.uppercase()].orEmpty()
+    }
     val optionChainUnderlying = remember(state.symbol, state.instrument) {
         state.instrument?.let(OptionChainEligibility::resolveUnderlying)
             ?: OptionChainEligibility.resolveUnderlyingForSymbol(state.symbol)
@@ -275,6 +287,27 @@ fun ChartScreen(
                             Icons.Rounded.Bolt,
                             contentDescription = "Toggle Trade on Chart Dock",
                             tint = if (state.tradeOnChart.expanded) colors.bullish else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val next = !showIcebergDetection
+                            showIcebergDetection = next
+                            if (next) {
+                                val refPx = state.instrument?.ltp?.toDouble()
+                                    ?: state.analysis?.candles?.lastOrNull()?.close ?: 0.0
+                                val vwapPx = state.analysis?.vwap?.lastOrNull()?.vwap
+                                val tick = state.instrument?.tickSize?.toDouble() ?: 0.05
+                                val lot = state.instrument?.lotSize ?: 1
+                                viewModel.ensureIcebergsForCurrentSymbol(refPx, vwapPx, null, null, tick, lot)
+                            }
+                        },
+                        modifier = Modifier.testTag("chart_iceberg_detection_toggle")
+                    ) {
+                        Icon(
+                            Icons.Rounded.AcUnit,
+                            contentDescription = "Show Iceberg Detection",
+                            tint = if (showIcebergDetection) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
                     }
                     IconButton(
@@ -494,6 +527,24 @@ fun ChartScreen(
                             Text(if (activeAlertCount > 0) "Alerts ($activeAlertCount)" else "Set Alert")
                         },
                         modifier = Modifier.testTag("chart_price_alert_chip")
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            oneTapStatusMsg = null
+                            oneTapRiskOverride = null
+                            oneTapSide = com.example.domain.model.OrderSide.BUY
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = "One-tap trade ticket",
+                                tint = colors.bullish,
+                                modifier = Modifier.height(16.dp)
+                            )
+                        },
+                        label = { Text("1-Tap Trade", fontWeight = FontWeight.Bold) },
+                        modifier = Modifier.testTag("chart_one_tap_trade_chip_compact")
                     )
                 }
                 ChartAlertCrossedBanner(
@@ -797,13 +848,13 @@ fun ChartScreen(
                 Text("HTF overlay", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 state.timeframe.higherTimeframes.forEach { htf ->
                     FilterChip(
-                        selected = state.higherTimeframe == htf,
+                        selected = state.overlays.htfShadow && state.higherTimeframe == htf,
                         onClick = { viewModel.setHigherTimeframe(htf) },
                         label = { Text("${state.timeframe.label} → ${htf.label}") }
                     )
                 }
                 FilterChip(
-                    selected = state.higherTimeframe == null,
+                    selected = !state.overlays.htfShadow || state.higherTimeframe == null,
                     onClick = { viewModel.setHigherTimeframe(null) },
                     label = { Text("Off") }
                 )
@@ -955,6 +1006,23 @@ fun ChartScreen(
                     label = { Text("Dual Scalp") },
                     modifier = Modifier.testTag("chart_open_dual_scalp_btn")
                 )
+                AssistChip(
+                    onClick = {
+                        oneTapStatusMsg = null
+                        oneTapRiskOverride = null
+                        oneTapSide = com.example.domain.model.OrderSide.BUY
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = "One-tap trade ticket",
+                            tint = colors.bullish,
+                            modifier = Modifier.height(16.dp)
+                        )
+                    },
+                    label = { Text("1-Tap Trade", fontWeight = FontWeight.Bold) },
+                    modifier = Modifier.testTag("chart_one_tap_trade_chip")
+                )
             }
 
             if (state.replayState.isActive) {
@@ -1048,6 +1116,52 @@ fun ChartScreen(
                     },
                     label = { Text("Fullscreen") },
                     modifier = Modifier.testTag("chart_workspace_fullscreen")
+                )
+                FilterChip(
+                    selected = showIcebergDetection,
+                    onClick = {
+                        val next = !showIcebergDetection
+                        showIcebergDetection = next
+                        if (next) {
+                            val refPx = state.instrument?.ltp?.toDouble()
+                                ?: state.analysis?.candles?.lastOrNull()?.close ?: 0.0
+                            val vwapPx = state.analysis?.vwap?.lastOrNull()?.vwap
+                            val tick = state.instrument?.tickSize?.toDouble() ?: 0.05
+                            val lot = state.instrument?.lotSize ?: 1
+                            viewModel.ensureIcebergsForCurrentSymbol(refPx, vwapPx, null, null, tick, lot)
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.AcUnit,
+                            contentDescription = null,
+                            modifier = Modifier.height(16.dp)
+                        )
+                    },
+                    label = { Text("Show Iceberg Detection") },
+                    modifier = Modifier.testTag("chart_show_iceberg_detection_chip")
+                )
+            }
+
+            if (showIcebergDetection) {
+                val refPx = state.instrument?.ltp?.toDouble()
+                    ?: state.analysis?.candles?.lastOrNull()?.close ?: 0.0
+                val tick = state.instrument?.tickSize?.toDouble() ?: 0.05
+                val lot = state.instrument?.lotSize ?: 1
+                com.example.ui.components.IcebergChartOverlayPanel(
+                    symbol = state.symbol,
+                    currentPrice = refPx,
+                    currencySymbol = state.instrument?.segment?.currencySymbol ?: "₹",
+                    markers = currentIcebergMarkers,
+                    onOpenDomLadder = { showIcebergDomSheet = true },
+                    onSimulateAbsorptionTick = {
+                        viewModel.simulateIcebergAbsorptionHit(refPx, tick, lot)
+                    }
+                )
+                com.example.ui.components.MultiTierOrderFlowWorkspace(
+                    symbol = state.symbol,
+                    segment = state.instrument?.segment ?: MarketSegment.NSE,
+                    candles = state.analysis?.candles.orEmpty()
                 )
             }
 
@@ -1456,6 +1570,25 @@ fun ChartScreen(
         )
     }
 
+    if (showIcebergDomSheet) {
+        val refPx = state.instrument?.ltp?.toDouble()
+            ?: state.analysis?.candles?.lastOrNull()?.close ?: 100.0
+        val vwapPx = state.analysis?.vwap?.lastOrNull()?.vwap
+        val tick = state.instrument?.tickSize?.toDouble() ?: 0.05
+        val lot = state.instrument?.lotSize ?: 1
+        val domSnapshot = remember(selectedDomDepth, refPx, tick, currentIcebergMarkers, icebergOrders, state.symbol) {
+            viewModel.buildDomSnapshot(selectedDomDepth, refPx, tick)
+        }
+        com.example.ui.components.IcebergDomLadderSheet(
+            snapshot = domSnapshot,
+            currencySymbol = state.instrument?.segment?.currencySymbol ?: "₹",
+            selectedDepth = selectedDomDepth,
+            onSelectDepth = { selectedDomDepth = it },
+            onSimulateHit = { viewModel.simulateIcebergAbsorptionHit(refPx, tick, lot) },
+            onRespawnWalls = { viewModel.respawnIcebergWalls(refPx, vwapPx, null, null, tick, lot) },
+            onDismiss = { showIcebergDomSheet = false }
+        )
+    }
     if (showIndicatorSettings) {
         ChartIndicatorSettingsSheet(
             activeIndicators = state.activeIndicators,
@@ -1533,6 +1666,43 @@ fun ChartScreen(
             onDismiss = { showPriceAlertDialog = false },
             initialTargetPrice = alertPrefillPrice
         )
+    }
+
+    val activeOneTapSide = oneTapSide
+    if (activeOneTapSide != null) {
+        val ticket = remember(activeOneTapSide, oneTapRiskOverride, state.instrument?.ltp, state.analysis?.lastClose, state.riskPercent) {
+            viewModel.buildOneTapTicket(activeOneTapSide, oneTapRiskOverride)
+        }
+        if (ticket != null) {
+            OneTapChartTradeSheet(
+                ticket = ticket,
+                statusMessage = oneTapStatusMsg,
+                onSwitchSide = {
+                    oneTapSide = it
+                    oneTapStatusMsg = null
+                },
+                onChangeRiskPercent = { pct ->
+                    oneTapRiskOverride = pct
+                    viewModel.setRiskPercent(pct)
+                },
+                onConfirmOrder = {
+                    viewModel.placeOneTapOrder(ticket) { ok, msg ->
+                        oneTapStatusMsg = msg
+                        if (ok) {
+                            oneTapSide = null
+                        }
+                    }
+                },
+                onOpenFullTicket = {
+                    oneTapSide = null
+                    onTrade(viewModel.buildOneTapRoute(ticket))
+                },
+                onDismiss = {
+                    oneTapSide = null
+                    oneTapStatusMsg = null
+                }
+            )
+        }
     }
 }
 

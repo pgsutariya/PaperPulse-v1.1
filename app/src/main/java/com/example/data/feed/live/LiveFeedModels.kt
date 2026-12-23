@@ -42,8 +42,8 @@ enum class FeedType(
         defaultDepthCapability = DepthCapability.L1_ONLY
     ),
     KITE_STUB(
-        label = "Zerodha Kite (Stub)",
-        description = "Optional KiteTicker WebSocket adapter stub",
+        label = "Zerodha KiteTicker",
+        description = "Authenticated KiteTicker Binary WS (NSE, BSE, MCX — L1 LTP)",
         coveredSegments = setOf(MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX),
         defaultDepthCapability = DepthCapability.L1_ONLY
     ),
@@ -71,6 +71,36 @@ enum class FeedType(
         label = "MCX Commodities Multi-WS",
         description = "Angel One SmartStream MCX WS + 24/7 PAXG/COMEX INR parity bridge",
         coveredSegments = setOf(MarketSegment.MCX),
+        defaultDepthCapability = DepthCapability.L1_ONLY
+    ),
+    DHAN_LIVE(
+        label = "DhanHQ Market Feed v2",
+        description = "Authenticated Binary WS v2 (NSE, BSE, MCX — local Newton-Raphson IV solver)",
+        coveredSegments = setOf(MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX),
+        defaultDepthCapability = DepthCapability.L1_ONLY
+    ),
+    SHOONYA_LIVE(
+        label = "Shoonya (Finvasia)",
+        description = "Authenticated NorenWSTP WS (NSE, BSE, MCX — zero-brokerage touchline feed)",
+        coveredSegments = setOf(MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX),
+        defaultDepthCapability = DepthCapability.L1_ONLY
+    ),
+    DERIBIT_LIVE(
+        label = "Deribit Options & Perps WS",
+        description = "Public JSON-RPC v2 WS (BTC/ETH perpetuals, options Mark IV & OI — no key required)",
+        coveredSegments = setOf(MarketSegment.CRYPTO),
+        defaultDepthCapability = DepthCapability.L2
+    ),
+    DELTA_EXCHANGE_LIVE(
+        label = "Delta Exchange Crypto F&O",
+        description = "India/Global v2/ticker WS (BTC/ETH/SOL options & perpetuals — public or keyed)",
+        coveredSegments = setOf(MarketSegment.CRYPTO),
+        defaultDepthCapability = DepthCapability.L1_ONLY
+    ),
+    BREEZE_LIVE(
+        label = "ICICI Breeze Live",
+        description = "Authenticated Breeze LiveStream WS (NSE, BSE — options & equity ticks)",
+        coveredSegments = setOf(MarketSegment.NSE, MarketSegment.BSE),
         defaultDepthCapability = DepthCapability.L1_ONLY
     );
 
@@ -122,6 +152,18 @@ data class BrokerFeedSettings(
     val upstoxAccessToken: String = "",
     val kiteApiKey: String = "",
     val kiteAccessToken: String = "",
+    val dhanClientId: String = "",
+    val dhanAccessToken: String = "",
+    val shoonyaUserId: String = "",
+    val shoonyaVendorCode: String = "",
+    val shoonyaApiKey: String = "",
+    val shoonyaSessionToken: String = "",
+    val deribitClientId: String = "",
+    val deribitClientSecret: String = "",
+    val deltaApiKey: String = "",
+    val deltaUseGlobal: Boolean = false,
+    val breezeApiKey: String = "",
+    val breezeSessionToken: String = "",
     val simulatedTickIntervalMs: Long = 1000L,
     val telegramAlertsEnabled: Boolean = false,
     val telegramBotToken: String = "",
@@ -136,6 +178,14 @@ data class BrokerFeedSettings(
     fun hasUpstoxCredentials(): Boolean = upstoxAccessToken.isNotBlank()
 
     fun hasKiteCredentials(): Boolean = kiteApiKey.isNotBlank() && kiteAccessToken.isNotBlank()
+
+    fun hasDhanCredentials(): Boolean = dhanClientId.isNotBlank() && dhanAccessToken.isNotBlank()
+
+    fun hasShoonyaCredentials(): Boolean =
+        shoonyaUserId.isNotBlank() && shoonyaSessionToken.isNotBlank()
+
+    fun hasBreezeCredentials(): Boolean =
+        breezeApiKey.isNotBlank() && breezeSessionToken.isNotBlank()
 
     fun hasTelegramCredentials(): Boolean =
         telegramBotToken.isNotBlank() && telegramChatId.isNotBlank()

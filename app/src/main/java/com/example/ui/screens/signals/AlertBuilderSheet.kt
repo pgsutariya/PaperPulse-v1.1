@@ -450,7 +450,7 @@ fun AlertBuilderSheet(
                         value = webhookStrategy,
                         onValueChange = { webhookStrategy = it },
                         label = { Text("Strategy") },
-                        placeholder = { Text("PaperPulse") },
+                        placeholder = { Text("RuVaiRa Fintech") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -558,7 +558,7 @@ fun AlertBuilderSheet(
                                 add(
                                     AlertAction.Webhook(
                                         url = webhookUrl.trim(),
-                                        strategyName = webhookStrategy.trim().ifBlank { ruleName.trim().ifBlank { "PaperPulse" } },
+                                        strategyName = webhookStrategy.trim().ifBlank { ruleName.trim().ifBlank { "RuVaiRa Fintech" } },
                                         actionSide = webhookActionSide,
                                         product = webhookProduct,
                                         quantity = webhookQty.toIntOrNull()?.coerceAtLeast(1) ?: 1
