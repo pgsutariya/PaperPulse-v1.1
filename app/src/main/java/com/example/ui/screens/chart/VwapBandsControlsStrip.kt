@@ -36,12 +36,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.domain.analysis.CandleFamilyBacktestStats
 import com.example.domain.analysis.MultiAssetVwapSnapshot
 import com.example.domain.analysis.VwapAlertEvent
 import com.example.domain.analysis.VwapAssetGroup
 import com.example.domain.analysis.VwapBacktestReport
 import com.example.domain.analysis.VwapBandsConfig
 import com.example.domain.analysis.VwapBandsPreferences
+import com.example.domain.analysis.VwapConfirmedCandleSignal
 import com.example.domain.analysis.VwapExecutionPlan
 import com.example.domain.analysis.VwapMarketRegime
 import com.example.domain.analysis.VwapWallConfluenceResult
@@ -68,12 +70,15 @@ fun VwapBandsControlsStrip(
     snapshot: MultiAssetVwapSnapshot,
     backtestReport: VwapBacktestReport,
     wallConfluence: VwapWallConfluenceResult?,
+    confirmedCandleSignals: List<VwapConfirmedCandleSignal>,
+    candleFamilyBacktest: List<CandleFamilyBacktestStats>,
     alertFeed: List<VwapAlertEvent>,
     segment: MarketSegment?,
     symbol: String,
     onToggleBandLevel: (Int) -> Unit,
     onToggleWeekly: () -> Unit,
     onToggleSignals: () -> Unit,
+    onToggleConfirmedCandles: () -> Unit,
     onToggleSource: () -> Unit,
     onToggleMcxUsAnchor: () -> Unit,
     onSetMultiplier: (Int, Double) -> Unit,
@@ -278,6 +283,51 @@ fun VwapBandsControlsStrip(
                 }
             }
 
+            // 3b. Latest Confirmed Candlestick Pattern (Doji BO, Hammer/Shooting Star, Engulfing, Morning/Evening Star)
+            confirmedCandleSignals.lastOrNull()?.takeIf { preferences.showConfirmedCandles }?.let { cs ->
+                val csCol = if (cs.isLong) colors.bullish else colors.bearish
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${cs.kind.chartTag} ${cs.kind.label} @ ${fmt(cs.price)} · ${cs.confluenceTags.joinToString(" · ")} · ${cs.confidenceScore}/100",
+                        style = MonoPriceSmall,
+                        color = csCol,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState())
+                            .testTag("vwap_pro_latest_candle_signal")
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            onTradeSignal(
+                                cs.isLong,
+                                cs.price,
+                                cs.stopLoss,
+                                cs.target1,
+                                cs.kind.chartTag
+                            )
+                        },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = csCol.copy(alpha = 0.16f),
+                            contentColor = csCol
+                        ),
+                        modifier = Modifier
+                            .padding(start = 8.dp)
+                            .testTag("vwap_pro_trade_candle_btn")
+                    ) {
+                        Text(
+                            text = "Trade",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
             // 4. Auto-shown Option-Chain OI/GEX Wall Confluence Card
             wallConfluence?.takeIf { it.verdict != VwapWallVerdict.NEUTRAL }?.let { wall ->
                 val wallColor = when (wall.verdict) {
@@ -390,6 +440,12 @@ fun VwapBandsControlsStrip(
                     modifier = Modifier.testTag("vwap_pro_signals_toggle")
                 )
                 FilterChip(
+                    selected = preferences.showConfirmedCandles,
+                    onClick = onToggleConfirmedCandles,
+                    label = { Text("Candles") },
+                    modifier = Modifier.testTag("vwap_pro_candles_toggle")
+                )
+                FilterChip(
                     selected = config.showWeekly,
                     onClick = onToggleWeekly,
                     label = { Text("Weekly") },
@@ -495,6 +551,30 @@ fun VwapBandsControlsStrip(
                             style = MonoPriceSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                    if (candleFamilyBacktest.isNotEmpty()) {
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
+                        Text(
+                            text = "Confirmed Candlesticks (VWAP/Zone + RVOL)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            candleFamilyBacktest.forEach { fam ->
+                                val fCol = if (fam.netR >= 0.0) colors.bullish else colors.bearish
+                                VwapStatPill(
+                                    label = "${fam.label} (${fam.totalTrades})",
+                                    value = "${String.format(Locale.US, "%.0f%%", fam.winRatePct)} ${String.format(Locale.US, "%+.1fR", fam.netR)}",
+                                    valueColor = fCol
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -263,7 +263,9 @@ fun PriceChartCanvas(
     onMovePositionRiskLine: (isSl: Boolean, newPrice: Double) -> Unit = { _, _ -> },
     onMoveDraftRiskLine: (isSl: Boolean, newPrice: Double) -> Unit = { _, _ -> },
     vwapBandsConfig: VwapBandsConfig = VwapBandsConfig(),
-    vwapWallConfluence: com.example.domain.analysis.VwapWallConfluenceResult? = null
+    vwapWallConfluence: com.example.domain.analysis.VwapWallConfluenceResult? = null,
+    confirmedCandleSignals: List<com.example.domain.analysis.VwapConfirmedCandleSignal> = emptyList(),
+    showConfirmedCandles: Boolean = true
 ) {
     val tm = rememberTextMeasurer()
     var crosshairIndex by remember(analysis.candles.size, measureMode) { mutableStateOf<Int?>(null) }
@@ -1123,6 +1125,49 @@ fun PriceChartCanvas(
                     )
                     safeText(tm, tag, px + 4f, py + 1.5f, Color.Black, sizeSp = 8, bold = true)
                 }
+            }
+
+            // Confirmed VWAP/Zone Candlestick Signals (Doji BO, Hammer/Shooting Star, Engulfing, Morning/Evening Star)
+            if (showConfirmedCandles && confirmedCandleSignals.isNotEmpty()) {
+                confirmedCandleSignals
+                    .filter { it.index in window.start until window.end }
+                    .takeLast(14)
+                    .forEach { cs ->
+                        val mx = xOf(cs.index)
+                        val bar = analysis.candles.getOrNull(cs.index) ?: return@forEach
+                        val anchorPrice = if (cs.isLong) bar.low else bar.high
+                        val my = yOf(anchorPrice).coerceIn(topHudH + 22f, plotBottom - 22f)
+                        val badgeColor = when (cs.kind) {
+                            com.example.domain.analysis.VwapCandlePatternKind.DOJI_BREAKOUT_LONG -> Color(0xFF00E5FF)
+                            com.example.domain.analysis.VwapCandlePatternKind.DOJI_BREAKOUT_SHORT -> Color(0xFFFF4081)
+                            com.example.domain.analysis.VwapCandlePatternKind.HAMMER_CONFIRMED -> Color(0xFF69F0AE)
+                            com.example.domain.analysis.VwapCandlePatternKind.SHOOTING_STAR_CONFIRMED -> Color(0xFFFF5252)
+                            com.example.domain.analysis.VwapCandlePatternKind.BULLISH_ENGULFING -> Color(0xFF00E676)
+                            com.example.domain.analysis.VwapCandlePatternKind.BEARISH_ENGULFING -> Color(0xFFFF1744)
+                            com.example.domain.analysis.VwapCandlePatternKind.MORNING_STAR -> Color(0xFFB2FF59)
+                            com.example.domain.analysis.VwapCandlePatternKind.EVENING_STAR -> Color(0xFFFF6E40)
+                        }
+                        val pillText = cs.kind.chartTag
+                        val pillW = (pillText.length * 5.6f + 8f).coerceIn(32f, 52f)
+                        val pillX = (mx - pillW / 2f).coerceIn(2f, (chartW - pillW - 2f).coerceAtLeast(2f))
+                        val pillY = if (cs.isLong) {
+                            (my + 22f).coerceAtMost(plotBottom - 16f)
+                        } else {
+                            (my - 36f).coerceAtLeast(topHudH + 2f)
+                        }
+                        drawRoundRect(
+                            color = badgeColor.copy(alpha = 0.94f),
+                            topLeft = Offset(pillX, pillY),
+                            size = Size(pillW, 13.5f),
+                            cornerRadius = CornerRadius(4f, 4f)
+                        )
+                        val txtCol = if (
+                            cs.kind == com.example.domain.analysis.VwapCandlePatternKind.BEARISH_ENGULFING ||
+                            cs.kind == com.example.domain.analysis.VwapCandlePatternKind.SHOOTING_STAR_CONFIRMED ||
+                            cs.kind == com.example.domain.analysis.VwapCandlePatternKind.DOJI_BREAKOUT_SHORT
+                        ) Color.White else Color.Black
+                        safeText(tm, pillText, pillX + 3.5f, pillY + 1f, txtCol, sizeSp = 8, bold = true)
+                    }
             }
         }
 

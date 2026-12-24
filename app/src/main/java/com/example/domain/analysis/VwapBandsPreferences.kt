@@ -84,6 +84,7 @@ data class VwapBandsPreferences(
     val showBand3: Boolean = true,
     val showWeekly: Boolean = false,
     val showSignals: Boolean = true,
+    val showConfirmedCandles: Boolean = true,
     val showMcxUsAnchor: Boolean = true,
     val priceSourceName: String = VwapPriceSource.OHLC4.name,
     val mult1: Double = 1.0,

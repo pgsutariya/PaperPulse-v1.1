@@ -134,6 +134,12 @@ enum class PatternType(
     /** Inverted-T doji with a long upper shadow at the high of an advance. */
     GRAVESTONE_DOJI("Gravestone Doji", "GRAVESTONE", suggestsSellBias = true),
 
+    /**
+     * Standard/T doji interrupting a trend or sitting at a key VWAP/swing zone, confirmed by a
+     * strong directional follow-up close beyond the doji's range with elevated RVOL.
+     */
+    DOJI_BREAKOUT("Doji Breakout (RVOL + VWAP)", "DOJI BO"),
+
     /** Pradip-Universal Auto-Adaptive Liquidity Delta + HTF Overlay [India/MCX/Crypto/Forex] v6. */
     LIQUIDITY_DELTA_HTF("Universal Liquidity Delta + HTF", "LIQ DELTA"),
 

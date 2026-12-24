@@ -646,6 +646,8 @@ fun ChartScreen(
                                         onMoveDraftRiskLine = viewModel::moveDraftRiskLine,
                                         vwapBandsConfig = state.vwapBandsConfig,
                                         vwapWallConfluence = state.vwapWallConfluence,
+                                        confirmedCandleSignals = state.confirmedCandleSignals,
+                                        showConfirmedCandles = state.vwapBandsPreferences.showConfirmedCandles,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(if (showLower) 0.76f else 1f)
@@ -1072,12 +1074,15 @@ fun ChartScreen(
                         snapshot = currentAnalysis.vwapPro,
                         backtestReport = state.vwapBacktestReport,
                         wallConfluence = state.vwapWallConfluence,
+                        confirmedCandleSignals = state.confirmedCandleSignals,
+                        candleFamilyBacktest = state.candleFamilyBacktest,
                         alertFeed = state.vwapAlertFeed,
                         segment = chartSegment,
                         symbol = state.symbol,
                         onToggleBandLevel = viewModel::toggleVwapBandLevel,
                         onToggleWeekly = viewModel::toggleVwapWeekly,
                         onToggleSignals = viewModel::toggleVwapSignals,
+                        onToggleConfirmedCandles = viewModel::toggleConfirmedCandles,
                         onToggleSource = viewModel::toggleVwapSource,
                         onToggleMcxUsAnchor = viewModel::toggleVwapMcxUsAnchor,
                         onSetMultiplier = viewModel::setVwapMultiplier,
@@ -1356,6 +1361,8 @@ fun ChartScreen(
                                         onMoveDraftRiskLine = viewModel::moveDraftRiskLine,
                                         vwapBandsConfig = state.vwapBandsConfig,
                                         vwapWallConfluence = state.vwapWallConfluence,
+                                        confirmedCandleSignals = state.confirmedCandleSignals,
+                                        showConfirmedCandles = state.vwapBandsPreferences.showConfirmedCandles,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(if (showLower) 380.dp else 500.dp)

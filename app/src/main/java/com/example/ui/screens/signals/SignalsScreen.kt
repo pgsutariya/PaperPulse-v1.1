@@ -125,6 +125,7 @@ fun SignalsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val pinnedTabKeys by viewModel.pinnedTabKeys.collectAsStateWithLifecycle()
+    val vwapProState by viewModel.vwapProTab.collectAsStateWithLifecycle()
     val tradingColors = LocalTradingColors.current
 
     androidx.compose.runtime.LaunchedEffect(viewModel) {
@@ -184,6 +185,10 @@ fun SignalsScreen(
             SignalsTab.AMD_POC -> "${tab.label} (${state.amdPocTab.actionableCount})"
             SignalsTab.QUANT_GROWTHVISTA -> "${tab.label} (${state.quantGrowthvistaCount})"
             SignalsTab.SETUPS -> "${tab.label} (${state.patternSetupsCount})"
+            SignalsTab.VWAP_PRO -> {
+                val c = vwapProState.activeSignalsCount
+                if (c > 0) "${tab.label} ($c)" else tab.label
+            }
             SignalsTab.LIQ_DELTA_HTF -> "${tab.label} (${state.liqDeltaTab.setups.size})"
             SignalsTab.WHALE_FOOTPRINT -> "${tab.label} (${state.whaleFootprintTab.setups.size})"
             SignalsTab.OPTION_SCALPER -> "${tab.label} (${state.optionScalperTab.setups.size})"
@@ -548,13 +553,13 @@ fun SignalsScreen(
                             selectedContainerColor = when (tab) {
                                 SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.QUANT_GROWTHVISTA, SignalsTab.WHALE_FOOTPRINT -> tradingColors.bullishContainer
                                 SignalsTab.AMD_POC, SignalsTab.OPTION_SCALPER, SignalsTab.ASTRO_EVENTS -> tradingColors.amberContainer
-                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY -> tradingColors.violetContainer
+                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO -> tradingColors.violetContainer
                                 else -> MaterialTheme.colorScheme.primaryContainer
                             },
                             selectedLabelColor = when (tab) {
                                 SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.QUANT_GROWTHVISTA, SignalsTab.WHALE_FOOTPRINT -> tradingColors.bullish
                                 SignalsTab.AMD_POC, SignalsTab.OPTION_SCALPER, SignalsTab.ASTRO_EVENTS -> tradingColors.amber
-                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY -> tradingColors.violet
+                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO -> tradingColors.violet
                                 else -> MaterialTheme.colorScheme.primary
                             }
                         )
@@ -580,8 +585,8 @@ fun SignalsScreen(
                 )
             }
 
-            // Persistent Strict MTF + Auto Paper-Trade strip on all tabs EXCEPT Saved, Performance (History), and Setups (which has separate Pattern & OTE and F&O Data Dash controls)
-            if (selectedTab != SignalsTab.SAVED && selectedTab != SignalsTab.HISTORY && selectedTab != SignalsTab.SETUPS) {
+            // Persistent Strict MTF + Auto Paper-Trade strip on all tabs EXCEPT Saved, Performance (History), Setups, and VWAP Pro
+            if (selectedTab != SignalsTab.SAVED && selectedTab != SignalsTab.HISTORY && selectedTab != SignalsTab.SETUPS && selectedTab != SignalsTab.VWAP_PRO) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -770,6 +775,33 @@ fun SignalsScreen(
                             }
                         }
                     }
+                }
+
+                selectedTab == SignalsTab.VWAP_PRO -> {
+                    VwapProSignalsTab(
+                        state = vwapProState,
+                        onSelectTimeframe = viewModel::setVwapProTimeframe,
+                        onSelectGroup = viewModel::setVwapProGroup,
+                        onToggleOnlyWithSignals = viewModel::toggleVwapProOnlySignals,
+                        onSearchQueryChange = viewModel::setVwapProSearchQuery,
+                        onScanNow = viewModel::scanVwapProSetups,
+                        onOpenChart = onOpenChart,
+                        onTradeSignal = { symbol, isLong, entry, stopLoss, target, strategyTag, tickSize ->
+                            onCreateOrderFromSignal(
+                                viewModel.buildPrefilledOrderRouteForVwap(
+                                    symbol = symbol,
+                                    isLong = isLong,
+                                    entry = entry,
+                                    stopLoss = stopLoss,
+                                    target = target,
+                                    strategyTag = strategyTag,
+                                    tickSize = tickSize
+                                )
+                            )
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = signalsContentPadding
+                    )
                 }
 
                 selectedTab == SignalsTab.LIQ_DELTA_HTF -> {

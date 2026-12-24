@@ -2,6 +2,7 @@ package com.example.ui.screens.signals
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,25 +10,31 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
@@ -48,6 +55,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.PopupProperties
 import com.example.data.score.OptionScoreService
 import com.example.domain.model.Instrument
 import com.example.domain.options.OptionChainEligibility
@@ -350,6 +358,7 @@ private fun PatternFilterDropdown(
     onSelectFilter: (PatternType?) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
 
     fun chipNameFor(type: PatternType): String = when (type) {
         PatternType.KL_STRATEGY -> "KL_STRATEGY"
@@ -357,20 +366,48 @@ private fun PatternFilterDropdown(
         else -> type.shortLabel
     }
 
+    val countsByType = remember(setups) {
+        setups.groupingBy { it.patternType }.eachCount()
+    }
+
     fun displayLabelFor(type: PatternType?): String =
         if (type == null) {
             "ALL (${setups.size})"
         } else {
-            "${chipNameFor(type)} (${setups.count { it.patternType == type }})"
+            "${chipNameFor(type)} (${countsByType[type] ?: 0})"
         }
 
-    val options: List<Pair<PatternType?, String>> =
+    val options: List<Pair<PatternType?, String>> = remember {
         listOf<Pair<PatternType?, String>>(null to "ALL") +
             PatternType.entries.map { it to chipNameFor(it) }
+    }
+
+    val trimmedQuery = searchQuery.trim()
+    val filteredOptions = remember(options, trimmedQuery) {
+        if (trimmedQuery.isEmpty()) {
+            options
+        } else {
+            val tokens = trimmedQuery.lowercase(Locale.US)
+                .split(Regex("\\s+"))
+                .filter { it.isNotEmpty() }
+            options.filter { (type, keyLabel) ->
+                val searchable = if (type == null) {
+                    "all all patterns"
+                } else {
+                    "$keyLabel ${type.displayName} ${type.name.replace('_', ' ')} ${type.shortLabel}"
+                        .lowercase(Locale.US)
+                }
+                tokens.all { token -> searchable.contains(token) }
+            }
+        }
+    }
 
     ExposedDropdownMenuBox(
         expanded = expanded,
-        onExpandedChange = { expanded = !expanded },
+        onExpandedChange = { next ->
+            expanded = next
+            if (!next) searchQuery = ""
+        },
         modifier = Modifier
             .fillMaxWidth()
             .testTag("pattern_filter_dropdown")
@@ -388,36 +425,140 @@ private fun PatternFilterDropdown(
                 .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true)
                 .testTag("pattern_filter_dropdown_field")
         )
-        ExposedDropdownMenu(
+        DropdownMenu(
             expanded = expanded,
-            onDismissRequest = { expanded = false }
+            onDismissRequest = {
+                expanded = false
+                searchQuery = ""
+            },
+            properties = PopupProperties(focusable = true),
+            modifier = Modifier.exposedDropdownSize(matchTextFieldWidth = true)
         ) {
-            options.forEach { (type, keyLabel) ->
-                val count = if (type == null) setups.size else setups.count { it.patternType == type }
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = {
+                    Text(
+                        text = "Search patterns...",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.testTag("pattern_filter_search_clear")
                         ) {
-                            Text(
-                                text = keyLabel,
-                                fontWeight = if (selectedFilter == type) FontWeight.Bold else FontWeight.Normal
-                            )
-                            Text(
-                                text = "$count",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                    },
-                    onClick = {
-                        onSelectFilter(type)
-                        expanded = false
-                    },
-                    modifier = Modifier.testTag("pattern_filter_${keyLabel.lowercase(Locale.US)}")
-                )
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                textStyle = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("pattern_filter_search_input")
+            )
+            HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 280.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    if (filteredOptions.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .testTag("pattern_filter_no_matches"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "No patterns match \"$trimmedQuery\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            TextButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.testTag("pattern_filter_reset_search_button")
+                            ) {
+                                Text("Clear search")
+                            }
+                        }
+                    } else {
+                        filteredOptions.forEach { (type, keyLabel) ->
+                            val count = if (type == null) setups.size else (countsByType[type] ?: 0)
+                            val showSubtitle = type != null &&
+                                !type.displayName.equals(keyLabel, ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = keyLabel,
+                                                fontWeight = if (selectedFilter == type) FontWeight.Bold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (showSubtitle) {
+                                                Text(
+                                                    text = type.displayName,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "$count",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    onSelectFilter(type)
+                                    expanded = false
+                                    searchQuery = ""
+                                },
+                                modifier = Modifier.testTag("pattern_filter_${keyLabel.lowercase(Locale.US)}")
+                            )
+                        }
+                    }
+                }
             }
         }
     }

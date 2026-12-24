@@ -554,6 +554,7 @@ class TradingPreferencesRepository @Inject constructor(
             "GAMMA_BLAST",
             "AMD_POC",
             "SETUPS",
+            "VWAP_PRO",
             "SAVED",
             "HISTORY"
         )

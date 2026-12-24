@@ -41,6 +41,9 @@ import com.example.domain.analysis.VwapBacktestEngine
 import com.example.domain.analysis.VwapBacktestReport
 import com.example.domain.analysis.VwapBandsConfig
 import com.example.domain.analysis.VwapBandsPreferences
+import com.example.domain.analysis.CandleFamilyBacktestStats
+import com.example.domain.analysis.VwapCandlestickConfluenceEngine
+import com.example.domain.analysis.VwapConfirmedCandleSignal
 import com.example.domain.analysis.VwapExecutionPlan
 import com.example.domain.analysis.VwapOptionChainConfluenceMapper
 import com.example.domain.analysis.VwapPriceSource
@@ -315,6 +318,8 @@ data class ChartUiState(
     val vwapBandsPreferences: VwapBandsPreferences = VwapBandsPreferences.DEFAULT,
     val vwapBacktestReport: VwapBacktestReport = VwapBacktestReport(),
     val vwapWallConfluence: VwapWallConfluenceResult? = null,
+    val confirmedCandleSignals: List<VwapConfirmedCandleSignal> = emptyList(),
+    val candleFamilyBacktest: List<CandleFamilyBacktestStats> = emptyList(),
     val vwapAlertFeed: List<VwapAlertEvent> = emptyList(),
     val vwapScannerState: VwapScannerUiState = VwapScannerUiState(),
     val selectedPattern: DetectedChartPattern? = null,
@@ -383,7 +388,9 @@ private data class ComputedFrame(
     val oteFibEvaluation: OteFibonacciEvaluation? = null,
     val range26Result: Range26Result? = null,
     val vwapBacktestReport: VwapBacktestReport = VwapBacktestReport(),
-    val vwapWallConfluence: VwapWallConfluenceResult? = null
+    val vwapWallConfluence: VwapWallConfluenceResult? = null,
+    val confirmedCandleSignals: List<VwapConfirmedCandleSignal> = emptyList(),
+    val candleFamilyBacktest: List<CandleFamilyBacktestStats> = emptyList()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -774,6 +781,8 @@ class ChartViewModel @Inject constructor(
             vwapBandsPreferences = vwapBundle.prefs,
             vwapBacktestReport = computed.vwapBacktestReport,
             vwapWallConfluence = computed.vwapWallConfluence,
+            confirmedCandleSignals = computed.confirmedCandleSignals,
+            candleFamilyBacktest = computed.candleFamilyBacktest,
             vwapAlertFeed = vwapBundle.alertFeed,
             vwapScannerState = vwapBundle.scanner,
             selectedPattern = selectedPat,
@@ -2275,6 +2284,10 @@ class ChartViewModel @Inject constructor(
         updateVwapPreferences { it.copy(showSignals = !it.showSignals) }
     }
 
+    fun toggleConfirmedCandles() {
+        updateVwapPreferences { it.copy(showConfirmedCandles = !it.showConfirmedCandles) }
+    }
+
     fun toggleVwapSource() {
         updateVwapPreferences { prefs ->
             val next = if (prefs.priceSourceName == VwapPriceSource.OHLC4.name) {
@@ -3073,6 +3086,25 @@ class ChartViewModel @Inject constructor(
                     null
                 }
             }.getOrNull()
+            val confirmedCandles = runCatching {
+                val snap = analysis?.vwapPro
+                if (snap != null && snap.hasData) {
+                    VwapCandlestickConfluenceEngine.scan(
+                        candles = candles,
+                        vwapSnapshot = snap,
+                        segment = segment,
+                        symbol = curSym,
+                        mult1 = vwapCfg.mult1,
+                        mult2 = vwapCfg.mult2,
+                        mult3 = vwapCfg.mult3
+                    )
+                } else emptyList()
+            }.getOrDefault(emptyList())
+            val candleFamilyStats = runCatching {
+                if (confirmedCandles.isNotEmpty()) {
+                    VwapCandlestickConfluenceEngine.computeFamilyBreakdown(candles, confirmedCandles)
+                } else emptyList()
+            }.getOrDefault(emptyList())
 
             ComputedFrame(
                 analysis = analysis,
@@ -3090,7 +3122,9 @@ class ChartViewModel @Inject constructor(
                 oteFibEvaluation = oteFibEval,
                 range26Result = range26Eval,
                 vwapBacktestReport = vwapBacktest,
-                vwapWallConfluence = vwapWall
+                vwapWallConfluence = vwapWall,
+                confirmedCandleSignals = confirmedCandles,
+                candleFamilyBacktest = candleFamilyStats
             )
         }
         _computed.value = computed

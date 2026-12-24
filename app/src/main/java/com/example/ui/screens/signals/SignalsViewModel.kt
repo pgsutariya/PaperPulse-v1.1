@@ -63,8 +63,14 @@ import com.example.domain.analysis.BreadthSnapshotBuilder
 import com.example.domain.analysis.IndexBreadthAlignmentEngine
 import com.example.domain.analysis.VrpTradeMode
 import com.example.domain.analysis.VrpVolatilityEngine
+import com.example.domain.analysis.MultiAssetVwapBandsEngine
+import com.example.domain.analysis.VwapAssetGroup
+import com.example.domain.analysis.VwapCandlestickConfluenceEngine
+import com.example.domain.analysis.VwapConfirmedCandleSignal
+import com.example.domain.analysis.VwapWatchlistScanner
 import java.time.LocalDate
 import java.time.YearMonth
+import java.util.Locale
 import com.example.domain.engine.MarketClock
 import com.example.domain.model.AccountState
 import com.example.domain.model.InstrumentType
@@ -138,6 +144,7 @@ enum class SignalsTab(val label: String) {
     AMD_POC("AMD + POC"),
     QUANT_GROWTHVISTA("Quant & Growthvista"),
     SETUPS("Setups"),
+    VWAP_PRO("VWAP Pro"),
     LIQ_DELTA_HTF("Liq Delta HTF"),
     WHALE_FOOTPRINT("Whale / Delta"),
     OPTION_SCALPER("Option Scalper"),
@@ -262,6 +269,10 @@ class SignalsViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = TradingPreferencesRepository.DEFAULT_PINNED_SIGNALS_TABS
     )
+
+    private val _vwapProTab = MutableStateFlow(VwapProSignalsTabState())
+    val vwapProTab: StateFlow<VwapProSignalsTabState> = _vwapProTab.asStateFlow()
+    private var vwapProScanJob: kotlinx.coroutines.Job? = null
 
     private val _filters = MutableStateFlow(SignalsFilterState())
     private val _historySubTab = MutableStateFlow(HistorySubTab.BACKTESTER)
@@ -944,7 +955,7 @@ class SignalsViewModel @Inject constructor(
             SignalsTab.ACTIVE -> active
             SignalsTab.QUANT_GROWTHVISTA -> quantGrowthvistaItems
             SignalsTab.SAVED -> saved
-            SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.OPTION_SCALPER, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
+            SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.VWAP_PRO, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.OPTION_SCALPER, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
         }
         val preRsiSignals = source.filter { item ->
             val sig = item.signal
@@ -1358,6 +1369,9 @@ class SignalsViewModel @Inject constructor(
             SignalsTab.SETUPS -> {
                 syncTrackerThrottled()
                 if (uiState.value.patternSetups.isEmpty()) scanPatternSetups()
+            }
+            SignalsTab.VWAP_PRO -> {
+                if (_vwapProTab.value.rows.isEmpty()) scanVwapProSetups()
             }
             SignalsTab.LIQ_DELTA_HTF -> {
                 syncTrackerThrottled()
@@ -2633,6 +2647,124 @@ class SignalsViewModel @Inject constructor(
 
     fun buildPrefilledOrderRoute(setup: PatternSignal, targetIndex: Int): InstrumentDetailRoute =
         PatternSetupRouteMapper.buildPrefilledOrderRoute(setup = setup, targetIndex = targetIndex)
+
+    fun setVwapProTimeframe(timeframe: Timeframe) {
+        if (_vwapProTab.value.timeframe == timeframe) return
+        _vwapProTab.update { it.copy(timeframe = timeframe) }
+        scanVwapProSetups()
+    }
+
+    fun setVwapProGroup(group: VwapAssetGroup?) {
+        _vwapProTab.update { it.copy(selectedGroup = group) }
+    }
+
+    fun toggleVwapProOnlySignals() {
+        _vwapProTab.update { it.copy(onlyWithSignals = !it.onlyWithSignals) }
+    }
+
+    fun setVwapProSearchQuery(query: String) {
+        _vwapProTab.update { it.copy(searchQuery = query) }
+    }
+
+    fun scanVwapProSetups() {
+        vwapProScanJob?.cancel()
+        val tf = _vwapProTab.value.timeframe
+        _vwapProTab.update { it.copy(isScanning = true) }
+        vwapProScanJob = viewModelScope.launch {
+            val prefs = runCatching { prefsRepository.getVwapBandsPreferences() }
+                .getOrNull()
+                ?: com.example.domain.analysis.VwapBandsPreferences.DEFAULT
+            val cfg = prefs.toEngineConfig()
+            val allInstruments = runCatching { signalRepository.instrumentsFlow.first() }.getOrNull().orEmpty()
+            val (rows, candleSignals) = withContext(Dispatchers.Default) {
+                val byGroup = allInstruments.groupBy { VwapAssetGroup.fromSegment(it.segment, it.symbol) }
+                val candidates = VwapAssetGroup.entries.flatMap { group ->
+                    byGroup[group].orEmpty().take(15)
+                }.distinctBy { it.symbol.uppercase(Locale.US) }
+
+                val scanRows = mutableListOf<com.example.domain.analysis.VwapScanRow>()
+                val candleMap = mutableMapOf<String, VwapConfirmedCandleSignal>()
+
+                for (inst in candidates) {
+                    val bars = runCatching { signalRepository.getRecentCandles(inst.symbol, tf) }
+                        .getOrNull().orEmpty()
+                    if (bars.size < 25) continue
+                    val row = runCatching {
+                        VwapWatchlistScanner.scanInstrument(inst, bars, tf, cfg)
+                    }.getOrNull() ?: continue
+                    scanRows.add(row)
+
+                    if (prefs.showConfirmedCandles) {
+                        val latestCandleSig = runCatching {
+                            val snap = MultiAssetVwapBandsEngine.compute(
+                                candles = bars,
+                                timeframe = tf,
+                                segment = inst.segment,
+                                symbol = inst.symbol,
+                                config = cfg
+                            )
+                            VwapCandlestickConfluenceEngine.scan(
+                                candles = bars,
+                                vwapSnapshot = snap,
+                                segment = inst.segment,
+                                symbol = inst.symbol,
+                                mult1 = cfg.mult1,
+                                mult2 = cfg.mult2,
+                                mult3 = cfg.mult3
+                            ).lastOrNull()
+                        }.getOrNull()
+                        if (latestCandleSig != null) {
+                            candleMap[inst.symbol.uppercase(Locale.US)] = latestCandleSig
+                        }
+                    }
+                }
+                val sorted = VwapWatchlistScanner.sortRows(scanRows).sortedWith(
+                    compareByDescending<com.example.domain.analysis.VwapScanRow> { r ->
+                        var bonus = r.priorityScore
+                        if (candleMap.containsKey(r.symbol.uppercase(Locale.US))) bonus += 40
+                        bonus
+                    }.thenByDescending { kotlin.math.abs(it.zScore) }
+                        .thenBy { it.symbol }
+                )
+                sorted to candleMap.toMap()
+            }
+            _vwapProTab.update {
+                it.copy(
+                    isScanning = false,
+                    rows = rows,
+                    candleSignalsBySymbol = candleSignals,
+                    config = cfg,
+                    showConfirmedCandles = prefs.showConfirmedCandles,
+                    lastScannedAtMillis = System.currentTimeMillis()
+                )
+            }
+        }
+    }
+
+    fun buildPrefilledOrderRouteForVwap(
+        symbol: String,
+        isLong: Boolean,
+        entry: Double,
+        stopLoss: Double,
+        target: Double,
+        strategyTag: String,
+        tickSize: Double
+    ): InstrumentDetailRoute {
+        val snapEntry = MultiAssetVwapBandsEngine.roundToTick(entry, tickSize)
+        val snapSl = MultiAssetVwapBandsEngine.roundToTick(stopLoss, tickSize)
+        val snapTarget = MultiAssetVwapBandsEngine.roundToTick(target, tickSize)
+        fun fmtPrice(v: Double): String = BigDecimal.valueOf(v).stripTrailingZeros().toPlainString()
+        return InstrumentDetailRoute(
+            symbol = symbol,
+            prefillSide = if (isLong) OrderSide.BUY.name else OrderSide.SELL.name,
+            prefillEntry = fmtPrice(snapEntry),
+            prefillSl = fmtPrice(snapSl),
+            prefillTarget = fmtPrice(snapTarget),
+            prefillProduct = ProductType.INTRADAY.name,
+            prefillValidity = ValidityType.DAY.name,
+            prefillStrategyTag = "VWAP $strategyTag"
+        )
+    }
 
     private fun matchesAssetCategory(
         symbol: String,
