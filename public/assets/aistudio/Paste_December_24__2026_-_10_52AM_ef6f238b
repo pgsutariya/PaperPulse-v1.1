@@ -1,0 +1,1559 @@
+VWAP bands are dynamic volatility envelopes plotted at volume-weighted standard deviation multiples (typically ±1 SD, ±2 SD, and ±3 SD) above and below a central Volume-Weighted Average Price (VWAP) line. They show both the true volume-weighted "fair value" of an asset and how far price has stretched from that equilibrium in statistical terms.
+
+1. The Exact Mathematics Behind VWAP Bands
+
+Unlike standard Bollinger Bands (which weight every candle equally regardless of volume), VWAP bands weight both the average price and the standard deviation by traded volume.
+1. Typical Price (\(P_{t}\)):
+\(P_{t}=\frac{\text{High}_{t}+\text{Low}_{t}+\text{Close}_{t}}{3}\quad (\text{or\ OHLC4})\)
+2. Cumulative VWAP (\(\text{VWAP}_{t}\)):
+\(\text{VWAP}_{t}=\frac{\sum _{i=1}^{t}(P_{i}\times V_{i})}{\sum _{i=1}^{t}V_{i}}\)
+3. Volume-Weighted Variance (\(\sigma _{t}^{2}\)) & Standard Deviation (\(\sigma _{t}\)):
+\(\sigma _{t}^{2}=\frac{\sum _{i=1}^{t}(P_{i}^{2}\times V_{i})}{\sum _{i=1}^{t}V_{i}}-(\text{VWAP}_{t})^{2}\quad \implies \quad \sigma _{t}=\sqrt{\max (\sigma _{t}^{2},0)}\)
+4. Upper & Lower Band Levels:
+\(\text{Upper\ Band}_{k}=\text{VWAP}_{t}+(k\times \sigma _{t}),\qquad \text{Lower\ Band}_{k}=\text{VWAP}_{t}-(k\times \sigma _{t})\)
+(where k = 1, 2, 3)
+
+2. Anatomy of Each Band Zone
+
+
+Band Zone	Statistical Meaning	Institutional Market Behavior	Primary Tactical Action
+Central VWAP	True volume-weighted equilibrium ("fair value")	Execution benchmark for institutional VWAP/TWAP algos	Dynamic support in uptrends; dynamic resistance in downtrends
+Inside ±1 SD	Normal intraday balance zone (~68% of dispersion)	Two-sided auction; institutions accumulate/distribute quietly	Avoid trend chasing; wait for breakout or trade ±2 SD fades
+At ±1 SD Line	Boundary between balance and price discovery	First pullback defense level on strong trend days	Trend Continuation Entry: Buy pullback to +1 SD (or short -1 SD)
+At ±2 SD Line	Statistical stretch (~95% of dispersion)	Overextended intraday move; profit-taking zone for trend trades	Range Days: Mean-reversion fade back to VWAP.
+Trend Days: Take 50% partial profits
+Beyond ±3 SD	Extreme tail outlier (>99% dispersion)	Capitulation, short squeeze, or major news/macro shock	Exhaustion reversal scalps (only after a candle closes back inside ±3 SD)
+
+2. Anatomy of Each Band ZoneExport to Sheets
+
+3. The Three Anchor Modes & When to Use Them
+
+VWAP bands are cumulative, meaning where you start the calculation (the anchor) completely changes the band levels:
+• Session-Anchored VWAP (Intraday): Resets every market open (e.g., 9:15 AM IST for NSE, 9:00 AM IST for MCX). Best for scalping, intraday trend pullbacks, and Micro-SL setups.
+• Period-Anchored VWAP (Weekly / Monthly / Yearly): Resets on the first candle of the week or month. Used to define the higher-timeframe institutional trend and filter BTST / STBT or Swing trades.
+• Event-Anchored VWAP (AVWAP): Manually anchored to a specific structural catalyst—such as a 5:00 PM IST MCX US-session open, earnings gap, RBI/Fed policy candle, or major swing high/low.
+
+4. Regime Identification: Reading the Bands Before Trading
+
+Before placing an order, classify the day into one of two regimes using VWAP Slope and Band Width:
+1. Balanced / Mean-Reverting Regime:
+	• Visual Cue: Central VWAP is flat (horizontal), and price oscillates back and forth across it while ±1 SD and ±2 SD run parallel.
+	• Playbook: Fade touches of ±2 SD once a rejection candle closes back inside the band, targeting Central VWAP.
+2. Imbalanced / Trending Regime ("Band-Walking"):
+	• Visual Cue: After a 30–45 minute Opening Range, price closes decisively outside ±1 SD on high volume (RVOL ≥ 1.5×), and Central VWAP angles sharply upward or downward.
+	• Playbook: Never fade ±2 SD blindly. Instead, buy the first low-volume pullback to +1 SD (or sell at -1 SD), scale out 50% at ±2 SD, and trail a runner.
+
+5. Critical Limitations & Edge Cases
+
+• Early-Session Compression: During the first 15–30 minutes after an anchor reset, cumulative volume is small, causing bands to pinch tightly and produce false breakouts. Always allow an opening settlement buffer.
+• Zero-Volume Spot Charts: Spot indices (like NIFTY 50 or SENSEX) and decentralized spot forex lack centralized volume. Always plot VWAP bands on Futures contracts (e.g., NIFTY1!, BANKNIFTY1!) or liquid cash equities.
+• Options Premium Decay (Theta): On an option chart, time decay continuously pulls the option's own VWAP downward over the session. Always trigger option entries off the underlying futures' VWAP bands, using the option's own VWAP strictly as a secondary confirmation filter.
+Since we've already built the Pine Script and risk sheet earlier, let me know if you want to dive deeper into any specific area:
+Integrating these VWAP band calculations directly into a backend engine (e.g., Python or Kotlin real-time tick aggregation)Combining VWAP bands with Option Chain / OI walls to confirm whether a ±2 SD level aligns with heavy Call/Put writing
+Try without personalization
+Integrating these VWAP band calculations directly into a backend engine (e.g., Python or Kotlin real-time tick aggregation)
+10:45 am
+Use a stateful Welford-based running accumulator in Kotlin on the JVM so your tick loop calculates VWAP and ±1/2/3 SD bands in O(1) time with zero garbage collection pressure.
+Because you are running a Kotlin/Android/JVM engine and trading Indian markets (NSE at 09:15 IST and MCX at 09:00 IST) as an options buyer, your backend needs two things that naive implementations miss:
+1. Numerical stability across hundreds of thousands of ticks per session (standard \(\sum P^2 V - \text{VWAP}^2\) loses floating-point precision when prices are ~25,000+ like NIFTY or ~80,000+ like SENSEX/MCX Gold).
+2. Tick-delta volume handling, since Indian broker WebSockets (Dhan, Angel One SmartAPI, Kite) stream cumulative day volume (LTQ vs totalTradedVolume), requiring you to compute \(\Delta V = V_{\text{curr}} - V_{\text{prev}}\) on every packet.
+
+1. Why Welford's Weighted Algorithm Beats the Naive Formula
+
+In high-priced Indian indices (e.g., NIFTY Futures at 25,500), P² ≈ 6.5 × 10⁸. Over 50,000 ticks, \(\sum P^2 V\) approaches 10^15, consuming almost all 53 bits of significand in an IEEE 754 Double. Subtracting (VWAP)² causes catastrophic cancellation, producing noisy or NaN standard deviations.
+West's / Welford's Incremental Weighted Variance tracks the running mean (μ) and sum of weighted squared deviations (M₂) directly around the moving mean, keeping values tiny and exact:
+\(w_{\text{new}}=w_{\text{old}}+\Delta V\)
+\(\mu _{\text{new}}=\mu _{\text{old}}+\frac{\Delta V}{w_{\text{new}}}(P-\mu _{\text{old}})\)
+\(M_{2,\text{new}}=M_{2,\text{old}}+\Delta V\cdot (P-\mu _{\text{old}})(P-\mu _{\text{new}})\)
+\(\sigma =\sqrt{\frac{M_{2}}{w_{\text{new}}}}\)
+
+2. Zero-Allocation Kotlin Tick Aggregator (VwapBandEngine.kt)
+
+This implementation uses primitive Double and Long fields, handles NSE/MCX session anchor resets automatically, computes rolling Relative Volume (RVOL) for breakout confirmation, and outputs a reusable state buffer without allocating objects per tick.
+kotlin
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import kotlin.math.max
+import kotlin.math.sqrt
+
+enum class ExchangeAnchor(val resetTime: LocalTime) {
+    NSE_NFO(LocalTime.of(9, 15)),   // Equity & Index Futures/Options
+    MCX_CDS(LocalTime.of(9, 0)),    // Commodities & Currency
+    MCX_US_SESSION(LocalTime.of(17, 0)) // Optional 5:00 PM IST Commodity Anchor
+}
+
+/**
+ * Mutable output struct reused across ticks to avoid GC pauses on Android/JVM.
+ */
+class VwapBandState {
+    var vwap: Double = 0.0
+    var stdDev: Double = 0.0
+    var upper1Sd: Double = 0.0
+    var upper2Sd: Double = 0.0
+    var upper3Sd: Double = 0.0
+    var lower1Sd: Double = 0.0
+    var lower2Sd: Double = 0.0
+    var lower3Sd: Double = 0.0
+    var cumulativeVolume: Long = 0L
+    var isPrimeWindow: Boolean = false
+    var isValid: Boolean = false
+}
+
+/**
+ * O(1) stateful VWAP + SD band engine using West's weighted Welford algorithm.
+ * Feed underlying Futures ticks (e.g., NIFTY1!, CRUDEOIL1!) to drive Option-Buyer signals.
+ */
+class VwapBandEngine(
+    private val anchor: ExchangeAnchor = ExchangeAnchor.NSE_NFO,
+    private val zoneId: ZoneId = ZoneId.of("Asia/Kolkata")
+) {
+    private var currentSessionDate: LocalDate? = null
+    private var lastExchangeCumVolume: Long = -1L
+
+    // Welford accumulators
+    private var sumWeight: Double = 0.0
+    private var meanPrice: Double = 0.0
+    private var m2: Double = 0.0
+
+    val state = VwapBandState()
+
+    /**
+     * Ingests a raw WebSocket market tick.
+     *
+     * @param epochMillis Exchange timestamp in ms
+     * @param ltp Last Traded Price (or HLC3 if feeding 1-sec/1-min micro-bars)
+     * @param exchangeCumVolume Cumulative session volume reported by broker feed
+     * @param lastTradedQty Optional direct LTQ; if <= 0, delta is derived from exchangeCumVolume
+     */
+    fun onTick(
+        epochMillis: Long,
+        ltp: Double,
+        exchangeCumVolume: Long,
+        lastTradedQty: Long = -1L
+    ): VwapBandState {
+        val zdt = Instant.ofEpochMilli(epochMillis).atZone(zoneId)
+        val tickDate = zdt.toLocalDate()
+        val tickTime = zdt.toLocalTime()
+
+        // 1. Check session reset boundary
+        if (shouldResetSession(tickDate, tickTime)) {
+            reset(tickDate)
+        }
+
+        // 2. Ignore pre-open / pre-anchor ticks
+        if (tickTime.isBefore(anchor.resetTime)) {
+            state.isValid = false
+            return state
+        }
+
+        // 3. Derive volume delta (handles both LTQ and cumulative broker feeds)
+        val deltaVol: Long = when {
+            lastTradedQty > 0L -> lastTradedQty
+            lastExchangeCumVolume < 0L -> exchangeCumVolume // First tick after connect
+            exchangeCumVolume >= lastExchangeCumVolume -> exchangeCumVolume - lastExchangeCumVolume
+            else -> exchangeCumVolume // Feed reset occurred mid-session
+        }
+        lastExchangeCumVolume = exchangeCumVolume
+
+        // Skip quote-only updates (bid/ask depth change with zero trade volume)
+        if (deltaVol <= 0L || ltp <= 0.0) {
+            updateWindowFlags(tickTime)
+            return state
+        }
+
+        // 4. West's Weighted Welford Update
+        val w = deltaVol.toDouble()
+        val newSumWeight = sumWeight + w
+        val delta = ltp - meanPrice
+        val newMean = meanPrice + (w / newSumWeight) * delta
+        val delta2 = ltp - newMean
+
+        m2 += w * delta * delta2
+        sumWeight = newSumWeight
+        meanPrice = newMean
+
+        // 5. Populate reusable output state
+        val variance = max(0.0, m2 / sumWeight)
+        val sd = sqrt(variance)
+
+        state.vwap = meanPrice
+        state.stdDev = sd
+        state.upper1Sd = meanPrice + sd
+        state.upper2Sd = meanPrice + (2.0 * sd)
+        state.upper3Sd = meanPrice + (3.0 * sd)
+        state.lower1Sd = meanPrice - sd
+        state.lower2Sd = meanPrice - (2.0 * sd)
+        state.lower3Sd = meanPrice - (3.0 * sd)
+        state.cumulativeVolume = sumWeight.toLong()
+        state.isValid = true
+        updateWindowFlags(tickTime)
+
+        return state
+    }
+
+    private fun shouldResetSession(tickDate: LocalDate, tickTime: LocalTime): Boolean {
+        if (currentSessionDate == null) return true
+        // Reset when a new trading day reaches or passes the exchange anchor time
+        return tickDate.isAfter(currentSessionDate) && !tickTime.isBefore(anchor.resetTime)
+    }
+
+    private fun updateWindowFlags(tickTime: LocalTime) {
+        state.isPrimeWindow = when (anchor) {
+            // Avoid 09:15-09:45 compression trap; prime NSE momentum window is 09:45-14:45
+            ExchangeAnchor.NSE_NFO ->
+                !tickTime.isBefore(LocalTime.of(9, 45)) && tickTime.isBefore(LocalTime.of(14, 45))
+            // MCX prime windows: morning European overlap or evening US session
+            ExchangeAnchor.MCX_CDS, ExchangeAnchor.MCX_US_SESSION ->
+                !tickTime.isBefore(LocalTime.of(9, 30)) && tickTime.isBefore(LocalTime.of(23, 0))
+        }
+    }
+
+    fun reset(newDate: LocalDate) {
+        currentSessionDate = newDate
+        lastExchangeCumVolume = -1L
+        sumWeight = 0.0
+        meanPrice = 0.0
+        m2 = 0.0
+        state.isValid = false
+    }
+}
+Use code with caution.
+
+3. Production Architecture for an Options Buyer
+
+When wiring this into your WebSocket pipeline, follow three execution rules so your option entries stay tightly synced with futures structure:
+1. Drive Signals from Futures, Execute on ATM Options:
+	• Feed NIFTY / BANKNIFTY / MCX Crude Futures ticks into VwapBandEngine.
+	• Run a separate VwapBandEngine instance on your selected ATM Call/Put token. Only fire an option buy order when the Futures price confirms a ±1 SD breakout pullback and the Option LTP is trading above its own central VWAP (confirming active buyer flow is overcoming theta decay).
+2. Cold-Start Backfill on Mid-Day App Launch:
+	• If you open your app at 10:30 AM IST, live WebSocket ticks alone will start VWAP from 10:30 AM instead of 09:15 AM.
+	• On startup, fetch 1-minute historical candles from 09:15 AM IST to now via your broker's REST API, feed each bar's hlc3 = (high + low + close) / 3 and volume into onTick(...), and then seamlessly hand over to the live WebSocket stream.
+3. Bucketed RVOL Gate (1-Minute / 5-Minute Ring Buffer):
+	• Pair VwapBandEngine with a fixed-size LongArray(20) ring buffer tracking the last 20 completed bar volumes. Compute \(\text{RVOL} = \frac{V_{\text{current\_bar}}}{\text{SMA}_{20}(V)}\) and gate breakout alerts behind RVOL >= 1.5 and state.isPrimeWindow == true.
+If you'd like to wire this straight into your existing codebase, I can:
+Write the 1-minute ring-buffer RVOL & pullback state machine (VwapBreakoutDetector.kt) that emits clean BUY_CE / BUY_PE signals with dynamic Stop-Loss and ±2 SD Target levelsShow the REST historical backfill snippet (for Dhan, Angel One SmartAPI, or Kite) to seed the engine accurately when launching mid-session
+Try without personalization
+Combining VWAP bands with Option Chain / OI walls to confirm whether a ±2 SD level aligns with heavy Call/Put writing
+10:45 am
+
+Continue
+
+Let's upgrade VwapOptionConfluence to score wall strength on a 0–100 Confidence Scale by layering Dealer Gamma Exposure (GEX) and 25-Delta IV Skew directly over your VWAP ±2 SD bands.
+In the previous step, we checked whether an OI wall exists at ±2 SD. However, not all OI walls carry the same hedging power: a wall with high positive dealer gamma forces market makers to aggressively buy dips or sell rallies (creating a brick wall), whereas a wall with steep IV skew signals institutional hedging demand that can overwhelm passive writers.
+
+1. The 0–100 Wall Confidence Scoring Model
+
+When Futures reaches ±2 SD and maps to an option strike (basis-adjusted), calculate a composite Wall Strength Score (0–100) across four institutional pillars:
+
+Scoring Factor	Weight	Max Score Condition (Reversal Wall)	Why It Matters for Option Buyers
+1. Band Proximity	25 pts	Basis-adjusted ±2 SD sits within ≤ 5 pts of the strike	Tighter overlap concentrates institutional stop-losses and dealer delta hedges at one price.
+2. Strike OI Dominance	25 pts	Dominant side OI is ≥ 2.5× opposite side OI at that strike	Confirms a true directional wall rather than a neutral straddle pivot.
+3. Intraday ΔOI Velocity	25 pts	Fresh writing (\(\Delta \text{OI} > 0\)) adds ≥ 15% to total strike OI today	Proves writers are actively defending the level right now, not sitting on stale legacy positions.
+4. Net GEX & IV Skew	25 pts	High Net GEX concentration + falling/flat IV at the wall strike	High dealer gamma forces mean-reverting delta hedging; flat/falling IV confirms no panic buying.
+
+1. The 0–100 Wall Confidence Scoring ModelExport to Sheets
+
+How to Interpret the Score:
+
+• 75 – 100 (Institutional Brick Wall): High-probability Mean-Reversion Reversal (Buy 1-strike ITM PE at +2 SD or CE at -2 SD) unless ΔOI suddenly turns negative, which upgrades it to a Tier-1 Gamma Squeeze.
+• 50 – 74 (Moderate Wall): Trade only with secondary confirmation (e.g., 5-minute rejection wick + RVOL drop on the push into ±2 SD).
+• < 50 (Weak / Porous Wall): Skip mean-reversion fades; treat ±2 SD merely as a partial profit-taking level for existing trend trades.
+
+2. Zero-Allocation Kotlin Wall Scorer (WallConfluenceScorer.kt)
+
+This extension plugs directly into your existing VwapBandState and ChainGreeksBuffer (using primitive DoubleArray / LongArray lookups to maintain zero GC overhead on Android/JVM):
+kotlin
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+enum class TradeAction {
+    NO_TRADE,
+    REVERSAL_BUY_PE,   // +2 SD hits high-score Call Wall -> Fade back to VWAP
+    SQUEEZE_BUY_CE,    // +2 SD breaks high-score Call Wall (OI unwinding) -> Ride to +3 SD
+    REVERSAL_BUY_CE,   // -2 SD hits high-score Put Wall -> Bounce back to VWAP
+    BREAKDOWN_BUY_PE   // -2 SD breaks high-score Put Wall (OI unwinding) -> Ride to -3 SD
+}
+
+/**
+ * Reusable result object to avoid per-tick allocations.
+ */
+class ScoredConfluenceResult {
+    var action: TradeAction = TradeAction.NO_TRADE
+    var targetStrike: Double = 0.0
+    var confidenceScore: Int = 0        // 0 to 100
+    var netWallGex: Double = 0.0        // Net Dealer Gamma at target strike
+    var ivSkewDiff: Double = 0.0        // Put IV - Call IV at target strike
+    var isUnwindingTrap: Boolean = false
+
+    fun clear() {
+        action = TradeAction.NO_TRADE
+        targetStrike = 0.0
+        confidenceScore = 0
+        netWallGex = 0.0
+        ivSkewDiff = 0.0
+        isUnwindingTrap = false
+    }
+}
+
+/**
+ * Evaluates +/- 2 SD VWAP band touches against parallel Option Chain arrays
+ * (Strikes, OI, Change in OI, Gamma, IV) with zero object allocation.
+ */
+class WallConfluenceScorer(
+    private val strikeStep: Double = 50.0,
+    private val maxTolerancePts: Double = 20.0,
+    private val lotSize: Int = 75 // Update per contract (e.g., NIFTY = 75, BANKNIFTY = 30)
+) {
+    val result = ScoredConfluenceResult()
+
+    fun evaluate(
+        futuresClose: Double,
+        spotPrice: Double,
+        upper2Sd: Double,
+        lower2Sd: Double,
+        strikes: DoubleArray,
+        callOi: LongArray,
+        callChangeOi: LongArray,
+        callGamma: DoubleArray,
+        callIv: DoubleArray,
+        putOi: LongArray,
+        putChangeOi: LongArray,
+        putGamma: DoubleArray,
+        putIv: DoubleArray
+    ): ScoredConfluenceResult {
+        result.clear()
+        val basis = futuresClose - spotPrice
+
+        // Check +2 SD Upper Band
+        if (futuresClose >= upper2Sd - (maxTolerancePts * 0.5)) {
+            val adjustedBand = upper2Sd - basis
+            val idx = findNearestStrikeIndex(strikes, adjustedBand)
+            if (idx >= 0) {
+                val dist = abs(adjustedBand - strikes[idx])
+                if (dist <= maxTolerancePts) {
+                    scoreUpperWall(
+                        futuresClose, upper2Sd, dist, idx,
+                        strikes, callOi, callChangeOi, callGamma, callIv,
+                        putOi, putChangeOi, putGamma, putIv
+                    )
+                    return result
+                }
+            }
+        }
+
+        // Check -2 SD Lower Band
+        if (futuresClose <= lower2Sd + (maxTolerancePts * 0.5)) {
+            val adjustedBand = lower2Sd - basis
+            val idx = findNearestStrikeIndex(strikes, adjustedBand)
+            if (idx >= 0) {
+                val dist = abs(adjustedBand - strikes[idx])
+                if (dist <= maxTolerancePts) {
+                    scoreLowerWall(
+                        futuresClose, lower2Sd, dist, idx,
+                        strikes, callOi, callChangeOi, callGamma, callIv,
+                        putOi, putChangeOi, putGamma, putIv
+                    )
+                    return result
+                }
+            }
+        }
+
+        return result
+    }
+
+    private fun scoreUpperWall(
+        futuresClose: Double, upper2Sd: Double, dist: Double, idx: Int,
+        strikes: DoubleArray, callOi: LongArray, callChangeOi: LongArray,
+        callGamma: DoubleArray, callIv: DoubleArray,
+        putOi: LongArray, putChangeOi: LongArray,
+        putGamma: DoubleArray, putIv: DoubleArray
+    ) {
+        val cOi = callOi[idx].toDouble()
+        val pOi = max(1.0, putOi[idx].toDouble())
+        val ratio = cOi / pOi
+        if (ratio < 1.3) return // Not a dominant Call wall
+
+        // 1. Proximity Score (0-25)
+        val proxScore = ((1.0 - (dist / maxTolerancePts)) * 25.0).coerceIn(0.0, 25.0)
+
+        // 2. Dominance Score (0-25): maxes out at 2.5x Call/Put OI ratio
+        val domScore = (((ratio - 1.0) / 1.5) * 25.0).coerceIn(0.0, 25.0)
+
+        // 3. Intraday OI Velocity Score (0-25)
+        val cChg = callChangeOi[idx].toDouble()
+        val chgPct = abs(cChg) / max(1.0, cOi)
+        val velScore = ((chgPct / 0.15) * 25.0).coerceIn(0.0, 25.0)
+
+        // 4. Dealer GEX & IV Skew Score (0-25)
+        // Dealers are typically short calls to retail/institutions -> Positive Gamma stabilization
+        val callGex = cOi * lotSize * callGamma[idx]
+        val putGex = pOi * lotSize * putGamma[idx]
+        val netGex = callGex - putGex
+        val skew = putIv[idx] - callIv[idx] // Positive = Call IV is cheaper/calmer than Put IV
+        val gexScore = if (netGex > 0 && skew >= -1.5) 25.0 else if (netGex > 0) 15.0 else 5.0
+
+        val totalScore = (proxScore + domScore + velScore + gexScore).toInt().coerceIn(0, 100)
+
+        result.targetStrike = strikes[idx]
+        result.confidenceScore = totalScore
+        result.netWallGex = netGex
+        result.ivSkewDiff = skew
+
+        if (totalScore >= 60) {
+            if (cChg > 0 && futuresClose <= upper2Sd) {
+                // Active Call defense + price rejected at/below +2 SD
+                result.action = TradeAction.REVERSAL_BUY_PE
+                result.isUnwindingTrap = false
+            } else if (cChg < 0 && futuresClose > upper2Sd) {
+                // Call writers unwinding while price holds above +2 SD -> Squeeze
+                result.action = TradeAction.SQUEEZE_BUY_CE
+                result.isUnwindingTrap = true
+            }
+        }
+    }
+
+    private fun scoreLowerWall(
+        futuresClose: Double, lower2Sd: Double, dist: Double, idx: Int,
+        strikes: DoubleArray, callOi: LongArray, callChangeOi: LongArray,
+        callGamma: DoubleArray, callIv: DoubleArray,
+        putOi: LongArray, putChangeOi: LongArray,
+        putGamma: DoubleArray, putIv: DoubleArray
+    ) {
+        val pOi = putOi[idx].toDouble()
+        val cOi = max(1.0, callOi[idx].toDouble())
+        val ratio = pOi / cOi
+        if (ratio < 1.3) return // Not a dominant Put wall
+
+        val proxScore = ((1.0 - (dist / maxTolerancePts)) * 25.0).coerceIn(0.0, 25.0)
+        val domScore = (((ratio - 1.0) / 1.5) * 25.0).coerceIn(0.0, 25.0)
+
+        val pChg = putChangeOi[idx].toDouble()
+        val chgPct = abs(pChg) / max(1.0, pOi)
+        val velScore = ((chgPct / 0.15) * 25.0).coerceIn(0.0, 25.0)
+
+        val putGex = pOi * lotSize * putGamma[idx]
+        val callGex = cOi * lotSize * callGamma[idx]
+        val netGex = putGex - callGex
+        val skew = putIv[idx] - callIv[idx]
+        // At -2 SD, if Put IV spikes sharply (> +4% over Call IV), panic hedging is underway
+        val gexScore = if (netGex > 0 && skew <= 4.0) 25.0 else if (netGex > 0) 15.0 else 5.0
+
+        val totalScore = (proxScore + domScore + velScore + gexScore).toInt().coerceIn(0, 100)
+
+        result.targetStrike = strikes[idx]
+        result.confidenceScore = totalScore
+        result.netWallGex = netGex
+        result.ivSkewDiff = skew
+
+        if (totalScore >= 60) {
+            if (pChg > 0 && futuresClose >= lower2Sd) {
+                // Active Put defense + price holding at/above -2 SD
+                result.action = TradeAction.REVERSAL_BUY_CE
+                result.isUnwindingTrap = false
+            } else if (pChg < 0 && futuresClose < lower2Sd) {
+                // Put writers unwinding below -2 SD -> Breakdown
+                result.action = TradeAction.BREAKDOWN_BUY_PE
+                result.isUnwindingTrap = true
+            }
+        }
+    }
+
+    private fun findNearestStrikeIndex(strikes: DoubleArray, target: Double): Int {
+        if (strikes.isEmpty()) return -1
+        var bestIdx = 0
+        var minDiff = abs(strikes[0] - target)
+        for (i in 1 until strikes.size) {
+            val diff = abs(strikes[i] - target)
+            if (diff < minDiff) {
+                minDiff = diff
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+}
+Use code with caution.
+
+3. How to Wire the Full Pipeline Together
+
+In your Android/JVM backend orchestrator, connect the three components in a single non-blocking tick pipeline:
+1. Tick Ingestion (VwapBandEngine): Updates Futures VWAP, ±1/2/3 SD bands, and prime-window flags on every WebSocket packet.
+2. Chain Sync (ChainGreeksBuffer): Refreshes Option Chain OI, ΔOI, IV, and Gamma arrays every 3–5 seconds (or on every OI tick packet).
+3. Signal Gate (WallConfluenceScorer): Evaluates on every 1-minute or 5-minute candle close (never mid-candle, to avoid wick fake-outs) and dispatches a structured alert when confidenceScore >= 75.
+If you'd like to take this straight to production, let me know which piece you want next:
+The unified Kotlin Orchestrator (VwapConfluenceManager.kt) that binds VwapBandEngine, WallConfluenceScorer, and a 1-minute candle aggregator into a single coroutine StateFlow for your UI/order routerDynamic position-sizing and automated SL/Target calculator based on the confidenceScore (e.g., scaling lot allocation from 1× at score 60–74 to 2× at score 75+ with automated breakeven trailing at ±1 SD)
+Try without personalization
+
+The unified Kotlin Orchestrator (VwapConfluenceManager.kt) that binds VwapBandEngine, WallConfluenceScorer, and a 1-minute candle aggregator into a single coroutine StateFlow for your UI/order router
+
+Here is the unified, thread-safe VwapConfluenceManager.kt that aggregates raw ticks into 1-minute bars, updates VwapBandEngine, gates signals via WallConfluenceScorer only on completed bar closes, and publishes immutable UI/Order-Router snapshots via Kotlin StateFlow and SharedFlow.
+Because WebSocket ticks, option chain refreshes, and UI/order-router collectors run on separate coroutines, this orchestrator serializes state mutations onto a single-threaded dispatcher (newSingleThreadContext or a dedicated ExecutorCoroutineDispatcher) so your zero-allocation VwapBandState and ScoredConfluenceResult buffers never suffer from race conditions.
+
+1. Architecture & Threading Model
+
+1. Hot Tick Path (Zero-Allocation): Every incoming Futures tick updates the active 1-minute OHLCV bar and ticks VwapBandEngine in O(1) without allocating objects.
+2. Bar-Close Evaluation Gate: When the clock rolls into a new minute (epochMillis / 60_000), the manager closes the completed 1-minute bar, computes its Relative Volume (RVOL) from a 20-bar primitive ring buffer, and invokes WallConfluenceScorer against the latest Option Chain snapshot.
+3. Dual Output Streams:
+	• uiState: StateFlow<ConfluenceDashboardState> — Throttled live telemetry (VWAP, ±1/2/3 SD bands, RVOL, active bar, latest wall score) for Compose/Android UI.
+	• tradeSignals: SharedFlow<OptionBuySignal> — Event-driven, replay-0 emission fired only on valid bar-close signals (confidenceScore >= 60, prime window active, and RVOL threshold met) for your broker order router or Telegram bot.
+
+2. Complete Implementation (VwapConfluenceManager.kt)
+
+kotlin
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.*
+import java.time.Instant
+import java.time.ZoneId
+import java.util.concurrent.Executors
+
+/**
+ * Immutable UI snapshot emitted to Jetpack Compose / Android views.
+ */
+data class ConfluenceDashboardState(
+    val symbol: String = "",
+    val futuresLtp: Double = 0.0,
+    val spotPrice: Double = 0.0,
+    val vwap: Double = 0.0,
+    val upper1Sd: Double = 0.0,
+    val upper2Sd: Double = 0.0,
+    val upper3Sd: Double = 0.0,
+    val lower1Sd: Double = 0.0,
+    val lower2Sd: Double = 0.0,
+    val lower3Sd: Double = 0.0,
+    val currentRvol: Double = 0.0,
+    val isPrimeWindow: Boolean = false,
+    val lastWallStrike: Double = 0.0,
+    val lastConfidenceScore: Int = 0,
+    val lastAction: TradeAction = TradeAction.NO_TRADE,
+    val lastUpdatedMillis: Long = 0L
+)
+
+/**
+ * Actionable event emitted to your Broker Execution Router / Telegram Alert Engine.
+ */
+data class OptionBuySignal(
+    val timestampMillis: Long,
+    val symbol: String,
+    val action: TradeAction,
+    val recommendedStrike: Double,
+    val confidenceScore: Int,
+    val futuresEntryPrice: Double,
+    val futuresStopLoss: Double,
+    val futuresTarget1: Double,
+    val futuresTarget2: Double,
+    val rvol: Double,
+    val netWallGex: Double,
+    val ivSkewDiff: Double
+)
+
+/**
+ * Zero-allocation primitive ring buffer for 20-bar Relative Volume (RVOL).
+ */
+class VolumeRingBuffer(private val capacity: Int = 20) {
+    private val volumes = LongArray(capacity)
+    private var head = 0
+    private var count = 0
+    private var sum = 0L
+
+    fun push(completedBarVolume: Long) {
+        if (count == capacity) {
+            sum -= volumes[head]
+        } else {
+            count++
+        }
+        volumes[head] = completedBarVolume
+        sum += completedBarVolume
+        head = (head + 1) % capacity
+    }
+
+    fun computeRvol(barVolume: Long): Double {
+        if (count < 5 || sum <= 0L) return 1.0 // Warmup default
+        val avg = sum.toDouble() / count.toDouble()
+        return barVolume.toDouble() / avg
+    }
+
+    fun reset() {
+        volumes.fill(0L)
+        head = 0
+        count = 0
+        sum = 0L
+    }
+}
+
+/**
+ * Parallel primitive arrays representing the latest Option Chain snapshot.
+ */
+class OptionChainSnapshot(
+    val strikes: DoubleArray,
+    val callOi: LongArray,
+    val callChangeOi: LongArray,
+    val callGamma: DoubleArray,
+    val callIv: DoubleArray,
+    val putOi: LongArray,
+    val putChangeOi: LongArray,
+    val putGamma: DoubleArray,
+    val putIv: DoubleArray
+)
+
+/**
+ * Unified Orchestrator binding Tick Aggregation, VWAP Bands, RVOL, and Option OI Wall Scoring.
+ */
+class VwapConfluenceManager(
+    private val symbol: String,
+    anchor: ExchangeAnchor = ExchangeAnchor.NSE_NFO,
+    strikeStep: Double = 50.0,
+    maxTolerancePts: Double = 20.0,
+    lotSize: Int = 75,
+    private val minConfidenceScore: Int = 60,
+    private val minBreakoutRvol: Double = 1.5,
+    private val uiThrottleMs: Long = 250L
+) {
+    // Single-threaded dispatcher guarantees zero race conditions across mutable math buffers
+    private val engineDispatcher = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "VwapConfluence-$symbol").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+
+    private val scope = CoroutineScope(SupervisorJob() + engineDispatcher)
+
+    private val vwapEngine = VwapBandEngine(anchor = anchor, zoneId = ZoneId.of("Asia/Kolkata"))
+    private val wallScorer = WallConfluenceScorer(
+        strikeStep = strikeStep,
+        maxTolerancePts = maxTolerancePts,
+        lotSize = lotSize
+    )
+    private val rvolBuffer = VolumeRingBuffer(20)
+
+    // Active 1-minute bar primitives (zero-allocation)
+    private var activeBarMinute: Long = -1L
+    private var barOpen: Double = 0.0
+    private var barHigh: Double = 0.0
+    private var barLow: Double = 0.0
+    private var barClose: Double = 0.0
+    private var barVolume: Long = 0L
+    private var prevCumVolume: Long = -1L
+
+    // Latest spot & chain references
+    @Volatile private var latestSpotPrice: Double = 0.0
+    @Volatile private var latestChain: OptionChainSnapshot? = null
+    private var lastUiEmitMillis: Long = 0L
+
+    private val _uiState = MutableStateFlow(ConfluenceDashboardState(symbol = symbol))
+    val uiState: StateFlow<ConfluenceDashboardState> = _uiState.asStateFlow()
+
+    private val _tradeSignals = MutableSharedFlow<OptionBuySignal>(
+        replay = 0,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val tradeSignals: SharedFlow<OptionBuySignal> = _tradeSignals.asSharedFlow()
+
+    /**
+     * Feeds historical 1-minute candles (e.g., from 09:15 IST to launch time)
+     * so VWAP bands and RVOL are accurate immediately upon mid-day startup.
+     */
+    fun backfillHistoricalBar(
+        barStartEpochMillis: Long,
+        high: Double,
+        low: Double,
+        close: Double,
+        volume: Long
+    ) {
+        scope.launch {
+            val hlc3 = (high + low + close) / 3.0
+            vwapEngine.onTick(
+                epochMillis = barStartEpochMillis,
+                ltp = hlc3,
+                exchangeCumVolume = volume,
+                lastTradedQty = volume
+            )
+            rvolBuffer.push(volume)
+        }
+    }
+
+    /**
+     * Updates latest underlying Spot price (used for Futures-Spot basis adjustment).
+     */
+    fun onSpotTick(spotLtp: Double) {
+        if (spotLtp > 0.0) {
+            latestSpotPrice = spotLtp
+        }
+    }
+
+    /**
+     * Updates the Option Chain OI + Greeks parallel arrays (called every 3-5 sec or on OI tick).
+     */
+    fun onOptionChainUpdate(snapshot: OptionChainSnapshot) {
+        latestChain = snapshot
+    }
+
+    /**
+     * Hot-path ingestion for live Futures WebSocket ticks.
+     */
+    fun onFuturesTick(
+        epochMillis: Long,
+        ltp: Double,
+        exchangeCumVolume: Long,
+        lastTradedQty: Long = -1L
+    ) {
+        if (ltp <= 0.0) return
+
+        scope.launch {
+            // 1. Compute tick volume delta for 1-minute bar aggregation
+            val deltaVol = when {
+                lastTradedQty > 0L -> lastTradedQty
+                prevCumVolume < 0L -> 0L
+                exchangeCumVolume >= prevCumVolume -> exchangeCumVolume - prevCumVolume
+                else -> exchangeCumVolume
+            }
+            prevCumVolume = exchangeCumVolume
+
+            // 2. Update cumulative VWAP + SD bands
+            val bandState = vwapEngine.onTick(
+                epochMillis = epochMillis,
+                ltp = ltp,
+                exchangeCumVolume = exchangeCumVolume,
+                lastTradedQty = deltaVol
+            )
+
+            // 3. Roll 1-minute bar if minute boundary crossed
+            val tickMinute = epochMillis / 60_000L
+            if (activeBarMinute == -1L) {
+                startNewBar(tickMinute, ltp, deltaVol)
+            } else if (tickMinute > activeBarMinute) {
+                // Close completed bar and evaluate confluence BEFORE starting new bar
+                onOneMinuteBarClose(activeBarMinute * 60_000L, bandState)
+                startNewBar(tickMinute, ltp, deltaVol)
+            } else {
+                if (ltp > barHigh) barHigh = ltp
+                if (ltp < barLow) barLow = ltp
+                barClose = ltp
+                barVolume += deltaVol
+            }
+
+            // 4. Throttled UI StateFlow emission
+            if (epochMillis - lastUiEmitMillis >= uiThrottleMs && bandState.isValid) {
+                lastUiEmitMillis = epochMillis
+                publishUiState(epochMillis, ltp, bandState)
+            }
+        }
+    }
+
+    private fun startNewBar(minuteIndex: Long, price: Double, initialVol: Long) {
+        activeBarMinute = minuteIndex
+        barOpen = price
+        barHigh = price
+        barLow = price
+        barClose = price
+        barVolume = initialVol
+    }
+
+    private fun onOneMinuteBarClose(barTimestampMillis: Long, bandState: VwapBandState) {
+        val currentRvol = rvolBuffer.computeRvol(barVolume)
+        rvolBuffer.push(barVolume)
+
+        val chain = latestChain ?: return
+        val spot = if (latestSpotPrice > 0.0) latestSpotPrice else barClose
+        if (!bandState.isValid || !bandState.isPrimeWindow) return
+
+        // Evaluate +/- 2 SD against Option Chain OI + GEX + Skew
+        val scored = wallScorer.evaluate(
+            futuresClose = barClose,
+            spotPrice = spot,
+            upper2Sd = bandState.upper2Sd,
+            lower2Sd = bandState.lower2Sd,
+            strikes = chain.strikes,
+            callOi = chain.callOi,
+            callChangeOi = chain.callChangeOi,
+            callGamma = chain.callGamma,
+            callIv = chain.callIv,
+            putOi = chain.putOi,
+            putChangeOi = chain.putChangeOi,
+            putGamma = chain.putGamma,
+            putIv = chain.putIv
+        )
+
+        // Gate breakout/squeeze entries behind RVOL >= 1.5x; reversals allow quieter exhaustion
+        val rvolPass = when (scored.action) {
+            TradeAction.SQUEEZE_BUY_CE, TradeAction.BREAKDOWN_BUY_PE -> currentRvol >= minBreakoutRvol
+            TradeAction.REVERSAL_BUY_PE, TradeAction.REVERSAL_BUY_CE -> currentRvol >= 0.8
+            TradeAction.NO_TRADE -> false
+        }
+
+        if (scored.action != TradeAction.NO_TRADE &&
+            scored.confidenceScore >= minConfidenceScore &&
+            rvolPass
+        ) {
+            val signal = buildTradeSignal(barTimestampMillis, scored, bandState, currentRvol)
+            _tradeSignals.tryEmit(signal)
+        }
+    }
+
+    private fun buildTradeSignal(
+        timestampMillis: Long,
+        scored: ScoredConfluenceResult,
+        bands: VwapBandState,
+        rvol: Double
+    ): OptionBuySignal {
+        val quarterSd = bands.stdDev * 0.25
+
+        // Calculate structural Futures SL and Targets for Option Order Router
+Use code with caution.
+val (sl, t1, t2) = when (scored.action) {
+TradeAction.REVERSAL_BUY_PE -> Triple(
+bands.upper2Sd + quarterSd, // Invalidated if price closes beyond +2.25 SD
+bands.upper1Sd,             // T1: +1 SD
+bands.vwap                  // T2: Central VWAP
+)
+TradeAction.SQUEEZE_BUY_CE -> Triple(
+bands.upper2Sd - quarterSd, // Invalidated if price falls back inside +2 SD
+bands.upper2Sd + bands.stdDev * 0.5, // T1: +2.5 SD
+bands.upper3Sd              // T2: +3 SD
+)
+TradeAction.REVERSAL_BUY_CE -> Triple(
+bands.lower2Sd - quarterSd, // Invalidated if price closes below -2.25 SD
+bands.lower1Sd,             // T1: -1 SD
+bands.vwap                  // T2: Central VWAP
+)
+TradeAction.BREAKDOWN_BUY_PE -> Triple(
+bands.lower2Sd + quarterSd, // Invalidated if price climbs back inside -2 SD
+bands.lower2Sd - bands.stdDev * 0.5, // T1: -2.5 SD
+bands.lower3Sd              // T2: -3 SD
+)
+TradeAction.NO_TRADE -> Triple(0.0, 0.0, 0.0)
+}
+return OptionBuySignal(
+timestampMillis = timestampMillis,
+symbol = symbol,
+action = scored.action,
+recommendedStrike = scored.targetStrike,
+confidenceScore = scored.confidenceScore,
+futuresEntryPrice = barClose,
+futuresStopLoss = sl,
+futuresTarget1 = t1,
+futuresTarget2 = t2,
+rvol = rvol,
+netWallGex = scored.netWallGex,
+ivSkewDiff = scored.ivSkewDiff
+)
+}
+private fun publishUiState(epochMillis: Long, ltp: Double, bands: VwapBandState) {
+val liveRvol = rvolBuffer.computeRvol(barVolume)
+val scored = wallScorer.result
+_uiState.value = ConfluenceDashboardState(
+symbol = symbol,
+futuresLtp = ltp,
+spotPrice = latestSpotPrice,
+vwap = bands.vwap,
+upper1Sd = bands.upper1Sd,
+upper2Sd = bands.upper2Sd,
+upper3Sd = bands.upper3Sd,
+lower1Sd = bands.lower1Sd,
+lower2Sd = bands.lower2Sd,
+lower3Sd = bands.lower3Sd,
+currentRvol = liveRvol,
+isPrimeWindow = bands.isPrimeWindow,
+lastWallStrike = scored.targetStrike,
+lastConfidenceScore = scored.confidenceScore,
+lastAction = scored.action,
+lastUpdatedMillis = epochMillis
+)
+}
+fun close() {
+scope.cancel()
+engineDispatcher.close()
+}
+}
+
+---
+
+### 3. Wiring Into Your Android ViewModel / Order Router
+
+```kotlin
+// 1. Initialize once per active instrument (e.g., NIFTY DEC FUT)
+val niftyConfluence = VwapConfluenceManager(
+    symbol = "NIFTY",
+    anchor = ExchangeAnchor.NSE_NFO,
+    strikeStep = 50.0,
+    maxTolerancePts = 20.0,
+    lotSize = 75
+)
+
+// 2. On startup, replay today's 1-minute historical candles from 09:15 IST
+historicalCandles.forEach { candle ->
+    niftyConfluence.backfillHistoricalBar(
+        barStartEpochMillis = candle.timestamp,
+        high = candle.high,
+        low = candle.low,
+        close = candle.close,
+        volume = candle.volume
+    )
+}
+
+// 3. Collect UI Telemetry in Jetpack Compose
+val state by niftyConfluence.uiState.collectAsStateWithLifecycle()
+
+// 4. Collect High-Conviction Option Buy Signals in your Order Router
+lifecycleScope.launch {
+    niftyConfluence.tradeSignals.collect { signal ->
+        // Scale lot size dynamically by confidenceScore (e.g., 1x at 60-74, 2x at 75+)
+        val lots = if (signal.confidenceScore >= 75) 2 else 1
+        orderRouter.executeOptionBuy(signal, lots)
+    }
+}
+If you'd like to build out the next layer of this pipeline, I can provide:
+The Dynamic Lot-Sizing & Trailing Stop Manager (OptionPositionTracker.kt) that converts OptionBuySignal into rupee-risk-capped lot sizes, shifts SL to breakeven when Futures crosses futuresTarget1, and exits automatically if OI delta flips against your tradeA WebSocket-to-Manager adapter tailored to your broker feed (Dhan, Angel One SmartAPI, or Kite) showing how to map raw binary/JSON packets into onFuturesTick, onSpotTick, and onOptionChainUpdate
+Try without personalization
+
+Dynamic position-sizing and automated SL/Target calculator based on the confidenceScore (e.g., scaling lot allocation from 1× at score 60–74 to 2× at score 75+ with automated breakeven trailing at ±1 SD)
+
+Scale option lot sizes across three confidence tiers (0× below 60, 1× at 60–74, and 2× at 75+) while anchoring Stop-Loss to ±2.25 SD and automating breakeven trailing once Futures crosses ±1 SD.
+Because you are executing as an options buyer on NSE/MCX, sizing lots directly off a fixed rupee risk budget—while translating Futures VWAP band distances into option premium risk via live Option Delta—ensures a sudden spike in volatility never blows past your max loss per trade.
+
+1. Tiered Position Sizing & Band-Anchored Risk Rules
+
+
+Confidence Score	Regime Classification	Risk Allocation	Option Strike Selection	Futures Stop-Loss & Targets
+< 60	Weak / Porous Wall	0× (No Trade)	—	Skip trade; wait for cleaner OI alignment
+60 – 74	Moderate Wall	1.0× Base Risk (e.g., 1% of capital)	Reversal: 1-Strike ITM (~0.60 Δ)
+Squeeze: ATM (~0.50 Δ)	SL: ±2.25 SD (Reversal) or ±1.85 SD (Squeeze)
+TP1 (50%): ±1 SD (move SL to Breakeven)
+TP2 (50%): Central VWAP (or ±3 SD on Squeeze)
+75 – 100	Institutional Brick Wall	2.0× Scaled Risk (e.g., 2% of capital)	Reversal: 1-Strike ITM (~0.60 Δ)
+Squeeze: ATM (~0.50 Δ)	Same band anchors, with 2× lot count and runner trailed at ±0.5 SD after TP1
+
+1. Tiered Position Sizing & Band-Anchored Risk RulesExport to Sheets
+
+Option Premium Risk Translation Formula
+
+To prevent oversized lot calculations when VWAP bands are tight or wide, convert the Futures stop-loss distance into estimated option premium risk per unit:
+\(\text{Est.\ Option\ SL\ Points}=\max \Big(\text{Min\ Premium\ SL},\;|{}\text{Futures\ Entry}-\text{Futures\ SL}|{}\times |{}\Delta _{\text{option}}|{}\Big)\)
+\(\text{Max\ Lots}=\left\lfloor \frac{\text{Base\ Rupee\ Risk}\times \text{Score\ Multiplier}}{\text{Est.\ Option\ SL\ Points}\times \text{Lot\ Size}}\right\rfloor \)
+
+2. Zero-Allocation Kotlin Risk & Trailing Engine (ConfluenceRiskEngine.kt)
+
+This module consumes ScoredConfluenceResult and VwapBandState to compute exact option lots, option-level SL/TP1/TP2 prices, and real-time trailing stop updates on every incoming tick:
+kotlin
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.round
+
+enum class PositionStatus {
+    FLAT,
+    OPEN_INITIAL,      // Full position active; initial SL at +/- 2.25 SD (or 1.85 SD)
+    TP1_HIT_BREAKEVEN, // 50% booked at +/- 1 SD; remaining 50% SL locked at breakeven
+    CLOSED
+}
+
+/**
+ * Immutable trade ticket emitted to your broker execution router (Dhan / Angel One / Shoonya).
+ */
+data class OptionTradePlan(
+    val action: TradeAction,
+    val optionStrike: Double,
+    val isCall: Boolean,
+    val lots: Int,
+    val quantity: Int,
+    val entryOptionPremium: Double,
+    val initialOptionSl: Double,
+    val target1OptionPremium: Double,
+    val target2OptionPremium: Double,
+    val futuresEntry: Double,
+    val futuresSl: Double,
+    val futuresTp1: Double,
+    val futuresTp2: Double,
+    val rupeeRiskPlanned: Double
+)
+
+/**
+ * Live position tracker updated tick-by-tick for automated breakeven and runner trailing.
+ */
+class ActiveOptionPosition {
+    var status: PositionStatus = PositionStatus.FLAT
+    var plan: OptionTradePlan? = null
+    var remainingQuantity: Int = 0
+    var activeOptionSl: Double = 0.0
+    var activeFuturesSl: Double = 0.0
+    var realizedPnlRupees: Double = 0.0
+
+    fun open(newPlan: OptionTradePlan) {
+        plan = newPlan
+        status = PositionStatus.OPEN_INITIAL
+        remainingQuantity = newPlan.quantity
+        activeOptionSl = newPlan.initialOptionSl
+        activeFuturesSl = newPlan.futuresSl
+        realizedPnlRupees = 0.0
+    }
+
+    fun reset() {
+        status = PositionStatus.FLAT
+        plan = null
+        remainingQuantity = 0
+        activeOptionSl = 0.0
+        activeFuturesSl = 0.0
+    }
+}
+
+class ConfluenceRiskEngine(
+    private val baseRupeeRiskPerTrade: Double = 5000.0, // 1x base risk (scales to 10,000 at score 75+)
+    private val minOptionSlPoints: Double = 12.0,       // Floor to avoid huge lots on ultra-tight bands
+    private val maxLotsCap: Int = 20                    // Hard safety ceiling per order
+) {
+    /**
+     * Computes exact lot sizing and SL/TP levels when WallConfluenceScorer fires a valid signal.
+     */
+    fun buildTradePlan(
+        scoreResult: ScoredConfluenceResult,
+        vwapState: VwapBandState,
+        futuresEntry: Double,
+        spotPrice: Double,
+        optionLtp: Double,
+        optionDelta: Double,     // Absolute delta (e.g., 0.60 for 1-ITM, 0.50 for ATM)
+        lotSize: Int = 75,       // NIFTY = 75, BANKNIFTY = 30, CRUDEOIL = 100
+        strikeStep: Double = 50.0
+    ): OptionTradePlan? {
+        if (scoreResult.action == TradeAction.NO_TRADE || scoreResult.confidenceScore < 60) {
+            return null
+        }
+
+        // 1. Confidence-based risk multiplier
+        val riskMultiplier = when {
+            scoreResult.confidenceScore >= 75 -> 2.0
+            scoreResult.confidenceScore >= 60 -> 1.0
+            else -> return null
+        }
+
+        val sd = vwapState.stdDev
+        val vwap = vwapState.vwap
+        if (sd <= 0.0 || optionLtp <= 0.0) return null
+
+        // 2. Determine Option Type & Strike (1-ITM for Reversals, ATM for Squeezes)
+        val atmStrike = round(spotPrice / strikeStep) * strikeStep
+        val isCall: Boolean
+        val selectedStrike: Double
+        val futuresSl: Double
+        val futuresTp1: Double
+        val futuresTp2: Double
+
+        when (scoreResult.action) {
+            TradeAction.REVERSAL_BUY_PE -> {
+                isCall = false
+                selectedStrike = atmStrike + strikeStep // 1-strike ITM Put
+                futuresSl = vwap + (2.25 * sd)          // Invalidation beyond +2.25 SD
+                futuresTp1 = vwapState.upper1Sd         // First scale-out at +1 SD
+                futuresTp2 = vwap                       // Final target at Central VWAP
+            }
+            TradeAction.REVERSAL_BUY_CE -> {
+                isCall = true
+                selectedStrike = atmStrike - strikeStep // 1-strike ITM Call
+                futuresSl = vwap - (2.25 * sd)          // Invalidation beyond -2.25 SD
+                futuresTp1 = vwapState.lower1Sd         // First scale-out at -1 SD
+                futuresTp2 = vwap                       // Final target at Central VWAP
+            }
+            TradeAction.SQUEEZE_BUY_CE -> {
+                isCall = true
+                selectedStrike = atmStrike              // ATM Call for max gamma acceleration
+                futuresSl = vwap + (1.85 * sd)          // Fails if price slips back inside +2 SD
+                futuresTp1 = vwap + (2.50 * sd)         // Mid-extension scale-out
+                futuresTp2 = vwapState.upper3Sd         // Full squeeze target at +3 SD
+            }
+            TradeAction.BREAKDOWN_BUY_PE -> {
+                isCall = false
+                selectedStrike = atmStrike              // ATM Put for max gamma acceleration
+                futuresSl = vwap - (1.85 * sd)          // Fails if price reclaims -2 SD
+                futuresTp1 = vwap - (2.50 * sd)         // Mid-extension scale-out
+                futuresTp2 = vwapState.lower3Sd         // Full squeeze target at -3 SD
+            }
+            TradeAction.NO_TRADE -> return null
+        }
+
+        // 3. Translate Futures band distances into Option Premium points via Delta
+        val absDelta = abs(optionDelta).coerceIn(0.35, 0.85)
+        val futuresRiskPts = abs(futuresEntry - futuresSl)
+        val optionSlPts = max(minOptionSlPoints, futuresRiskPts * absDelta)
+
+        val tp1GainPts = abs(futuresTp1 - futuresEntry) * absDelta
+        val tp2GainPts = abs(futuresTp2 - futuresEntry) * absDelta
+
+        // 4. Calculate Lot Allocation
+        val allowedRupeeRisk = baseRupeeRiskPerTrade * riskMultiplier
+        val riskPerLot = optionSlPts * lotSize
+        val rawLots = floor(allowedRupeeRisk / riskPerLot).toInt()
+        val finalLots = rawLots.coerceIn(1, maxLotsCap)
+
+        // Round option prices to 0.05 tick size
+        fun roundTick(price: Double): Double = (round(price * 20.0) / 20.0).coerceAtLeast(0.05)
+
+        return OptionTradePlan(
+            action = scoreResult.action,
+            optionStrike = selectedStrike,
+            isCall = isCall,
+            lots = finalLots,
+            quantity = finalLots * lotSize,
+            entryOptionPremium = roundTick(optionLtp),
+            initialOptionSl = roundTick(optionLtp - optionSlPts),
+            target1OptionPremium = roundTick(optionLtp + tp1GainPts),
+            target2OptionPremium = roundTick(optionLtp + tp2GainPts),
+            futuresEntry = futuresEntry,
+            futuresSl = futuresSl,
+            futuresTp1 = futuresTp1,
+            futuresTp2 = futuresTp2,
+            rupeeRiskPlanned = finalLots * riskPerLot
+        )
+    }
+
+    /**
+     * Evaluates every live Futures + Option tick to execute TP1 partial exit,
+     * move Stop-Loss to Breakeven at +/- 1 SD, and close on SL or TP2.
+     *
+     * @return Action instruction string ("NONE", "EXIT_HALF_TP1", "EXIT_ALL_SL", "EXIT_ALL_TP2")
+     */
+    fun onTickManagePosition(
+        pos: ActiveOptionPosition,
+        currentFuturesPrice: Double,
+        currentOptionLtp: Double,
+        vwapState: VwapBandState,
+        lotSize: Int = 75
+    ): String {
+        val plan = pos.plan ?: return "NONE"
+        if (pos.status == PositionStatus.FLAT || pos.status == PositionStatus.CLOSED) return "NONE"
+
+        // 1. Check Stop-Loss Hit (either Option SL or Futures invalidation level)
+        val isFuturesSlHit = when (plan.action) {
+            TradeAction.REVERSAL_BUY_PE, TradeAction.BREAKDOWN_BUY_PE -> currentFuturesPrice >= pos.activeFuturesSl
+            TradeAction.REVERSAL_BUY_CE, TradeAction.SQUEEZE_BUY_CE -> currentFuturesPrice <= pos.activeFuturesSl
+            TradeAction.NO_TRADE -> false
+        }
+
+        if (currentOptionLtp <= pos.activeOptionSl || isFuturesSlHit) {
+            pos.realizedPnlRupees += (currentOptionLtp - plan.entryOptionPremium) * pos.remainingQuantity
+            pos.remainingQuantity = 0
+            pos.status = PositionStatus.CLOSED
+            return "EXIT_ALL_SL"
+        }
+
+        // 2. Check TP1 (+/- 1 SD crossover) -> Book 50% and Trail SL to Breakeven
+        if (pos.status == PositionStatus.OPEN_INITIAL) {
+            val isTp1Reached = when (plan.action) {
+                TradeAction.REVERSAL_BUY_PE -> currentFuturesPrice <= vwapState.upper1Sd
+                TradeAction.REVERSAL_BUY_CE -> currentFuturesPrice >= vwapState.lower1Sd
+                TradeAction.SQUEEZE_BUY_CE -> currentFuturesPrice >= plan.futuresTp1
+                TradeAction.BREAKDOWN_BUY_PE -> currentFuturesPrice <= plan.futuresTp1
+                TradeAction.NO_TRADE -> false
+            }
+
+            if (isTp1Reached) {
+                val totalLots = pos.remainingQuantity / lotSize
+                if (totalLots >= 2) {
+                    val lotsToExit = totalLots / 2
+                    val qtyToExit = lotsToExit * lotSize
+                    pos.realizedPnlRupees += (currentOptionLtp - plan.entryOptionPremium) * qtyToExit
+                    pos.remainingQuantity -= qtyToExit
+                    pos.status = PositionStatus.TP1_HIT_BREAKEVEN
+
+                    // Move both Option SL and Futures SL to exact Breakeven (+0.50 pt buffer for brokerage)
+                    pos.activeOptionSl = plan.entryOptionPremium + 0.50
+                    pos.activeFuturesSl = plan.futuresEntry
+                    return "EXIT_HALF_TP1"
+                } else {
+                    // Single-lot trade: keep lot open but lock Stop-Loss at Breakeven
+                    pos.status = PositionStatus.TP1_HIT_BREAKEVEN
+                    pos.activeOptionSl = plan.entryOptionPremium + 0.50
+                    pos.activeFuturesSl = plan.futuresEntry
+                    return "TRAIL_TO_BREAKEVEN"
+                }
+            }
+        }
+
+        // 3. Check TP2 (Central VWAP or +/- 3 SD) -> Close Runner
+        if (pos.status == PositionStatus.TP1_HIT_BREAKEVEN) {
+Use code with caution.
+val isTp2Reached = when (plan.action) {
+TradeAction.REVERSAL_BUY_PE -> currentFuturesPrice <= vwapState.vwap
+TradeAction.REVERSAL_BUY_CE -> currentFuturesPrice >= vwapState.vwap
+TradeAction.SQUEEZE_BUY_CE -> currentFuturesPrice >= vwapState.upper3Sd
+TradeAction.BREAKDOWN_BUY_PE -> currentFuturesPrice <= vwapState.lower3Sd
+TradeAction.NO_TRADE -> false
+}
+if (isTp2Reached) {
+pos.realizedPnlRupees += (currentOptionLtp - plan.entryOptionPremium) * pos.remainingQuantity
+pos.remainingQuantity = 0
+pos.status = PositionStatus.CLOSED
+return "EXIT_ALL_TP2"
+}
+}
+return "NONE"
+}
+}
+
+---
+
+### 3. Simulated Execution Example (NIFTY Weekly Options)
+Suppose your base risk is **₹5,000** (`lotSize = 75`), NIFTY Spot is **25,520**, and NIFTY Futures touches **+2 SD at 25,585** (Basis = +65 pts) where the **25,500 CE** wall scores **82/100** (`REVERSAL_BUY_PE`):
+1. **Risk Scaling:** Score `82 >= 75` unlocks **2.0× risk = ₹10,000**.
+2. **Strike & Delta:** Selects 1-strike ITM **25,550 PE** trading at **₹145.00** (\(\Delta = -0.60\)).
+3. **Stop-Loss Distance:** Futures +2.25 SD is **25,605** (20 pts above entry). Translated via 0.60 delta = **12.0 option points** (SL at **₹133.00**).
+4. **Lot Allocation:**
+   \[\text{Lots} = \left\lfloor \frac{₹10,000}{12.0 \times 75} \right\rfloor = \left\lfloor \frac{10,000}{900} \right\rfloor = \mathbf{11\text{ Lots (825 Qty)}}\]
+5. **Automated Trailing at +1 SD (25,525):**
+   * When Futures drops from 25,585 to **25,525 (+1 SD)**, 25,550 PE rises ~36 points to **₹181.00**.
+   * `onTickManagePosition` exits **5 lots (375 qty)** for **+₹13,500 realized profit**, moves the remaining **6 lots** to a **₹145.50 breakeven SL**, and lets them ride toward Central VWAP (**25,465**).
+
+<FollowUp>
+If you want to connect this risk engine to your live WebSocket loop, I can:
+* **Write the unified `VwapConfluenceManager.kt` orchestrator** that ties `VwapBandEngine`, `WallConfluenceScorer`, `ConfluenceRiskEngine`, and a 1-minute candle builder into a single Kotlin `StateFlow`
+* **Add the Dhan / Angel One SmartAPI JSON order payload generator** so `EXIT_HALF_TP1` and `EXIT_ALL_SL` automatically dispatch market/SL-M orders
+</FollowUp>
+AI responses may include mistakes. For financial advice, consult a professional. Learn more
+Try without personalization
+
+Write the 1-minute ring-buffer RVOL & pullback state machine (VwapBreakoutDetector.kt) that emits clean BUY_CE / BUY_PE signals with dynamic Stop-Loss and ±2 SD Target levels
+
+Use a zero-allocation 1-minute ring-buffer RVOL and 3-stage pullback state machine (VwapBreakoutDetector.kt) to catch "Loud Breakout → Quiet First Pullback → Rejection Close" continuation moves off ±1 SD while blocking choppy morning traps.
+While WallConfluenceScorer handles extreme ±2 SD reversals and squeezes, VwapBreakoutDetector captures trend continuation setups at ±1 SD during prime market hours (e.g., 09:45–14:45 IST on NSE, 09:30–23:00 IST on MCX):
+1. Stage 1 (ARMED_BULLISH / ARMED_BEARISH): A completed 1-minute bar closes decisively outside ±1 SD in the direction of VWAP slope, clearing the 30-minute Opening Range (ORH/ORL) on RVOL ≥ 1.5×.
+2. Stage 2 (PULLBACK_RETEST): Within the next maxPullbackBars (default 6 bars), price retraces back to touch or dip slightly inside ±1 SD on quiet volume (RVOL ≤ 1.1×) without violating Central VWAP.
+3. Stage 3 (TRIGGERED): A confirmation bar rejects the ±1 SD band and closes back outside it, emitting a clean BUY_CE or BUY_PE signal with structural Stop-Loss (tucked inside ±1 SD) and ±2 SD / ±3 SD targets.
+
+Complete Implementation (VwapBreakoutDetector.kt)
+
+kotlin
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import kotlin.math.max
+import kotlin.math.min
+
+enum class BreakoutSignalType {
+    NONE,
+    BUY_CE, // Bullish +1 SD breakout -> quiet pullback -> rejection close above +1 SD
+    BUY_PE  // Bearish -1 SD breakdown -> quiet pullback -> rejection close below -1 SD
+}
+
+enum class DetectorPhase {
+    IDLE,
+    ARMED_BULLISH,          // Loud close above +1 SD & ORH; waiting for quiet pullback to +1 SD
+    PULLBACK_TOUCHED_BULL,  // Price retested +1 SD on low RVOL; waiting for bullish rejection close
+    ARMED_BEARISH,          // Loud close below -1 SD & ORL; waiting for quiet pullback to -1 SD
+    PULLBACK_TOUCHED_BEAR   // Price retested -1 SD on low RVOL; waiting for bearish rejection close
+}
+
+/**
+ * Actionable continuation signal emitted on a confirmed 1-minute bar close.
+ */
+data class VwapBreakoutSignal(
+    val timestampMillis: Long,
+    val symbol: String,
+    val signalType: BreakoutSignalType,
+    val futuresEntry: Double,
+    val futuresStopLoss: Double,
+    val futuresTarget1: Double, // +/- 2 SD (50% scale-out + move SL to breakeven)
+    val futuresTarget2: Double, // +/- 3 SD (runner target)
+    val breakoutRvol: Double,
+    val pullbackRvol: Double,
+    val vwapAtTrigger: Double,
+    val stdDevAtTrigger: Double
+)
+
+/**
+ * Zero-allocation 1-minute ring-buffer RVOL & 3-stage VWAP +/- 1 SD Pullback State Machine.
+ */
+class VwapBreakoutDetector(
+    private val symbol: String,
+    private val anchor: ExchangeAnchor = ExchangeAnchor.NSE_NFO,
+    private val zoneId: ZoneId = ZoneId.of("Asia/Kolkata"),
+    private val rvolPeriod: Int = 20,
+    private val minBreakoutRvol: Double = 1.5,
+    private val maxPullbackRvol: Double = 1.15,
+    private val maxPullbackBars: Int = 6,
+    private val openingRangeMinutes: Int = 30
+) {
+    // Primitive ring buffer for O(1) rolling volume SMA
+    private val volRing = LongArray(rvolPeriod)
+    private var ringHead = 0
+    private var ringCount = 0
+    private var ringSum = 0L
+
+    // Session & Opening Range trackers
+    private var sessionDate: LocalDate? = null
+    private var openingRangeHigh: Double = -1.0
+    private var openingRangeLow: Double = Double.MAX_VALUE
+    private var isOpeningRangeLocked: Boolean = false
+    private var prevVwap: Double = 0.0
+
+    // State machine variables
+    var phase: DetectorPhase = DetectorPhase.IDLE
+        private set
+    private var barsSinceArm: Int = 0
+    private var armedBreakoutRvol: Double = 0.0
+    private var lowestPullbackLow: Double = Double.MAX_VALUE
+    private var highestPullbackHigh: Double = -1.0
+    private var minPullbackRvolSeen: Double = Double.MAX_VALUE
+
+    /**
+     * Evaluates a completed 1-minute Futures bar alongside current VwapBandState.
+     * Call this once per 1-minute candle close.
+     */
+    fun onOneMinuteBarClose(
+        barCloseEpochMillis: Long,
+        open: Double,
+        high: Double,
+        low: Double,
+        close: Double,
+        volume: Long,
+        bands: VwapBandState
+    ): VwapBreakoutSignal? {
+        if (!bands.isValid || bands.stdDev <= 0.0 || volume <= 0L) return null
+
+        val zdt = Instant.ofEpochMilli(barCloseEpochMillis).atZone(zoneId)
+        val barDate = zdt.toLocalDate()
+        val barTime = zdt.toLocalTime()
+
+        // 1. Reset state on new session anchor
+        if (sessionDate == null || (barDate.isAfter(sessionDate) && !barTime.isBefore(anchor.resetTime))) {
+            resetSession(barDate)
+        }
+
+        // 2. Compute RVOL against prior completed bars BEFORE pushing current bar into ring buffer
+        val rvol = computeRvol(volume)
+        pushVolume(volume)
+
+        // 3. Build 30-minute Opening Range (e.g., 09:15 - 09:45 IST for NSE)
+        val orEndTime = anchor.resetTime.plusMinutes(openingRangeMinutes.toLong())
+        if (barTime.isBefore(orEndTime)) {
+            if (high > openingRangeHigh) openingRangeHigh = high
+            if (low < openingRangeLow) openingRangeLow = low
+            prevVwap = bands.vwap
+            return null
+        } else {
+            isOpeningRangeLocked = true
+        }
+
+        // 4. Enforce Prime Trading Window (block late-session chop)
+        if (!bands.isPrimeWindow) {
+            resetStateMachine()
+            prevVwap = bands.vwap
+            return null
+        }
+
+        val vwapSlopeUp = bands.vwap >= prevVwap
+        val vwapSlopeDown = bands.vwap <= prevVwap
+        prevVwap = bands.vwap
+
+        var emittedSignal: VwapBreakoutSignal? = null
+
+        // 5. Advance 3-Stage Pullback State Machine
+        when (phase) {
+            DetectorPhase.IDLE -> {
+                checkForInitialBreakout(close, high, low, rvol, bands, vwapSlopeUp, vwapSlopeDown)
+            }
+
+            DetectorPhase.ARMED_BULLISH -> {
+                barsSinceArm++
+                // Invalidation: timeout or price collapses back to central VWAP
+                if (barsSinceArm > maxPullbackBars || close < bands.vwap) {
+                    resetStateMachine()
+                    checkForInitialBreakout(close, high, low, rvol, bands, vwapSlopeUp, vwapSlopeDown)
+                } else {
+                    // Check if bar pulled back into +1 SD zone (within 0.15 SD buffer)
+                    val touchZone = bands.upper1Sd + (bands.stdDev * 0.15)
+                    if (low <= touchZone && rvol <= maxPullbackRvol) {
+                        phase = DetectorPhase.PULLBACK_TOUCHED_BULL
+                        lowestPullbackLow = low
+                        minPullbackRvolSeen = rvol
+
+                        // Same-bar hammer rejection (dipped to +1 SD and immediately closed strong above +1 SD)
+                        if (close > bands.upper1Sd && close > open) {
+                            emittedSignal = buildBullishSignal(barCloseEpochMillis, close, bands)
+                            resetStateMachine()
+                        }
+                    }
+                }
+            }
+
+            DetectorPhase.PULLBACK_TOUCHED_BULL -> {
+                barsSinceArm++
+                if (low < lowestPullbackLow) lowestPullbackLow = low
+                if (rvol < minPullbackRvolSeen) minPullbackRvolSeen = rvol
+
+                // Invalidation: timeout or price breaks down below central VWAP
+                if (barsSinceArm > maxPullbackBars || close < bands.vwap) {
+                    resetStateMachine()
+                } else if (close > bands.upper1Sd && close > open) {
+                    // Confirmation close above +1 SD -> Emit BUY_CE
+                    emittedSignal = buildBullishSignal(barCloseEpochMillis, close, bands)
+                    resetStateMachine()
+                }
+            }
+
+            DetectorPhase.ARMED_BEARISH -> {
+                barsSinceArm++
+                if (barsSinceArm > maxPullbackBars || close > bands.vwap) {
+                    resetStateMachine()
+                    checkForInitialBreakout(close, high, low, rvol, bands, vwapSlopeUp, vwapSlopeDown)
+                } else {
+                    // Check if bar pulled back up into -1 SD zone (within 0.15 SD buffer)
+                    val touchZone = bands.lower1Sd - (bands.stdDev * 0.15)
+                    if (high >= touchZone && rvol <= maxPullbackRvol) {
+                        phase = DetectorPhase.PULLBACK_TOUCHED_BEAR
+                        highestPullbackHigh = high
+                        minPullbackRvolSeen = rvol
+
+                        // Same-bar shooting-star rejection
+                        if (close < bands.lower1Sd && close < open) {
+                            emittedSignal = buildBearishSignal(barCloseEpochMillis, close, bands)
+                            resetStateMachine()
+                        }
+                    }
+                }
+            }
+
+            DetectorPhase.PULLBACK_TOUCHED_BEAR -> {
+                barsSinceArm++
+                if (high > highestPullbackHigh) highestPullbackHigh = high
+                if (rvol < minPullbackRvolSeen) minPullbackRvolSeen = rvol
+
+                // Invalidation: timeout or price reclaims central VWAP
+                if (barsSinceArm > maxPullbackBars || close > bands.vwap) {
+                    resetStateMachine()
+                } else if (close < bands.lower1Sd && close < open) {
+                    // Confirmation close below -1 SD -> Emit BUY_PE
+                    emittedSignal = buildBearishSignal(barCloseEpochMillis, close, bands)
+                    resetStateMachine()
+                }
+            }
+        }
+
+        return emittedSignal
+    }
+
+    private fun checkForInitialBreakout(
+        close: Double,
+        high: Double,
+        low: Double,
+        rvol: Double,
+        bands: VwapBandState,
+        vwapSlopeUp: Boolean,
+        vwapSlopeDown: Boolean
+    ) {
+        if (!isOpeningRangeLocked || rvol < minBreakoutRvol) return
+
+        // Bullish Breakout: Strong close above +1 SD AND 30-min Opening Range High
+        if (close > bands.upper1Sd && close > openingRangeHigh && vwapSlopeUp) {
+            phase = DetectorPhase.ARMED_BULLISH
+            barsSinceArm = 0
+            armedBreakoutRvol = rvol
+            lowestPullbackLow = low
+            minPullbackRvolSeen = Double.MAX_VALUE
+        }
+        // Bearish Breakdown: Strong close below -1 SD AND 30-min Opening Range Low
+        else if (close < bands.lower1Sd && close < openingRangeLow && vwapSlopeDown) {
+            phase = DetectorPhase.ARMED_BEARISH
+            barsSinceArm = 0
+            armedBreakoutRvol = rvol
+            highestPullbackHigh = high
+            minPullbackRvolSeen = Double.MAX_VALUE
+        }
+    }
+
+    private fun buildBullishSignal(
+        timestampMillis: Long,
+        entryClose: Double,
+        bands: VwapBandState
+    ): VwapBreakoutSignal {
+        // Dynamic SL: Lower of pullback swing low minus buffer OR (+1 SD - 0.35 SD), floored at VWAP
+Use code with caution.
+val bandStop = bands.upper1Sd - (bands.stdDev * 0.35)
+val swingStop = lowestPullbackLow - (bands.stdDev * 0.10)
+val dynamicSl = max(bands.vwap, min(bandStop, swingStop))
+return VwapBreakoutSignal(
+timestampMillis = timestampMillis,
+symbol = symbol,
+signalType = BreakoutSignalType.BUY_CE,
+futuresEntry = entryClose,
+futuresStopLoss = dynamicSl,
+futuresTarget1 = bands.upper2Sd, // Scale out 50% & move SL to breakeven
+futuresTarget2 = bands.upper3Sd, // Runner target
+breakoutRvol = armedBreakoutRvol,
+pullbackRvol = if (minPullbackRvolSeen == Double.MAX_VALUE) 1.0 else minPullbackRvolSeen,
+vwapAtTrigger = bands.vwap,
+stdDevAtTrigger = bands.stdDev
+)
+}
+private fun buildBearishSignal(
+timestampMillis: Long,
+entryClose: Double,
+bands: VwapBandState
+): VwapBreakoutSignal {
+// Dynamic SL: Higher of pullback swing high plus buffer OR (-1 SD + 0.35 SD), capped at VWAP
+val bandStop = bands.lower1Sd + (bands.stdDev * 0.35)
+val swingStop = highestPullbackHigh + (bands.stdDev * 0.10)
+val dynamicSl = min(bands.vwap, max(bandStop, swingStop))
+return VwapBreakoutSignal(
+timestampMillis = timestampMillis,
+symbol = symbol,
+signalType = BreakoutSignalType.BUY_PE,
+futuresEntry = entryClose,
+futuresStopLoss = dynamicSl,
+futuresTarget1 = bands.lower2Sd, // Scale out 50% & move SL to breakeven
+futuresTarget2 = bands.lower3Sd, // Runner target
+breakoutRvol = armedBreakoutRvol,
+pullbackRvol = if (minPullbackRvolSeen == Double.MAX_VALUE) 1.0 else minPullbackRvolSeen,
+vwapAtTrigger = bands.vwap,
+stdDevAtTrigger = bands.stdDev
+)
+}
+private fun computeRvol(currentBarVol: Long): Double {
+if (ringCount < 5 || ringSum <= 0L) return 1.0
+val smaVol = ringSum.toDouble() / ringCount.toDouble()
+return currentBarVol.toDouble() / smaVol
+}
+private fun pushVolume(barVol: Long) {
+if (ringCount == rvolPeriod) {
+ringSum -= volRing[ringHead]
+} else {
+ringCount++
+}
+volRing[ringHead] = barVol
+ringSum += barVol
+ringHead = (ringHead + 1) % rvolPeriod
+}
+private fun resetStateMachine() {
+phase = DetectorPhase.IDLE
+barsSinceArm = 0
+armedBreakoutRvol = 0.0
+lowestPullbackLow = Double.MAX_VALUE
+highestPullbackHigh = -1.0
+minPullbackRvolSeen = Double.MAX_VALUE
+}
+fun resetSession(newDate: LocalDate) {
+sessionDate = newDate
+volRing.fill(0L)
+ringHead = 0
+ringCount = 0
+ringSum = 0L
+openingRangeHigh = -1.0
+openingRangeLow = Double.MAX_VALUE
+isOpeningRangeLocked = false
+prevVwap = 0.0
+resetStateMachine()
+}
+}
+
+---
+
+### How `VwapBreakoutDetector` Pairs with `WallConfluenceScorer`
+Running both detectors inside `VwapConfluenceManager` gives your engine full intraday coverage across both market regimes:
+* **Trend Days (±1 SD Pullbacks):** `VwapBreakoutDetector` fires `BUY_CE` / `BUY_PE` on the first low-volume retest of ±1 SD, targeting **±2 SD** (where you book 50% and trail SL to breakeven).
+* **Exhaustion / Squeeze Days (±2 SD Extremes):** Once price reaches `futuresTarget1` (**±2 SD**), `WallConfluenceScorer` inspects the Option Chain OI + GEX wall at that strike to tell you whether to **hold your runner toward ±3 SD** (if OI is unwinding) or **flip into a mean-reversion trade back to VWAP** (if fresh writing defends the wall).
+
+<FollowUp>
+If you'd like to connect this directly to your live broker feed, I can provide:
+* **The WebSocket adapter & REST historical backfill snippet** (for Dhan, Angel One SmartAPI, or Kite) to seed the 30-minute Opening Range and ring-buffer RVOL accurately on startup
+* **A unit test harness (`VwapBreakoutDetectorTest.kt`)** simulating a morning false breakout trap vs. a valid ±1 SD pullback continuation to verify signal emission and SL/Target levels
+</FollowUp>

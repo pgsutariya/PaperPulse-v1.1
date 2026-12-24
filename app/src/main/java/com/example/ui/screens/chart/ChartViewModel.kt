@@ -31,7 +31,22 @@ import com.example.domain.analysis.EmaCrossSetup
 import com.example.domain.analysis.MarketAnalyzer
 import com.example.domain.analysis.MdrState
 import com.example.domain.analysis.RenkoPriceSource
+import android.media.AudioManager
+import android.media.ToneGenerator
+import com.example.data.notifications.TradeNotificationManager
 import com.example.domain.analysis.SmcAnalyzer
+import com.example.domain.analysis.VwapAlertEvent
+import com.example.domain.analysis.VwapAssetGroup
+import com.example.domain.analysis.VwapBacktestEngine
+import com.example.domain.analysis.VwapBacktestReport
+import com.example.domain.analysis.VwapBandsConfig
+import com.example.domain.analysis.VwapBandsPreferences
+import com.example.domain.analysis.VwapExecutionPlan
+import com.example.domain.analysis.VwapOptionChainConfluenceMapper
+import com.example.domain.analysis.VwapPriceSource
+import com.example.domain.analysis.VwapScanRow
+import com.example.domain.analysis.VwapWallConfluenceResult
+import com.example.domain.analysis.VwapWatchlistScanner
 import com.example.domain.chart.BarReplayEngine
 import com.example.domain.chart.BarReplayState
 import com.example.domain.chart.CamarillaLevels
@@ -170,7 +185,8 @@ data class ChartOverlays(
     val trendikaterrTtc: Boolean = false,
     val liquidityDeltaProfiler: Boolean = false,
     val oteFib: Boolean = false,
-    val range26: Boolean = false
+    val range26: Boolean = false,
+    val vwapProBands: Boolean = false
 ) {
     companion object {
         fun fromPreset(preset: ChartIndicatorPreset): ChartOverlays = ChartOverlays(
@@ -197,7 +213,8 @@ data class ChartOverlays(
             trendikaterrTtc = preset.isEnabled(ChartIndicator.TRENDIKATERR_TTC),
             liquidityDeltaProfiler = preset.isEnabled(ChartIndicator.LIQUIDITY_DELTA_PROFILER),
             oteFib = preset.isEnabled(ChartIndicator.OTE_FIB),
-            range26 = preset.isEnabled(ChartIndicator.RANGE_2_6)
+            range26 = preset.isEnabled(ChartIndicator.RANGE_2_6),
+            vwapProBands = preset.isEnabled(ChartIndicator.VWAP_PRO_BANDS)
         )
     }
 }
@@ -231,7 +248,8 @@ enum class OverlayKey(val label: String) {
     TRENDIKATERR_TTC("Trendikaterr 11 EMA"),
     LIQUIDITY_DELTA_PROFILER("Uni Liq-Delta + HTF v6"),
     OTE_FIB("OTE Fib 5m"),
-    RANGE_2_6("2.6 Range")
+    RANGE_2_6("2.6 Range"),
+    VWAP_PRO_BANDS("VWAP Bands Pro")
 }
 
 enum class LowerPane(val label: String) {
@@ -247,6 +265,20 @@ enum class LowerPane(val label: String) {
 
 data class FrameAmd(val timeframe: Timeframe, val amd: AmdState)
 data class FrameMdr(val timeframe: Timeframe, val mdr: MdrState)
+
+data class VwapScannerUiState(
+    val isOpen: Boolean = false,
+    val isScanning: Boolean = false,
+    val selectedGroup: VwapAssetGroup? = null,
+    val rows: List<VwapScanRow> = emptyList(),
+    val lastScannedAtMillis: Long = 0L
+)
+
+private data class VwapUiBundle(
+    val prefs: VwapBandsPreferences,
+    val alertFeed: List<VwapAlertEvent>,
+    val scanner: VwapScannerUiState
+)
 
 data class ChartUiState(
     val symbol: String = "",
@@ -279,6 +311,12 @@ data class ChartUiState(
     val tvZoomCommandSeq: Int = 0,
     val tvZoomDirection: Int = 0,
     val renkoConfig: AiRenkoConfig = AiRenkoConfig(),
+    val vwapBandsConfig: VwapBandsConfig = VwapBandsConfig(),
+    val vwapBandsPreferences: VwapBandsPreferences = VwapBandsPreferences.DEFAULT,
+    val vwapBacktestReport: VwapBacktestReport = VwapBacktestReport(),
+    val vwapWallConfluence: VwapWallConfluenceResult? = null,
+    val vwapAlertFeed: List<VwapAlertEvent> = emptyList(),
+    val vwapScannerState: VwapScannerUiState = VwapScannerUiState(),
     val selectedPattern: DetectedChartPattern? = null,
     val selectedPatternAiState: AiUiState<AiSignalSecondOpinion> = AiUiState.Idle,
     val aiChartState: AiUiState<AiSignalSecondOpinion> = AiUiState.Idle,
@@ -343,7 +381,9 @@ private data class ComputedFrame(
     val trendikaterrTtc: TrendikaterrTtcResult? = null,
     val liquidityDeltaProfiler: LiquidityDeltaProfilerResult? = null,
     val oteFibEvaluation: OteFibonacciEvaluation? = null,
-    val range26Result: Range26Result? = null
+    val range26Result: Range26Result? = null,
+    val vwapBacktestReport: VwapBacktestReport = VwapBacktestReport(),
+    val vwapWallConfluence: VwapWallConfluenceResult? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -358,7 +398,8 @@ class ChartViewModel @Inject constructor(
     private val marketDepthRepository: MarketDepthRepository,
     private val orderflowTapeRepository: OrderflowTapeRepository,
     private val priceAlertRepository: PriceAlertRepository,
-    private val icebergOrderStore: IcebergOrderStore
+    private val icebergOrderStore: IcebergOrderStore,
+    private val tradeNotificationManager: TradeNotificationManager
 ) : ViewModel() {
 
     val detectedIcebergsBySymbol: StateFlow<Map<String, List<DetectedIcebergMarker>>> =
@@ -457,6 +498,11 @@ class ChartViewModel @Inject constructor(
     private val _replaySpeed = MutableStateFlow(ReplaySpeed.NORMAL)
     private val _triggeredAlertBanner = MutableStateFlow<TriggeredPriceAlertEvent?>(null)
     private val _recentlyCrossedAlertIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _vwapBandsPrefs = MutableStateFlow(VwapBandsPreferences.DEFAULT)
+    private val _vwapAlertFeed = MutableStateFlow<List<VwapAlertEvent>>(emptyList())
+    private val _vwapScannerState = MutableStateFlow(VwapScannerUiState())
+    private val dispatchedVwapAlertKeys = java.util.Collections.synchronizedSet(HashSet<String>())
+    private var lastVwapPrefetchUnderlying: String? = null
     private val allInstrumentsState: StateFlow<List<Instrument>> = marketDataRepository.instruments.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -613,6 +659,14 @@ class ChartViewModel @Inject constructor(
         )
     }
 
+    private val vwapBundleFlow = combine(
+        _vwapBandsPrefs,
+        _vwapAlertFeed,
+        _vwapScannerState
+    ) { prefs, feed, scanner ->
+        VwapUiBundle(prefs = prefs, alertFeed = feed, scanner = scanner)
+    }
+
     val uiState: StateFlow<ChartUiState> = combine(
         activeInstrumentFlow,
         tradingRepository.accountState,
@@ -622,7 +676,8 @@ class ChartViewModel @Inject constructor(
         aiFlow,
         presetFlow,
         liveOrderflowStreams,
-        analyticalOverlayFlow
+        analyticalOverlayFlow,
+        vwapBundleFlow
     ) { values ->
         val inst = values[0] as Instrument?
         val account = values[1] as com.example.domain.model.AccountState
@@ -635,6 +690,7 @@ class ChartViewModel @Inject constructor(
         val presetTriple = values[6] as Triple<Set<ChartIndicator>, ChartIndicatorPreset, String?>
         val liveOf = values[7] as LiveOrderflowStreams
         val analyticalAndTrade = values[8] as AnalyticalAndTradeBundle
+        val vwapBundle = values[9] as VwapUiBundle
         val activeSymbol = analyticalAndTrade.tradeBundle.symbol
         val selPatId = status.interactive.selectedPatternId
         val selectedPat = selPatId?.let { id ->
@@ -714,6 +770,12 @@ class ChartViewModel @Inject constructor(
             tvZoomCommandSeq = status.interactive.tvZoomCommandSeq,
             tvZoomDirection = status.interactive.tvZoomDirection,
             renkoConfig = status.interactive.renkoConfig,
+            vwapBandsConfig = status.interactive.vwapBandsConfig,
+            vwapBandsPreferences = vwapBundle.prefs,
+            vwapBacktestReport = computed.vwapBacktestReport,
+            vwapWallConfluence = computed.vwapWallConfluence,
+            vwapAlertFeed = vwapBundle.alertFeed,
+            vwapScannerState = vwapBundle.scanner,
             selectedPattern = selectedPat,
             selectedPatternAiState = selectedPatAi,
             aiChartState = aiTriple.first,
@@ -784,6 +846,16 @@ class ChartViewModel @Inject constructor(
             tradingPreferencesRepository.deltaValidationAtPocRetestFlow.collect { enabled ->
                 if (_interactive.value.amdDeltaVetoEnabled != enabled) {
                     _interactive.update { it.copy(amdDeltaVetoEnabled = enabled) }
+                    recomputeSoon()
+                }
+            }
+        }
+        viewModelScope.launch {
+            tradingPreferencesRepository.vwapBandsPreferencesFlow.collect { saved ->
+                _vwapBandsPrefs.value = saved
+                val engineCfg = saved.toEngineConfig()
+                if (_interactive.value.vwapBandsConfig != engineCfg) {
+                    _interactive.update { it.copy(vwapBandsConfig = engineCfg) }
                     recomputeSoon()
                 }
             }
@@ -1874,7 +1946,8 @@ class ChartViewModel @Inject constructor(
                 trendikaterrTtc = ChartIndicator.TRENDIKATERR_TTC in indicators,
                 liquidityDeltaProfiler = ChartIndicator.LIQUIDITY_DELTA_PROFILER in indicators,
                 oteFib = ChartIndicator.OTE_FIB in indicators,
-                range26 = ChartIndicator.RANGE_2_6 in indicators
+                range26 = ChartIndicator.RANGE_2_6 in indicators,
+                vwapProBands = ChartIndicator.VWAP_PRO_BANDS in indicators
             )
         }
         val turnedOn = toggled != null && toggled in indicators
@@ -2015,6 +2088,11 @@ class ChartViewModel @Inject constructor(
                     val next = !o.range26
                     syncIndicatorFlag(ChartIndicator.RANGE_2_6, next)
                     o.copy(range26 = next)
+                }
+                OverlayKey.VWAP_PRO_BANDS -> {
+                    val next = !o.vwapProBands
+                    syncIndicatorFlag(ChartIndicator.VWAP_PRO_BANDS, next)
+                    o.copy(vwapProBands = next)
                 }
             }
         }
@@ -2166,6 +2244,244 @@ class ChartViewModel @Inject constructor(
     fun resetRenkoDefaults() {
         _interactive.update { it.copy(renkoConfig = AiRenkoConfig()) }
         recomputeSoon()
+    }
+
+    private fun updateVwapPreferences(transform: (VwapBandsPreferences) -> VwapBandsPreferences) {
+        val next = transform(_vwapBandsPrefs.value).sanitized()
+        _vwapBandsPrefs.value = next
+        _interactive.update { it.copy(vwapBandsConfig = next.toEngineConfig()) }
+        viewModelScope.launch {
+            tradingPreferencesRepository.updateVwapBandsPreferences(next)
+        }
+        recomputeSoon()
+    }
+
+    fun toggleVwapBandLevel(level: Int) {
+        updateVwapPreferences { prefs ->
+            when (level) {
+                1 -> prefs.copy(showBand1 = !prefs.showBand1)
+                2 -> prefs.copy(showBand2 = !prefs.showBand2)
+                3 -> prefs.copy(showBand3 = !prefs.showBand3)
+                else -> prefs
+            }
+        }
+    }
+
+    fun toggleVwapWeekly() {
+        updateVwapPreferences { it.copy(showWeekly = !it.showWeekly) }
+    }
+
+    fun toggleVwapSignals() {
+        updateVwapPreferences { it.copy(showSignals = !it.showSignals) }
+    }
+
+    fun toggleVwapSource() {
+        updateVwapPreferences { prefs ->
+            val next = if (prefs.priceSourceName == VwapPriceSource.OHLC4.name) {
+                VwapPriceSource.HLC3.name
+            } else {
+                VwapPriceSource.OHLC4.name
+            }
+            prefs.copy(priceSourceName = next)
+        }
+    }
+
+    fun toggleVwapMcxUsAnchor() {
+        updateVwapPreferences { it.copy(showMcxUsAnchor = !it.showMcxUsAnchor) }
+    }
+
+    fun setVwapMultiplier(band: Int, value: Double) {
+        updateVwapPreferences { prefs ->
+            when (band) {
+                1 -> prefs.copy(mult1 = value)
+                2 -> prefs.copy(mult2 = value)
+                3 -> prefs.copy(mult3 = value)
+                else -> prefs
+            }
+        }
+    }
+
+    fun toggleVwapAlertCondition(conditionKey: String) {
+        updateVwapPreferences { prefs ->
+            when (conditionKey) {
+                "TOUCH_2SD" -> prefs.copy(alertTouch2Sd = !prefs.alertTouch2Sd)
+                "BREAKOUT_1SD" -> prefs.copy(alertBreakout1Sd = !prefs.alertBreakout1Sd)
+                "REJECTION_2SD" -> prefs.copy(alertRejection2Sd = !prefs.alertRejection2Sd)
+                else -> prefs
+            }
+        }
+    }
+
+    fun toggleVwapAlertDelivery(channelKey: String) {
+        updateVwapPreferences { prefs ->
+            when (channelKey) {
+                "PUSH" -> prefs.copy(pushAlertsEnabled = !prefs.pushAlertsEnabled)
+                "BANNER" -> prefs.copy(inAppBannerEnabled = !prefs.inAppBannerEnabled)
+                "SOUND" -> prefs.copy(soundAlertsEnabled = !prefs.soundAlertsEnabled)
+                else -> prefs
+            }
+        }
+    }
+
+    fun saveVwapPresetForCurrentAssetGroup() {
+        val inst = allInstrumentsState.value.firstOrNull { it.symbol.equals(_symbol.value, ignoreCase = true) }
+        val group = VwapAssetGroup.fromSegment(inst?.segment, _symbol.value)
+        updateVwapPreferences { it.withPresetSaved(group) }
+        _modalStatusMessage.value = "Saved ${group.label} VWAP preset"
+    }
+
+    fun applyVwapPresetForAssetGroup(group: VwapAssetGroup) {
+        updateVwapPreferences { it.withPresetApplied(group) }
+        _modalStatusMessage.value = "Applied ${group.label} VWAP preset"
+    }
+
+    fun resetVwapBandsDefaults() {
+        updateVwapPreferences { prefs ->
+            VwapBandsPreferences.DEFAULT.copy(assetPresets = prefs.assetPresets)
+        }
+    }
+
+    /**
+     * One-tap paper trade prefill from a VWAP Bands Pro signal or OI Wall execution plan.
+     * Snaps levels to tick, switches the trade dock to LIMIT with draft SL/Target, and expands it.
+     */
+    fun prefillTradeFromVwapSignal(
+        isLong: Boolean,
+        entry: Double,
+        stopLoss: Double,
+        target: Double,
+        label: String
+    ) {
+        val inst = allInstrumentsState.value.firstOrNull { it.symbol.equals(_symbol.value, ignoreCase = true) }
+        val tick = inst?.tickSize?.toDouble()?.takeIf { it > 0.0 }
+            ?: com.example.domain.analysis.MultiAssetVwapBandsEngine.tickSizeFor(inst?.segment, _symbol.value)
+        val snapEntry = com.example.domain.analysis.MultiAssetVwapBandsEngine.roundToTick(entry, tick)
+        val snapSl = com.example.domain.analysis.MultiAssetVwapBandsEngine.roundToTick(stopLoss, tick)
+        val snapTgt = com.example.domain.analysis.MultiAssetVwapBandsEngine.roundToTick(target, tick)
+        val sideLabel = if (isLong) "BUY" else "SELL"
+        _tradeOnChart.update {
+            it.copy(
+                expanded = true,
+                orderType = OrderType.LIMIT,
+                draftLimitPrice = snapEntry,
+                draftSlPrice = snapSl,
+                draftTargetPrice = snapTgt,
+                statusMessage = "$sideLabel $label prefilled @ $snapEntry (SL $snapSl · T1 $snapTgt)",
+                statusIsError = false
+            )
+        }
+    }
+
+    fun prefillTradeFromWallPlan(plan: VwapExecutionPlan) {
+        prefillTradeFromVwapSignal(
+            isLong = plan.isLongDirection,
+            entry = plan.entryPrice,
+            stopLoss = plan.stopLoss,
+            target = plan.target1,
+            label = plan.vehicleLabel
+        )
+    }
+
+    fun openVwapScanner() {
+        _vwapScannerState.update { it.copy(isOpen = true) }
+        refreshVwapScanner()
+    }
+
+    fun closeVwapScanner() {
+        _vwapScannerState.update { it.copy(isOpen = false) }
+    }
+
+    fun setVwapScannerFilter(group: VwapAssetGroup?) {
+        _vwapScannerState.update { it.copy(selectedGroup = group) }
+    }
+
+    fun refreshVwapScanner() {
+        val currentInsts = allInstrumentsState.value
+        if (currentInsts.isEmpty()) return
+        val tf = _timeframe.value
+        val cfg = _interactive.value.vwapBandsConfig
+        _vwapScannerState.update { it.copy(isScanning = true) }
+        viewModelScope.launch {
+            val rows = withContext(Dispatchers.Default) {
+                // Sample across all 5 asset groups (up to 48 instruments for responsive scanning)
+                val byGroup = currentInsts.groupBy { VwapAssetGroup.fromSegment(it.segment, it.symbol) }
+                val candidates = VwapAssetGroup.entries.flatMap { g ->
+                    byGroup[g].orEmpty().take(10)
+                }.distinctBy { it.symbol.uppercase() }
+                candidates.mapNotNull { inst ->
+                    val bars = runCatching { signalRepository.getRecentCandles(inst.symbol, tf) }.getOrNull().orEmpty()
+                    if (bars.size < 25) return@mapNotNull null
+                    runCatching {
+                        VwapWatchlistScanner.scanInstrument(inst, bars, tf, cfg)
+                    }.getOrNull()
+                }.let(VwapWatchlistScanner::sortRows)
+            }
+            _vwapScannerState.update {
+                it.copy(
+                    isScanning = false,
+                    rows = rows,
+                    lastScannedAtMillis = System.currentTimeMillis()
+                )
+            }
+        }
+    }
+
+    private fun dispatchVwapLiveAlerts(
+        symbol: String,
+        tf: Timeframe,
+        candles: List<com.example.domain.signal.Candle>,
+        alerts: List<VwapAlertEvent>
+    ) {
+        if (alerts.isEmpty() || candles.isEmpty()) return
+        val prefs = _vwapBandsPrefs.value
+        val freshCutoff = (candles.lastIndex - 1).coerceAtLeast(0)
+        val freshAlerts = alerts.filter { it.index >= freshCutoff }
+        if (freshAlerts.isEmpty()) return
+
+        for (alert in freshAlerts) {
+            if (!prefs.isAlertEnabled(alert.kind)) continue
+            val dedupeKey = "$symbol|${tf.name}|${alert.timestampMillis}|${alert.kind.name}"
+            if (!dispatchedVwapAlertKeys.add(dedupeKey)) continue
+
+            // Keep live feed bounded
+            _vwapAlertFeed.update { prev ->
+                (listOf(alert) + prev).distinctBy { "${it.timestampMillis}|${it.kind.name}" }.take(12)
+            }
+            val title = "$symbol ${alert.kind.shortLabel}"
+            val body = alert.message
+            if (prefs.inAppBannerEnabled) {
+                val seg = allInstrumentsState.value
+                    .firstOrNull { it.symbol.equals(symbol, ignoreCase = true) }
+                    ?.segment ?: MarketSegment.NSE
+                _triggeredAlertBanner.value = TriggeredPriceAlertEvent(
+                    alert = PriceAlert(
+                        id = "vwap_${alert.timestampMillis}_${alert.kind.name}",
+                        symbol = symbol,
+                        segment = seg,
+                        targetPrice = BigDecimal.valueOf(alert.price),
+                        condition = if (alert.kind.isBullish) PriceAlertCondition.ABOVE else PriceAlertCondition.BELOW,
+                        note = body,
+                        triggerKind = AlertTriggerKind.PRICE
+                    ),
+                    hitPrice = BigDecimal.valueOf(alert.price),
+                    title = title,
+                    message = body
+                )
+            }
+            if (prefs.soundAlertsEnabled) {
+                runCatching {
+                    val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
+                    tone.startTone(ToneGenerator.TONE_PROP_BEEP, 110)
+                    viewModelScope.launch {
+                        delay(180L)
+                        runCatching { tone.release() }
+                    }
+                }
+            }
+            if (prefs.pushAlertsEnabled) {
+                runCatching { tradeNotificationManager.notifyPriceAlert(title, body) }
+            }
+        }
     }
 
     fun zoom(zoomIn: Boolean) {
@@ -2525,6 +2841,7 @@ class ChartViewModel @Inject constructor(
             signalRepository.getRecentCandles(curSym, it)
         }
         val renkoCfg = _interactive.value.renkoConfig
+        val vwapCfg = _interactive.value.vwapBandsConfig
         val liveTrades = orderflowTapeRepository.tradesFor(curSym).value
         val visibleLimit = _visibleBars.value
         val computed = withContext(Dispatchers.Default) {
@@ -2535,7 +2852,9 @@ class ChartViewModel @Inject constructor(
                         timeframe = tf,
                         segment = segment,
                         higherTimeframe = htf,
-                        renkoConfig = renkoCfg
+                        renkoConfig = renkoCfg,
+                        vwapBandsConfig = vwapCfg,
+                        symbol = curSym
                     )
                 } else null
             }.getOrNull()
@@ -2730,6 +3049,30 @@ class ChartViewModel @Inject constructor(
             val range26Eval = runCatching {
                 Range26Calculator.computeLatest(candles, lookbackBars = 24)
             }.getOrNull()
+            val vwapBacktest = runCatching {
+                val snap = analysis?.vwapPro
+                if (snap != null && snap.hasData) {
+                    VwapBacktestEngine.evaluate(candles, snap.signals)
+                } else {
+                    VwapBacktestReport()
+                }
+            }.getOrDefault(VwapBacktestReport())
+            val ocSnap = _optionChainModal.value.snapshot
+            val vwapWall = runCatching {
+                val snap = analysis?.vwapPro
+                if (ocSnap != null && snap != null && snap.hasData) {
+                    VwapOptionChainConfluenceMapper.evaluateSnapshot(
+                        symbol = curSym,
+                        segment = segment,
+                        snapshot = ocSnap,
+                        vwapSnapshot = snap,
+                        lastClose = candles.lastOrNull()?.close,
+                        bandMult = vwapCfg.mult2
+                    )
+                } else {
+                    null
+                }
+            }.getOrNull()
 
             ComputedFrame(
                 analysis = analysis,
@@ -2745,10 +3088,19 @@ class ChartViewModel @Inject constructor(
                 trendikaterrTtc = trendikaterr,
                 liquidityDeltaProfiler = liquidityProfiler,
                 oteFibEvaluation = oteFibEval,
-                range26Result = range26Eval
+                range26Result = range26Eval,
+                vwapBacktestReport = vwapBacktest,
+                vwapWallConfluence = vwapWall
             )
         }
         _computed.value = computed
+        if (_overlays.value.vwapProBands) {
+            val eligible = OptionChainEligibility.resolveUnderlyingForSymbol(curSym)
+            if (eligible != null && _optionChainModal.value.snapshot == null && lastVwapPrefetchUnderlying != eligible) {
+                lastVwapPrefetchUnderlying = eligible
+                prefetchOptionChainPcr(eligible)
+            }
+        }
         if (!replaySnap.isActive && candles.size >= 2) {
             val prevIdx = candles.lastIndex - 1
             val currIdx = candles.lastIndex
@@ -2767,6 +3119,9 @@ class ChartViewModel @Inject constructor(
                 prevVwap = prevVwap,
                 currVwap = currVwap
             )
+            computed.analysis?.vwapPro?.alertEvents?.let { vwapAlerts ->
+                dispatchVwapLiveAlerts(curSym, tf, candles, vwapAlerts)
+            }
         }
     }
 
@@ -2790,6 +3145,7 @@ class ChartViewModel @Inject constructor(
         val tvZoomCommandSeq: Int = 0,
         val tvZoomDirection: Int = 0,
         val renkoConfig: AiRenkoConfig = AiRenkoConfig(),
+        val vwapBandsConfig: VwapBandsConfig = VwapBandsConfig(),
         val selectedPatternId: String? = null,
         val amdAnchorMode: AmdRangeAnchorMode = AmdRangeAnchorMode.AUTO_ACCUMULATION,
         val amdRowCount: Int = 28,

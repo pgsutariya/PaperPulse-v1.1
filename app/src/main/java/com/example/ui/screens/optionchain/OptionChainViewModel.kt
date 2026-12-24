@@ -7,6 +7,12 @@ import androidx.navigation.toRoute
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingPreferencesRepository
 import com.example.data.repository.TradingRepository
+import com.example.data.signal.SignalRepository
+import com.example.domain.analysis.MultiAssetVwapBandsEngine
+import com.example.domain.analysis.VwapOptionChainConfluenceMapper
+import com.example.domain.analysis.VwapWallVerdict
+import com.example.domain.model.MarketSegment
+import com.example.domain.signal.Timeframe
 import com.example.domain.strategy.RiskGuardrailConfig
 import com.example.domain.strategy.RiskGuardrailStatus
 import com.example.domain.engine.OptionChainSnapshot
@@ -129,7 +135,11 @@ data class OptionChainUiState(
     // Scalper Pro Risk Management
     val scalperGuardrails: ScalperRiskGuardrails = ScalperRiskGuardrails(),
     val dailyGuardrailConfig: RiskGuardrailConfig = RiskGuardrailConfig.DEFAULT,
-    val dailyGuardrailStatus: RiskGuardrailStatus = RiskGuardrailStatus()
+    val dailyGuardrailStatus: RiskGuardrailStatus = RiskGuardrailStatus(),
+    // VWAP ±2 SD OI/GEX wall strike highlight
+    val vwapWallStrike: Double? = null,
+    val vwapWallVerdict: VwapWallVerdict? = null,
+    val vwapWallScore: Int? = null
 ) {
     /** Active expiry's ATM Straddle intraday series for Phase 5.3. */
     val activeStraddleSeries: List<StraddlePoint>
@@ -162,7 +172,8 @@ class OptionChainViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val marketDataRepository: MarketDataRepository,
     private val tradingRepository: TradingRepository,
-    private val prefsRepository: TradingPreferencesRepository
+    private val prefsRepository: TradingPreferencesRepository,
+    private val signalRepository: SignalRepository
 ) : ViewModel() {
 
     private val route = runCatching {
@@ -997,6 +1008,46 @@ class OptionChainViewModel @Inject constructor(
                 pcrSeriesByExpiry = state.pcrSeriesByExpiry + (exp to pcrSeries),
                 recordedMinutesByExpiry = state.recordedMinutesByExpiry + (exp to recordedMinutes)
             )
+        }
+        refreshVwapWallHighlight(snap)
+    }
+
+    private fun refreshVwapWallHighlight(snap: OptionChainSnapshot) {
+        viewModelScope.launch {
+            val result = runCatching {
+                val seg = when {
+                    snap.exchange.equals("BSE", true) || snap.exchange.equals("BFO", true) -> MarketSegment.BSE
+                    snap.exchange.equals("MCX", true) -> MarketSegment.MCX
+                    else -> MarketSegment.NSE
+                }
+                val candles = signalRepository.getRecentCandles(snap.underlying, Timeframe.M5)
+                if (candles.size < 25) return@runCatching null
+                val cfg = prefsRepository.getVwapBandsPreferences().toEngineConfig()
+                val vwapSnap = MultiAssetVwapBandsEngine.compute(
+                    candles = candles,
+                    timeframe = Timeframe.M5,
+                    segment = seg,
+                    symbol = snap.underlying,
+                    config = cfg
+                )
+                VwapOptionChainConfluenceMapper.evaluateSnapshot(
+                    symbol = snap.underlying,
+                    segment = seg,
+                    snapshot = snap,
+                    vwapSnapshot = vwapSnap,
+                    lastClose = candles.lastOrNull()?.close,
+                    bandMult = cfg.mult2
+                )
+            }.getOrNull()
+            _uiState.update { state ->
+                if (state.snapshot?.underlying == snap.underlying) {
+                    state.copy(
+                        vwapWallStrike = result?.nearestWallStrike,
+                        vwapWallVerdict = result?.verdict,
+                        vwapWallScore = result?.score
+                    )
+                } else state
+            }
         }
     }
 

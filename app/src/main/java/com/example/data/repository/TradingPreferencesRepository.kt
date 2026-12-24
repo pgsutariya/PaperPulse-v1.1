@@ -18,6 +18,7 @@ import com.example.domain.model.TradingConfig
 import com.example.domain.notifications.NotificationPreferences
 import com.example.domain.analysis.BreadthFilterConfig
 import com.example.domain.analysis.VrpSignalFilterConfig
+import com.example.domain.analysis.VwapBandsPreferences
 import com.example.domain.caveman.CavePaintingTradeNote
 import com.example.domain.caveman.CavemanJournalStore
 import com.example.domain.caveman.DailyTribeCheck
@@ -78,6 +79,7 @@ class TradingPreferencesRepository @Inject constructor(
         val CAVEMAN_GATE_FILTER_ENABLED = booleanPreferencesKey("caveman_gate_filter_enabled")
         val CAVEMAN_JOURNAL_STORE = stringPreferencesKey("caveman_journal_store")
         val PINNED_SIGNALS_TABS = stringSetPreferencesKey("pinned_signals_tabs")
+        val VWAP_BANDS_PREFS = stringPreferencesKey("vwap_bands_prefs")
     }
 
     // Lenient on decode so a blob written by an older build - or a half-written one -
@@ -189,6 +191,24 @@ class TradingPreferencesRepository @Inject constructor(
 
     override suspend fun resetChartIndicatorPreset() {
         updateChartIndicatorPreset(ChartIndicatorPreset.DEFAULT)
+    }
+
+    /** Persisted Multi-Asset VWAP Bands Pro settings, SD multipliers, alert switches, and presets. */
+    val vwapBandsPreferencesFlow: Flow<VwapBandsPreferences> = context.dataStore.data.map { prefs ->
+        prefs[Keys.VWAP_BANDS_PREFS]
+            ?.let { raw ->
+                runCatching {
+                    workbenchJson.decodeFromString(VwapBandsPreferences.serializer(), raw)
+                }.getOrNull()?.sanitized()
+            }
+            ?: VwapBandsPreferences.DEFAULT
+    }
+
+    suspend fun getVwapBandsPreferences(): VwapBandsPreferences = vwapBandsPreferencesFlow.first()
+
+    suspend fun updateVwapBandsPreferences(preferences: VwapBandsPreferences) {
+        val encoded = workbenchJson.encodeToString(VwapBandsPreferences.serializer(), preferences.sanitized())
+        context.dataStore.edit { it[Keys.VWAP_BANDS_PREFS] = encoded }
     }
 
     /** Customizable Web Audio API cue settings for order fills and high-probability signals. */

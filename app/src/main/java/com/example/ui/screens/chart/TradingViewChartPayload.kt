@@ -6,6 +6,8 @@ import com.example.domain.analysis.EmaCrossSetup
 import com.example.domain.analysis.LiquiditySide
 import com.example.domain.analysis.LiquidityStatus
 import com.example.domain.analysis.SetupState
+import com.example.domain.analysis.VwapBandsConfig
+import com.example.domain.analysis.VwapSignalKind
 import com.example.domain.analysis.ZoneKind
 import com.example.domain.signal.SignalDirection
 import kotlinx.serialization.Serializable
@@ -130,7 +132,8 @@ object TradingViewChartPayloadBuilder {
         logScale: Boolean,
         magnetCrosshair: Boolean,
         isDarkTheme: Boolean = true,
-        tradeOverlayLines: List<ChartTradeOverlayLine> = emptyList()
+        tradeOverlayLines: List<ChartTradeOverlayLine> = emptyList(),
+        vwapBandsConfig: VwapBandsConfig = VwapBandsConfig()
     ): TvChartPayload {
         // TradingView Lightweight Charts strictly requires ascending, unique epoch-second timestamps.
         // Deduplicate by timestamp (keeping the latest bar for any collision) and map original index -> epochSec.
@@ -215,6 +218,30 @@ object TradingViewChartPayloadBuilder {
             overlayLines += TvLineSeriesPayload("vwap_l1", "VWAP -1σ", "#5B8DEF", 1, true, extractSeries(analysis.vwap.map { it?.lower(1.0) }))
             overlayLines += TvLineSeriesPayload("vwap_u2", "VWAP +2σ", "#3B65B8", 1, true, extractSeries(analysis.vwap.map { it?.upper(2.0) }))
             overlayLines += TvLineSeriesPayload("vwap_l2", "VWAP -2σ", "#3B65B8", 1, true, extractSeries(analysis.vwap.map { it?.lower(2.0) }))
+            overlayLines += TvLineSeriesPayload("vwap_u3", "VWAP +3σ", "#AB47BC", 1, true, extractSeries(analysis.vwap.map { it?.upper(3.0) }))
+            overlayLines += TvLineSeriesPayload("vwap_l3", "VWAP -3σ", "#AB47BC", 1, true, extractSeries(analysis.vwap.map { it?.lower(3.0) }))
+        }
+        if (overlays.vwapProBands && analysis.vwapPro.hasData) {
+            val pro = analysis.vwapPro
+            overlayLines += TvLineSeriesPayload("vwap_pro", if (pro.isPercentageFallback) "VWAP (Fixed %)" else "VWAP Pro", COLOR_PRIMARY, 2, false, extractSeries(pro.sessionBands.map { it?.vwap }))
+            if (vwapBandsConfig.showBand1) {
+                overlayLines += TvLineSeriesPayload("vwap_pro_u1", "+1 SD", "#00897B", 1, true, extractSeries(pro.sessionBands.map { it?.upper(vwapBandsConfig.mult1) }))
+                overlayLines += TvLineSeriesPayload("vwap_pro_l1", "-1 SD", "#00897B", 1, true, extractSeries(pro.sessionBands.map { it?.lower(vwapBandsConfig.mult1) }))
+            }
+            if (vwapBandsConfig.showBand2) {
+                overlayLines += TvLineSeriesPayload("vwap_pro_u2", "+2 SD", "#E53935", 1, true, extractSeries(pro.sessionBands.map { it?.upper(vwapBandsConfig.mult2) }))
+                overlayLines += TvLineSeriesPayload("vwap_pro_l2", "-2 SD", "#E53935", 1, true, extractSeries(pro.sessionBands.map { it?.lower(vwapBandsConfig.mult2) }))
+            }
+            if (vwapBandsConfig.showBand3) {
+                overlayLines += TvLineSeriesPayload("vwap_pro_u3", "+3 SD", "#AB47BC", 1, true, extractSeries(pro.sessionBands.map { it?.upper(vwapBandsConfig.mult3) }))
+                overlayLines += TvLineSeriesPayload("vwap_pro_l3", "-3 SD", "#AB47BC", 1, true, extractSeries(pro.sessionBands.map { it?.lower(vwapBandsConfig.mult3) }))
+            }
+            if (vwapBandsConfig.showWeekly && pro.weeklyBands.any { it != null }) {
+                overlayLines += TvLineSeriesPayload("vwap_weekly", "Weekly VWAP", "#FF6D00", 2, true, extractSeries(pro.weeklyBands))
+            }
+            if (vwapBandsConfig.showMcxUsAnchor && pro.eventAnchorBands.any { it != null }) {
+                overlayLines += TvLineSeriesPayload("vwap_evt_us", "MCX US 17:00", "#E040FB", 2, false, extractSeries(pro.eventAnchorBands.map { it?.vwap }))
+            }
         }
         if (overlays.renkoSupertrend) {
             overlayLines += TvLineSeriesPayload(
@@ -410,6 +437,19 @@ object TradingViewChartPayloadBuilder {
                 }
             }
         }
+        if (overlays.vwapProBands && vwapBandsConfig.showSignals) {
+            analysis.vwapPro.latestSignal?.let { sig ->
+                if (sig.stopLoss.isFinite()) {
+                    priceLines += TvPriceLinePayload(sig.stopLoss, "VWAP SL", COLOR_BEAR, 1, true)
+                }
+                if (sig.target1.isFinite()) {
+                    priceLines += TvPriceLinePayload(sig.target1, "VWAP T1", COLOR_BULL, 1, true)
+                }
+                if (sig.target2.isFinite()) {
+                    priceLines += TvPriceLinePayload(sig.target2, "VWAP T2", "#00E676", 1, true)
+                }
+            }
+        }
         tradeOverlayLines.forEach { line ->
             if (line.price.isFinite() && line.price > 0.0) {
                 priceLines += TvPriceLinePayload(
@@ -477,6 +517,27 @@ object TradingViewChartPayloadBuilder {
                     color = if (sig.isBullish) "#00E676" else "#FF5252",
                     shape = if (sig.isBullish) "arrowUp" else "arrowDown",
                     text = if (sig.isBullish) "Renko BUY" else "Renko SELL"
+                )
+            }
+        }
+        if (overlays.vwapProBands && vwapBandsConfig.showSignals) {
+            analysis.vwapPro.signals.takeLast(14).forEach { sig ->
+                val sec = indexToTime[sig.index] ?: return@forEach
+                val isLong = sig.kind.isLong
+                val color = when (sig.kind) {
+                    VwapSignalKind.PULLBACK_BUY -> "#00C853"
+                    VwapSignalKind.PULLBACK_SELL -> "#D50000"
+                    VwapSignalKind.FADE_LONG -> "#00E676"
+                    VwapSignalKind.FADE_SHORT -> "#FF1744"
+                    VwapSignalKind.SQUEEZE_LONG -> "#00E5FF"
+                    VwapSignalKind.SQUEEZE_SHORT -> "#E040FB"
+                }
+                markers += TvMarkerPayload(
+                    time = sec,
+                    position = if (isLong) "belowBar" else "aboveBar",
+                    color = color,
+                    shape = if (isLong) "arrowUp" else "arrowDown",
+                    text = sig.kind.chartTag
                 )
             }
         }

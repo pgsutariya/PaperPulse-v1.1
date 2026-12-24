@@ -71,7 +71,8 @@ data class ChartAnalysis(
     val sma20: List<Double?> = emptyList(),
     val bollingerBands: List<BollingerBandPoint?> = emptyList(),
     val macd: List<MacdPoint?> = emptyList(),
-    val stochastic: List<StochPoint?> = emptyList()
+    val stochastic: List<StochPoint?> = emptyList(),
+    val vwapPro: MultiAssetVwapSnapshot = MultiAssetVwapSnapshot()
 ) {
     val lastClose: Double get() = candles.lastOrNull()?.close ?: 0.0
     val volumeAboveMa: Boolean
@@ -89,7 +90,9 @@ object MarketAnalyzer {
         segment: MarketSegment?,
         higherTimeframe: Timeframe?,
         backtestRatio: Double = 2.0,
-        renkoConfig: AiRenkoConfig = AiRenkoConfig()
+        renkoConfig: AiRenkoConfig = AiRenkoConfig(),
+        vwapBandsConfig: VwapBandsConfig = VwapBandsConfig(),
+        symbol: String = ""
     ): ChartAnalysis {
         val closes = candles.map { it.close }
         val intraday = timeframe.isIntraday
@@ -163,6 +166,13 @@ object MarketAnalyzer {
             segment = segment
         )
         val chartPatterns = ChartPatternEngine.detect(candles)
+        val vwapPro = MultiAssetVwapBandsEngine.compute(
+            candles = candles,
+            timeframe = timeframe,
+            segment = segment,
+            config = vwapBandsConfig,
+            symbol = symbol
+        )
 
         return ChartAnalysis(
             candles = candles,
@@ -215,7 +225,8 @@ object MarketAnalyzer {
             sma20 = TechnicalIndicators.sma(closes, 20),
             bollingerBands = TechnicalIndicators.bollingerBands(closes, 20, 2.0),
             macd = TechnicalIndicators.macd(closes, 12, 26, 9),
-            stochastic = TechnicalIndicators.stochastic(candles, 14, 3)
+            stochastic = TechnicalIndicators.stochastic(candles, 14, 3),
+            vwapPro = vwapPro
         )
     }
 

@@ -121,6 +121,11 @@ enum class ChartIndicator(
         displayName = "2.6 Range Calculator",
         subtitle = "Auto impulse range ÷ 2.6 projected ±1x, ±2x & ±2.6x scalp targets",
         category = ChartIndicatorCategory.OVERLAYS
+    ),
+    VWAP_PRO_BANDS(
+        displayName = "VWAP Bands Pro (±1/2/3σ)",
+        subtitle = "Welford multi-asset VWAP, 3 SD bands, weekly/MCX 17:00 anchor & signals",
+        category = ChartIndicatorCategory.OVERLAYS
     )
 }
 

@@ -602,6 +602,7 @@ fun ChartScreen(
                                     liquidityProfiler = state.liquidityDeltaProfiler,
                                     oteEvaluation = if (state.overlays.oteFib) state.oteFibEvaluation else null,
                                     sdZoneBoxes = sdZoneBoxes,
+                                    vwapBandsConfig = state.vwapBandsConfig,
                                     modifier = Modifier.fillMaxSize().padding(2.dp)
                                 )
                             } else {
@@ -643,6 +644,8 @@ fun ChartScreen(
                                         onMoveAlertLine = viewModel::moveAlertLine,
                                         onMovePositionRiskLine = viewModel::movePositionRiskLine,
                                         onMoveDraftRiskLine = viewModel::moveDraftRiskLine,
+                                        vwapBandsConfig = state.vwapBandsConfig,
+                                        vwapWallConfluence = state.vwapWallConfluence,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(if (showLower) 0.76f else 1f)
@@ -941,6 +944,12 @@ fun ChartScreen(
                     label = { Text("Uni Liq-Delta + HTF v6") },
                     modifier = Modifier.testTag("chart_quick_toggle_liquidity_delta_profiler")
                 )
+                FilterChip(
+                    selected = state.overlays.vwapProBands,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.VWAP_PRO_BANDS) },
+                    label = { Text("VWAP Bands Pro") },
+                    modifier = Modifier.testTag("chart_quick_toggle_vwap_pro")
+                )
             }
 
             // One-tap Scalping & Replay Workflow Presets
@@ -1052,6 +1061,45 @@ fun ChartScreen(
                     onToggleAdaptive = viewModel::toggleRenkoAdaptiveMode,
                     onTogglePriceSource = viewModel::toggleRenkoPriceSource,
                     onReset = viewModel::resetRenkoDefaults
+                )
+            }
+
+            if (state.overlays.vwapProBands) {
+                state.analysis?.let { currentAnalysis ->
+                    VwapBandsControlsStrip(
+                        config = state.vwapBandsConfig,
+                        preferences = state.vwapBandsPreferences,
+                        snapshot = currentAnalysis.vwapPro,
+                        backtestReport = state.vwapBacktestReport,
+                        wallConfluence = state.vwapWallConfluence,
+                        alertFeed = state.vwapAlertFeed,
+                        segment = chartSegment,
+                        symbol = state.symbol,
+                        onToggleBandLevel = viewModel::toggleVwapBandLevel,
+                        onToggleWeekly = viewModel::toggleVwapWeekly,
+                        onToggleSignals = viewModel::toggleVwapSignals,
+                        onToggleSource = viewModel::toggleVwapSource,
+                        onToggleMcxUsAnchor = viewModel::toggleVwapMcxUsAnchor,
+                        onSetMultiplier = viewModel::setVwapMultiplier,
+                        onToggleAlertCondition = viewModel::toggleVwapAlertCondition,
+                        onToggleAlertDelivery = viewModel::toggleVwapAlertDelivery,
+                        onSaveAssetPreset = viewModel::saveVwapPresetForCurrentAssetGroup,
+                        onApplyAssetPreset = viewModel::applyVwapPresetForAssetGroup,
+                        onTradeSignal = viewModel::prefillTradeFromVwapSignal,
+                        onTradeWallPlan = viewModel::prefillTradeFromWallPlan,
+                        onOpenScanner = viewModel::openVwapScanner,
+                        onReset = viewModel::resetVwapBandsDefaults
+                    )
+                }
+            }
+
+            if (state.vwapScannerState.isOpen) {
+                VwapWatchlistScannerSheet(
+                    state = state.vwapScannerState,
+                    onDismiss = viewModel::closeVwapScanner,
+                    onRefresh = viewModel::refreshVwapScanner,
+                    onSelectGroup = viewModel::setVwapScannerFilter,
+                    onOpenSymbol = viewModel::selectSymbol
                 )
             }
 
@@ -1261,6 +1309,7 @@ fun ChartScreen(
                                     liquidityProfiler = state.liquidityDeltaProfiler,
                                     oteEvaluation = if (state.overlays.oteFib) state.oteFibEvaluation else null,
                                     sdZoneBoxes = sdZoneBoxes,
+                                    vwapBandsConfig = state.vwapBandsConfig,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(520.dp)
@@ -1305,6 +1354,8 @@ fun ChartScreen(
                                         onMoveAlertLine = viewModel::moveAlertLine,
                                         onMovePositionRiskLine = viewModel::movePositionRiskLine,
                                         onMoveDraftRiskLine = viewModel::moveDraftRiskLine,
+                                        vwapBandsConfig = state.vwapBandsConfig,
+                                        vwapWallConfluence = state.vwapWallConfluence,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(if (showLower) 380.dp else 500.dp)
@@ -1736,6 +1787,7 @@ private fun isOverlayOn(o: ChartOverlays, key: OverlayKey): Boolean = when (key)
     OverlayKey.LIQUIDITY_DELTA_PROFILER -> o.liquidityDeltaProfiler
     OverlayKey.OTE_FIB -> o.oteFib
     OverlayKey.RANGE_2_6 -> o.range26
+    OverlayKey.VWAP_PRO_BANDS -> o.vwapProBands
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1832,6 +1884,9 @@ private fun LegendRow(palette: ChartPalette) {
         LegendDot("EMA50", palette.violet)
         LegendDot("EMA200", palette.text)
         LegendDot("VWAP ±1/2/3σ", palette.primary)
+        LegendDot("±1 SD", Color(0xFF00897B))
+        LegendDot("±2 SD", Color(0xFFE53935))
+        LegendDot("±3 SD", Color(0xFFAB47BC))
         LegendDot("FVG", palette.violet)
         LegendDot("★ Institutional", palette.amber)
     }
@@ -2358,7 +2413,11 @@ private fun VolumeFlowPanel(a: ChartAnalysis) {
             KeyValue("Value area (70%)", "${f2(vp.valueAreaLow)} – ${f2(vp.valueAreaHigh)}")
         }
         KeyValue("ATR 7 / ATR 14", "${f2(a.atr7.lastOrNull())} / ${f2(a.atr14.lastOrNull())}")
-        a.vwap.lastOrNull()?.let { v ->
+        a.vwapPro.lastVwap?.let { v ->
+            val modeTag = if (a.vwapPro.isPercentageFallback) " (Fixed %)" else ""
+            KeyValue("VWAP Pro$modeTag", "${f2(v.vwap)} • ${a.vwapPro.currentRegime.shortLabel} • ${a.vwapPro.anchorLabel}")
+            KeyValue("±1 SD / ±2 SD / ±3 SD", "${f2(v.lower(1.0))}–${f2(v.upper(1.0))} | ${f2(v.lower(2.0))}–${f2(v.upper(2.0))} | ${f2(v.lower(3.0))}–${f2(v.upper(3.0))}")
+        } ?: a.vwap.lastOrNull()?.let { v ->
             KeyValue("VWAP ±1σ / ±2σ", "${f2(v.vwap)} • ${f2(v.lower(1.0))}–${f2(v.upper(1.0))} • ${f2(v.lower(2.0))}–${f2(v.upper(2.0))}")
         }
     }

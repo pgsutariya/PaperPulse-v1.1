@@ -138,43 +138,61 @@ data class DonchianPoint(val upper: Double, val lower: Double) {
 
 object AdvancedIndicators {
 
-    /** Session-anchored VWAP with volume-weighted standard-deviation bands (1σ/2σ/3σ). */
+    /**
+     * Session-anchored VWAP with volume-weighted standard-deviation bands (1σ/2σ/3σ).
+     *
+     * Uses West's / Welford's online weighted mean & variance algorithm (`M2`) to prevent
+     * IEEE 754 catastrophic cancellation on high-priced symbols (NIFTY, SENSEX, GOLD, BTC).
+     */
     fun vwapWithBands(
         candles: List<Candle>,
         segment: MarketSegment?,
-        resetEachSession: Boolean = true
+        resetEachSession: Boolean = true,
+        useOhlc4: Boolean = false
     ): List<VwapPoint?> {
         if (candles.isEmpty()) return emptyList()
         val out = MutableList<VwapPoint?>(candles.size) { null }
         var day = Long.MIN_VALUE
         var cumV = 0.0
-        var cumPv = 0.0
-        var cumP2v = 0.0
+        var meanV = 0.0
+        var m2V = 0.0
         var count = 0
-        var cumTp = 0.0
-        var cumTp2 = 0.0
+        var meanEq = 0.0
+        var m2Eq = 0.0
         for (i in candles.indices) {
             val c = candles[i]
             val key = if (resetEachSession) SessionCalendar.sessionDayKey(c.timestamp.toEpochMilli(), segment) else 0L
             if (key != day) {
                 day = key
-                cumV = 0.0; cumPv = 0.0; cumP2v = 0.0; count = 0; cumTp = 0.0; cumTp2 = 0.0
+                cumV = 0.0; meanV = 0.0; m2V = 0.0
+                count = 0; meanEq = 0.0; m2Eq = 0.0
             }
-            val tp = (c.high + c.low + c.close) / 3.0
-            val v = c.volume.coerceAtLeast(0.0)
-            cumV += v
-            cumPv += tp * v
-            cumP2v += tp * tp * v
-            count++
-            cumTp += tp
-            cumTp2 += tp * tp
-            out[i] = if (cumV > 0.0) {
-                val vw = cumPv / cumV
-                val variance = (cumP2v / cumV - vw * vw).coerceAtLeast(0.0)
-                VwapPoint(vw, sqrt(variance))
+            val price = if (useOhlc4) {
+                (c.open + c.high + c.low + c.close) / 4.0
             } else {
-                val mean = cumTp / count
-                VwapPoint(mean, sqrt((cumTp2 / count - mean * mean).coerceAtLeast(0.0)))
+                (c.high + c.low + c.close) / 3.0
+            }
+            val v = c.volume.coerceAtLeast(0.0)
+            if (v > 0.0) {
+                val prevCumV = cumV
+                cumV += v
+                val delta = price - meanV
+                meanV += (v / cumV) * delta
+                val delta2 = price - meanV
+                m2V += v * delta * delta2
+                if (prevCumV == 0.0 && m2V < 0.0) m2V = 0.0
+            }
+            count++
+            val dEq = price - meanEq
+            meanEq += dEq / count
+            m2Eq += dEq * (price - meanEq)
+
+            out[i] = if (cumV > 0.0) {
+                val variance = (m2V / cumV).coerceAtLeast(0.0)
+                VwapPoint(meanV, sqrt(variance))
+            } else {
+                val variance = if (count > 0) (m2Eq / count).coerceAtLeast(0.0) else 0.0
+                VwapPoint(meanEq, sqrt(variance))
             }
         }
         return out

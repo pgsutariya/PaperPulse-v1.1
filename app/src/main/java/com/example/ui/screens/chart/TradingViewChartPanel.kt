@@ -28,12 +28,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.analysis.ChartAnalysis
 import com.example.domain.analysis.EmaCrossSetup
+import com.example.domain.analysis.VwapBandsConfig
 import com.example.domain.chart.CamarillaLevels
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.FibonacciLevels
 import com.example.domain.chart.LiquidityDeltaProfilerResult
 import com.example.domain.chart.TrendikaterrTtcResult
 import com.example.domain.pattern.OteFibonacciEvaluation
+import com.example.domain.scripting.LipiPlotSeries
 
 @Composable
 fun TradingViewChartPanel(
@@ -61,7 +63,8 @@ fun TradingViewChartPanel(
     engineeredLiquidity: EngineeredLiquidityOverlay? = null,
     trendikaterrTtc: TrendikaterrTtcResult? = null,
     liquidityProfiler: LiquidityDeltaProfilerResult? = null,
-    oteEvaluation: OteFibonacciEvaluation? = null
+    oteEvaluation: OteFibonacciEvaluation? = null,
+    vwapBandsConfig: VwapBandsConfig = VwapBandsConfig()
 ) {
     var fitNonce by remember { mutableIntStateOf(0) }
     // One bridge for the panel's lifetime, not one per symbol: a new symbol is new data pushed into
@@ -77,8 +80,8 @@ fun TradingViewChartPanel(
         TvChartStyle.AREA -> LightweightChartStyle.AREA
         TvChartStyle.CANDLES, TvChartStyle.HEIKIN_ASHI -> LightweightChartStyle.CANDLES
     }
-    val mappedTradeLines = remember(tradeOverlayLines) {
-        tradeOverlayLines.map { tl ->
+    val mappedTradeLines = remember(tradeOverlayLines, overlays.vwapProBands, vwapBandsConfig.showSignals, analysis.vwapPro.latestSignal) {
+        val base = tradeOverlayLines.map { tl ->
             GoChartTradeLine(
                 price = tl.price,
                 label = tl.label,
@@ -86,6 +89,42 @@ fun TradingViewChartPanel(
                 dashed = tl.dashed,
                 lineWidth = 1.6
             )
+        }
+        val sig = analysis.vwapPro.latestSignal
+        if (overlays.vwapProBands && vwapBandsConfig.showSignals && sig != null) {
+            base + listOf(
+                GoChartTradeLine(sig.stopLoss, "${sig.kind.chartTag} SL", "#EF5350", dashed = true, lineWidth = 1.3),
+                GoChartTradeLine(sig.target1, "${sig.kind.chartTag} T1", "#26A69A", dashed = true, lineWidth = 1.3),
+                GoChartTradeLine(sig.target2, "${sig.kind.chartTag} T2", "#00E676", dashed = true, lineWidth = 1.2)
+            )
+        } else base
+    }
+    val vwapLipiOverlays = remember(overlays.vwapProBands, vwapBandsConfig, analysis.vwapPro) {
+        if (!overlays.vwapProBands || !analysis.vwapPro.hasData) {
+            emptyList()
+        } else {
+            val pro = analysis.vwapPro
+            buildList {
+                add(LipiPlotSeries(if (pro.isPercentageFallback) "VWAP%" else "VWAP Pro", "#2962FF", pro.sessionBands.map { it?.vwap }, true))
+                if (vwapBandsConfig.showBand1) {
+                    add(LipiPlotSeries("+1 SD", "#00897B", pro.sessionBands.map { it?.upper(vwapBandsConfig.mult1) }, true))
+                    add(LipiPlotSeries("-1 SD", "#00897B", pro.sessionBands.map { it?.lower(vwapBandsConfig.mult1) }, true))
+                }
+                if (vwapBandsConfig.showBand2) {
+                    add(LipiPlotSeries("+2 SD", "#E53935", pro.sessionBands.map { it?.upper(vwapBandsConfig.mult2) }, true))
+                    add(LipiPlotSeries("-2 SD", "#E53935", pro.sessionBands.map { it?.lower(vwapBandsConfig.mult2) }, true))
+                }
+                if (vwapBandsConfig.showBand3) {
+                    add(LipiPlotSeries("+3 SD", "#AB47BC", pro.sessionBands.map { it?.upper(vwapBandsConfig.mult3) }, true))
+                    add(LipiPlotSeries("-3 SD", "#AB47BC", pro.sessionBands.map { it?.lower(vwapBandsConfig.mult3) }, true))
+                }
+                if (vwapBandsConfig.showWeekly && pro.weeklyBands.any { it != null }) {
+                    add(LipiPlotSeries("Weekly VWAP", "#FF6D00", pro.weeklyBands, true))
+                }
+                if (vwapBandsConfig.showMcxUsAnchor && pro.eventAnchorBands.any { it != null }) {
+                    add(LipiPlotSeries("MCX US 17:00", "#E040FB", pro.eventAnchorBands.map { it?.vwap }, true))
+                }
+            }
         }
     }
     val mappedAlertLines = remember(priceAlertLines) {
@@ -228,6 +267,7 @@ fun TradingViewChartPanel(
                 trendikaterrTtc = if (overlays.trendikaterrTtc) trendikaterrTtc else null,
                 liquidityProfiler = if (overlays.liquidityDeltaProfiler) liquidityProfiler else null,
                 oteEvaluation = if (overlays.oteFib) oteEvaluation else null,
+                lipiOverlays = vwapLipiOverlays,
                 chartStyle = seriesStyle,
                 heikinAshi = chartStyle == TvChartStyle.HEIKIN_ASHI,
                 logScale = logScale,

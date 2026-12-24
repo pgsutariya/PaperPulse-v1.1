@@ -267,6 +267,8 @@ fun OptionChainLadderTab(
                             maxCallOi = maxCallOi,
                             maxPutOi = maxPutOi,
                             openingToken = state.openingToken,
+                            wallStrike = state.vwapWallStrike,
+                            wallVerdict = state.vwapWallVerdict,
                             onTapLeg = onTapLeg,
                             onAddLegToBuilder = onAddLegToBuilder
                         )
@@ -522,6 +524,8 @@ private fun OptionChainStrikeRow(
     maxCallOi: Long,
     maxPutOi: Long,
     openingToken: String?,
+    wallStrike: Double?,
+    wallVerdict: com.example.domain.analysis.VwapWallVerdict?,
     onTapLeg: (OptionLegQuote) -> Unit,
     onAddLegToBuilder: (OptionLegQuote, OrderSide) -> Unit
 ) {
@@ -529,14 +533,25 @@ private fun OptionChainStrikeRow(
     val callItm = row.strikePrice < spotPrice
     val putItm = row.strikePrice > spotPrice
     val strikePcr = OptionsAnalyticsCalculator.strikePcr(row)
+    val isVwapWall = wallStrike != null &&
+        wallVerdict != null &&
+        wallVerdict != com.example.domain.analysis.VwapWallVerdict.NEUTRAL &&
+        kotlin.math.abs(row.strikePrice.toDouble() - wallStrike) < 0.01
+    val wallAccent = when (wallVerdict) {
+        com.example.domain.analysis.VwapWallVerdict.UNWINDING_SQUEEZE -> Color(0xFF00E5FF)
+        com.example.domain.analysis.VwapWallVerdict.IV_PANIC_VETO -> tradingColors.bearish
+        else -> tradingColors.amber
+    }
 
     val callBg = when {
         row.isAtm -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+        isVwapWall -> wallAccent.copy(alpha = 0.14f)
         callItm -> tradingColors.bullish.copy(alpha = 0.08f)
         else -> Color.Transparent
     }
     val putBg = when {
         row.isAtm -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+        isVwapWall -> wallAccent.copy(alpha = 0.14f)
         putItm -> tradingColors.bearish.copy(alpha = 0.08f)
         else -> Color.Transparent
     }
@@ -544,7 +559,13 @@ private fun OptionChainStrikeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (row.isAtm) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.14f) else Color.Transparent),
+            .background(
+                when {
+                    row.isAtm -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.14f)
+                    isVwapWall -> wallAccent.copy(alpha = 0.10f)
+                    else -> Color.Transparent
+                }
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         OptionLegCell(
@@ -568,8 +589,16 @@ private fun OptionChainStrikeRow(
         ) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = if (row.isAtm) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
-                border = if (row.isAtm) null else BorderStroke(0.5.dp, tradingColors.border)
+                color = when {
+                    row.isAtm -> MaterialTheme.colorScheme.primary
+                    isVwapWall -> wallAccent.copy(alpha = 0.20f)
+                    else -> MaterialTheme.colorScheme.surfaceContainer
+                },
+                border = when {
+                    row.isAtm -> null
+                    isVwapWall -> BorderStroke(1.2.dp, wallAccent)
+                    else -> BorderStroke(0.5.dp, tradingColors.border)
+                }
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -602,6 +631,21 @@ private fun OptionChainStrikeRow(
                             fontSize = 8.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                    if (isVwapWall) {
+                        val badgeLabel = when (wallVerdict) {
+                            com.example.domain.analysis.VwapWallVerdict.UNWINDING_SQUEEZE -> "SQZ WALL"
+                            com.example.domain.analysis.VwapWallVerdict.IV_PANIC_VETO -> "IV VETO"
+                            else -> "±2SD WALL"
+                        }
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 7.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (row.isAtm) MaterialTheme.colorScheme.onPrimary else wallAccent,
+                            modifier = Modifier.testTag("oc_vwap_wall_badge_${row.strikePrice.toInt()}")
                         )
                     }
                 }

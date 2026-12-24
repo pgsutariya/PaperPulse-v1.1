@@ -45,6 +45,8 @@ import com.example.domain.analysis.EmaCrossSetup
 import com.example.domain.analysis.LiquiditySide
 import com.example.domain.analysis.LiquidityStatus
 import com.example.domain.analysis.SetupState
+import com.example.domain.analysis.VwapBandsConfig
+import com.example.domain.analysis.VwapSignalKind
 import com.example.domain.analysis.ZoneKind
 import com.example.domain.chart.CamarillaLevels
 import com.example.domain.chart.EngineeredLiquidityOverlay
@@ -259,7 +261,9 @@ fun PriceChartCanvas(
     tickSize: Double = 0.05,
     onMoveAlertLine: (alertId: String, newPrice: Double) -> Unit = { _, _ -> },
     onMovePositionRiskLine: (isSl: Boolean, newPrice: Double) -> Unit = { _, _ -> },
-    onMoveDraftRiskLine: (isSl: Boolean, newPrice: Double) -> Unit = { _, _ -> }
+    onMoveDraftRiskLine: (isSl: Boolean, newPrice: Double) -> Unit = { _, _ -> },
+    vwapBandsConfig: VwapBandsConfig = VwapBandsConfig(),
+    vwapWallConfluence: com.example.domain.analysis.VwapWallConfluenceResult? = null
 ) {
     val tm = rememberTextMeasurer()
     var crosshairIndex by remember(analysis.candles.size, measureMode) { mutableStateOf<Int?>(null) }
@@ -310,6 +314,16 @@ fun PriceChartCanvas(
     } else {
         remember { mutableStateOf(1f) }
     }
+    val vwapEnvelopeBands = if (overlays.vwapProBands && analysis.vwapPro.hasData) {
+        analysis.vwapPro.sessionBands
+    } else {
+        analysis.vwap
+    }
+    val vwapEnvelopeMotion = rememberVwapEnvelopeMotionState(
+        seriesKey = "$symbol|${analysis.timeframe.name}",
+        bands = vwapEnvelopeBands,
+        enabled = overlays.vwapProBands || overlays.vwapBands
+    )
 
     val interactiveModifier = modifier
         .pointerInput(measureMode) {
@@ -944,10 +958,171 @@ fun PriceChartCanvas(
             drawPath(seriesPath(analysis.vwap.map { it?.vwap }, window, xOf, yOf), palette.primary, style = Stroke(1.8f))
         }
         if (overlays.vwapBands) {
-            listOf(1.0 to 0.55f, 2.0 to 0.4f, 3.0 to 0.25f).forEach { (m, a) ->
-                val dash = Stroke(1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)))
-                drawPath(seriesPath(analysis.vwap.map { it?.upper(m) }, window, xOf, yOf), palette.primary.copy(alpha = a), style = dash)
-                drawPath(seriesPath(analysis.vwap.map { it?.lower(m) }, window, xOf, yOf), palette.primary.copy(alpha = a), style = dash)
+            drawAnimatedVwapEnvelopeBands(
+                bands = analysis.vwap,
+                window = window,
+                config = VwapBandsConfig(showBand1 = true, showBand2 = true, showBand3 = true),
+                motion = vwapEnvelopeMotion,
+                xOf = xOf,
+                yOf = yOf,
+                band1Color = palette.primary.copy(alpha = 0.72f),
+                band2Color = palette.primary.copy(alpha = 0.56f),
+                band3Color = palette.primary.copy(alpha = 0.40f)
+            )
+        }
+
+        // Multi-Asset VWAP Bands Pro (±1/2/3 SD + Weekly + MCX 17:00 US Anchor + Signals)
+        val vwapPro = analysis.vwapPro
+        if (overlays.vwapProBands && vwapPro.hasData) {
+            val vwapBlue = Color(0xFF2962FF)
+            val band1Teal = Color(0xFF00897B)
+            val band2Red = Color(0xFFE53935)
+            val band3Purple = Color(0xFFAB47BC)
+            val weeklyOrange = Color(0xFFFF6D00)
+            val mcxUsMagenta = Color(0xFFE040FB)
+            val dashWeekly = Stroke(1.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f)))
+
+            // Animated standard-deviation envelopes (spring morph + breathing glow on volatility expansion)
+            drawAnimatedVwapEnvelopeBands(
+                bands = vwapPro.sessionBands,
+                window = window,
+                config = vwapBandsConfig,
+                motion = vwapEnvelopeMotion,
+                xOf = xOf,
+                yOf = yOf,
+                band1Color = band1Teal,
+                band2Color = band2Red,
+                band3Color = band3Purple
+            )
+            // Central VWAP drawn on top of bands
+            drawPath(seriesPath(vwapPro.sessionBands.map { it?.vwap }, window, xOf, yOf), vwapBlue, style = Stroke(2.2f))
+
+            if (vwapBandsConfig.showWeekly && vwapPro.weeklyBands.any { it != null }) {
+                drawPath(seriesPath(vwapPro.weeklyBands, window, xOf, yOf), weeklyOrange.copy(alpha = 0.9f), style = dashWeekly)
+            }
+            if (vwapBandsConfig.showMcxUsAnchor && vwapPro.eventAnchorBands.any { it != null }) {
+                drawPath(seriesPath(vwapPro.eventAnchorBands.map { it?.vwap }, window, xOf, yOf), mcxUsMagenta.copy(alpha = 0.92f), style = Stroke(1.8f))
+            }
+
+            // Right-axis live VWAP pill
+            vwapPro.lastVwap?.let { now ->
+                val vy = yOf(now.vwap).coerceIn(topHudH + 6f, plotBottom - 6f)
+                val tag = if (vwapPro.isPercentageFallback) "VWAP%" else "VWAP"
+                drawAxisPricePill(tm, chartW, axisW, vy, "$tag ${fmtPrice(now.vwap)}", vwapBlue, Color.White)
+            }
+
+            // Subtle SL / T1 / T2 reference lines for the latest signal if inside window
+            vwapPro.latestSignal?.takeIf { vwapBandsConfig.showSignals && it.index in window.start until window.end }?.let { sig ->
+                val slY = yOf(sig.stopLoss).coerceIn(topHudH + 4f, plotBottom - 4f)
+                val t1Y = yOf(sig.target1).coerceIn(topHudH + 4f, plotBottom - 4f)
+                val startX = xOf(sig.index)
+                drawLine(
+                    color = palette.bear.copy(alpha = 0.65f),
+                    start = Offset(startX, slY),
+                    end = Offset(chartW, slY),
+                    strokeWidth = 1.1f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f))
+                )
+                drawLine(
+                    color = palette.bull.copy(alpha = 0.65f),
+                    start = Offset(startX, t1Y),
+                    end = Offset(chartW, t1Y),
+                    strokeWidth = 1.1f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f))
+                )
+            }
+
+            // Signal markers plotted directly on signal candles
+            if (vwapBandsConfig.showSignals) {
+                vwapPro.signals
+                    .filter { it.index in window.start until window.end }
+                    .takeLast(14)
+                    .forEach { sig ->
+                        val mx = xOf(sig.index)
+                        val my = yOf(sig.price).coerceIn(topHudH + 14f, plotBottom - 16f)
+                        val isLong = sig.kind.isLong
+                        val pillColor = when (sig.kind) {
+                            VwapSignalKind.PULLBACK_BUY -> Color(0xFF00C853)
+                            VwapSignalKind.PULLBACK_SELL -> Color(0xFFD50000)
+                            VwapSignalKind.FADE_LONG -> Color(0xFF00E676)
+                            VwapSignalKind.FADE_SHORT -> Color(0xFFFF1744)
+                            VwapSignalKind.SQUEEZE_LONG -> Color(0xFF00E5FF)
+                            VwapSignalKind.SQUEEZE_SHORT -> Color(0xFFE040FB)
+                        }
+                        val arrow = if (isLong) "▲ " else "▼ "
+                        val pillText = arrow + sig.kind.chartTag
+                        val pillW = (pillText.length * 5.3f + 8f).coerceIn(32f, 58f)
+                        val pillX = (mx - pillW / 2f).coerceIn(2f, (chartW - pillW - 2f).coerceAtLeast(2f))
+                        val pillY = if (isLong) {
+                            (my + 6f).coerceAtMost(plotBottom - 15f)
+                        } else {
+                            (my - 20f).coerceAtLeast(topHudH + 2f)
+                        }
+                        drawCircle(pillColor, radius = 3.5f, center = Offset(mx, my))
+                        drawRoundRect(
+                            color = pillColor.copy(alpha = 0.94f),
+                            topLeft = Offset(pillX, pillY),
+                            size = Size(pillW, 14f),
+                            cornerRadius = CornerRadius(4f, 4f)
+                        )
+                        val textCol = if (sig.kind == VwapSignalKind.PULLBACK_SELL || sig.kind == VwapSignalKind.FADE_SHORT) {
+                            Color.White
+                        } else {
+                            Color.Black
+                        }
+                        safeText(tm, pillText, pillX + 3f, pillY + 1f, textCol, sizeSp = 8, bold = true)
+                    }
+            }
+
+            // Live OI/GEX ±2 SD Wall Confluence line + SQZ↑/SQZ↓ or WALL marker
+            vwapWallConfluence?.takeIf {
+                vwapBandsConfig.showSignals &&
+                    it.verdict != com.example.domain.analysis.VwapWallVerdict.NEUTRAL &&
+                    analysis.candles.isNotEmpty()
+            }?.let { wall ->
+                val isSqueeze = wall.verdict == com.example.domain.analysis.VwapWallVerdict.UNWINDING_SQUEEZE
+                val isVeto = wall.verdict == com.example.domain.analysis.VwapWallVerdict.IV_PANIC_VETO
+                val wallCol = when {
+                    isSqueeze -> Color(0xFF00E5FF)
+                    isVeto -> Color(0xFFFF5252)
+                    else -> Color(0xFFFFD54F)
+                }
+                wall.nearestWallStrike?.let { strike ->
+                    val wy = yOf(strike)
+                    if (wy in topHudH..plotBottom) {
+                        drawLine(
+                            color = wallCol.copy(alpha = 0.72f),
+                            start = Offset(0f, wy),
+                            end = Offset(chartW, wy),
+                            strokeWidth = 1.4f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))
+                        )
+                        drawAxisPricePill(tm, chartW, axisW, wy, "W ${fmtPrice(strike)}", wallCol, Color.Black)
+                    }
+                }
+                val lastIdx = analysis.candles.lastIndex
+                if (lastIdx in window.start until window.end) {
+                    val isLongPlan = wall.executionPlan?.isLongDirection ?: true
+                    val tag = when {
+                        isSqueeze && isLongPlan -> "▲ SQZ↑"
+                        isSqueeze -> "▼ SQZ↓"
+                        isVeto -> "⚠ IV VETO"
+                        isLongPlan -> "◆ WALL↑"
+                        else -> "◆ WALL↓"
+                    }
+                    val lx = xOf(lastIdx)
+                    val ly = yOf(analysis.candles[lastIdx].close).coerceIn(topHudH + 18f, plotBottom - 20f)
+                    val pw = (tag.length * 5.6f + 10f).coerceIn(44f, 68f)
+                    val px = (lx - pw).coerceIn(2f, (chartW - pw - 2f).coerceAtLeast(2f))
+                    val py = if (isLongPlan) (ly + 22f).coerceAtMost(plotBottom - 16f) else (ly - 36f).coerceAtLeast(topHudH + 2f)
+                    drawRoundRect(
+                        color = wallCol.copy(alpha = 0.95f),
+                        topLeft = Offset(px, py),
+                        size = Size(pw, 15f),
+                        cornerRadius = CornerRadius(4f, 4f)
+                    )
+                    safeText(tm, tag, px + 4f, py + 1.5f, Color.Black, sizeSp = 8, bold = true)
+                }
             }
         }
 
