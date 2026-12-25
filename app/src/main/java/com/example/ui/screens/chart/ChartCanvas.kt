@@ -817,6 +817,24 @@ fun PriceChartCanvas(
             hLine(yOf(vp.valueAreaLow), 0f, chartW, palette.amber.copy(alpha = 0.5f), 1f, dashed = true)
         }
 
+        // Session Volume Profile (TradingView SVP: per-session Up/Down split, POC, devPOC, 70% VAH/VAL)
+        if (overlays.sessionVolumeProfile && window.end > window.start && analysis.sessionVp.hasData) {
+            drawSessionVolumeProfile(
+                snapshot = analysis.sessionVp,
+                visibleRange = window.start..(window.end - 1),
+                chartW = chartW,
+                topY = topHudH,
+                bottomY = plotBottom,
+                xOf = xOf,
+                yOf = yOf,
+                tm = tm,
+                bullColor = palette.bull,
+                bearColor = palette.bear,
+                pocColor = palette.amber,
+                vahColor = palette.cyan
+            )
+        }
+
         // SMC zones: order blocks, supply/demand bases, FVGs
         if (overlays.smcZones) {
             analysis.smc.zones
@@ -1267,6 +1285,149 @@ fun PriceChartCanvas(
                         bold = true
                     )
                 }
+        }
+
+        // Volume Footprint & Delta (TradingView Bid×Ask ladder, 300% diagonal imbalances, CVD footer strip)
+        if (window.end > window.start) {
+            val tvVisRange = window.start..(window.end - 1)
+            if (overlays.volumeFootprintDelta && analysis.tvFootprint.hasData) {
+                drawVolumeFootprintDelta(
+                    snapshot = analysis.tvFootprint,
+                    visibleRange = tvVisRange,
+                    barStepPx = barW,
+                    chartW = chartW,
+                    topY = topHudH,
+                    bottomY = plotBottom,
+                    xOf = xOf,
+                    yOf = yOf,
+                    tm = tm,
+                    bullColor = palette.bull,
+                    bearColor = palette.bear,
+                    pocColor = palette.amber
+                )
+            }
+            if (overlays.trendTargetRibbon && analysis.tvTop5.trendRibbon.hasData) {
+                drawTrendTargetRibbon(
+                    snapshot = analysis.tvTop5.trendRibbon,
+                    visibleRange = tvVisRange,
+                    chartW = chartW,
+                    topY = topHudH,
+                    bottomY = plotBottom,
+                    xOf = xOf,
+                    yOf = yOf,
+                    tm = tm,
+                    bullColor = palette.bull,
+                    bearColor = palette.bear
+                )
+            }
+            if (overlays.selfAwareTrend && analysis.tvTop5.selfAwareTrend.hasData) {
+                drawSelfAwareTrend(
+                    snapshot = analysis.tvTop5.selfAwareTrend,
+                    visibleRange = tvVisRange,
+                    chartW = chartW,
+                    topY = topHudH,
+                    bottomY = plotBottom,
+                    xOf = xOf,
+                    yOf = yOf,
+                    tm = tm,
+                    bullColor = palette.bull,
+                    bearColor = palette.bear
+                )
+            }
+            if (overlays.halfTrendEngine && analysis.tvTop5.halfTrend.hasData) {
+                drawHalfTrendEngine(
+                    snapshot = analysis.tvTop5.halfTrend,
+                    visibleRange = tvVisRange,
+                    chartW = chartW,
+                    topY = topHudH,
+                    bottomY = plotBottom,
+                    xOf = xOf,
+                    yOf = yOf,
+                    tm = tm,
+                    bullColor = palette.bull,
+                    bearColor = palette.bear
+                )
+            }
+            if (overlays.luxyUtGodMode && analysis.tvTop5.luxyUt.hasData) {
+                drawLuxyUtGodMode(
+                    snapshot = analysis.tvTop5.luxyUt,
+                    visibleRange = tvVisRange,
+                    chartW = chartW,
+                    topY = topHudH,
+                    bottomY = plotBottom,
+                    xOf = xOf,
+                    yOf = yOf,
+                    tm = tm,
+                    bullColor = palette.bull,
+                    bearColor = palette.bear
+                )
+            }
+            if (overlays.precisionSniper && analysis.tvTop5.precisionSniper.hasData) {
+                drawPrecisionSniper(
+                    snapshot = analysis.tvTop5.precisionSniper,
+                    visibleRange = tvVisRange,
+                    chartW = chartW,
+                    topY = topHudH,
+                    bottomY = plotBottom,
+                    xOf = xOf,
+                    yOf = yOf,
+                    tm = tm
+                )
+            }
+            if (overlays.fvgIfvgPro && analysis.refinedShorts.fvgs.isNotEmpty()) {
+                drawRefinedFvgIfvg(
+                    snapshot = analysis.refinedShorts,
+                    visibleRange = tvVisRange,
+                    chartW = chartW,
+                    topY = topHudH,
+                    bottomY = plotBottom,
+                    xOf = xOf,
+                    yOf = yOf,
+                    tm = tm
+                )
+            }
+            if (overlays.liquiditySweepPro) {
+                drawAnti5050Sweeps(
+                    snapshot = analysis.refinedShorts,
+                    visibleRange = tvVisRange,
+                    chartW = chartW,
+                    topY = topHudH,
+                    bottomY = plotBottom,
+                    xOf = xOf,
+                    yOf = yOf,
+                    tm = tm,
+                    bullColor = palette.bull,
+                    bearColor = palette.bear
+                )
+            }
+            if (overlays.fiveEmaReversal) {
+                drawFiveEmaReversal(
+                    snapshot = analysis.refinedShorts,
+                    visibleRange = tvVisRange,
+                    chartW = chartW,
+                    topY = topHudH,
+                    bottomY = plotBottom,
+                    xOf = xOf,
+                    yOf = yOf,
+                    tm = tm,
+                    bullColor = palette.bull,
+                    bearColor = palette.bear
+                )
+            }
+            if (overlays.insideBarPro && analysis.refinedShorts.insideBars.isNotEmpty()) {
+                drawInsideBarPro(
+                    snapshot = analysis.refinedShorts,
+                    visibleRange = tvVisRange,
+                    chartW = chartW,
+                    topY = topHudH,
+                    bottomY = plotBottom,
+                    xOf = xOf,
+                    yOf = yOf,
+                    tm = tm,
+                    bullColor = palette.bull,
+                    bearColor = palette.bear
+                )
+            }
         }
 
         // Pradip-Universal Auto-Adaptive Liquidity Delta + HTF Overlay v6

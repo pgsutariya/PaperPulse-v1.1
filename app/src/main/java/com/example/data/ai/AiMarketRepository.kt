@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.ai.AiStrategyCoachPersona
@@ -78,7 +79,10 @@ interface AiMarketRepository {
     val activeConfig: StateFlow<AiProviderConfig>
     val connectionStatus: StateFlow<AiConnectionStatus>
 
-    suspend fun autoConnectAndFetchModels(overrideConfig: AiProviderConfig? = null): AiConnectionStatus
+    suspend fun autoConnectAndFetchModels(
+        overrideConfig: AiProviderConfig? = null,
+        isBackgroundAutoConnect: Boolean = false
+    ): AiConnectionStatus
 
     fun switchActiveProvider(provider: AiProvider): AiProviderConfig
 
@@ -369,7 +373,10 @@ class FirebaseAiMarketRepository @Inject constructor(
         return next
     }
 
-    override suspend fun autoConnectAndFetchModels(overrideConfig: AiProviderConfig?): AiConnectionStatus =
+    override suspend fun autoConnectAndFetchModels(
+        overrideConfig: AiProviderConfig?,
+        isBackgroundAutoConnect: Boolean
+    ): AiConnectionStatus =
         connectMutex.withLock {
             val cfg = overrideConfig ?: aiConfigStore.getCurrent()
             val provider = cfg.provider
@@ -387,6 +394,26 @@ class FirebaseAiMarketRepository @Inject constructor(
                 existing.activeModel == cfg.effectiveModel
             ) {
                 return@withLock existing
+            }
+
+            if (provider == AiProvider.FIREBASE_AI_LOGIC &&
+                isBackgroundAutoConnect &&
+                BuildConfig.DEBUG &&
+                !hasAppCheckDebugToken(context, null)
+            ) {
+                Log.w(
+                    TAG,
+                    "Skipping background AI auto-connect: no verified Firebase App Check debug token available."
+                )
+                val waitingStatus = AiConnectionStatus(
+                    state = AiConnectionState.IDLE,
+                    provider = provider,
+                    activeModel = cfg.effectiveModel,
+                    availableModels = fallbackModels,
+                    message = "Waiting for Firebase App Check debug token, or switch to a direct API key in AI Settings."
+                )
+                _connectionStatus.value = waitingStatus
+                return@withLock waitingStatus
             }
 
             _connectionStatus.value = AiConnectionStatus(
@@ -470,7 +497,15 @@ class FirebaseAiMarketRepository @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "AI auto-connect failed for ${provider.name}", e)
+                if (provider == AiProvider.FIREBASE_AI_LOGIC && isAppCheckTokenError(e)) {
+                    markAppCheckTokenRejected(context)
+                    Log.w(
+                        TAG,
+                        "Firebase App Check rejected AI auto-connect (${e.localizedMessage ?: "invalid token"}); cached token cleared."
+                    )
+                } else {
+                    Log.e(TAG, "AI auto-connect failed for ${provider.name}", e)
+                }
                 AiConnectionStatus(
                     state = AiConnectionState.ERROR,
                     provider = provider,

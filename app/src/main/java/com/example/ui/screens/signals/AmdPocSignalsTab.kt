@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.model.Instrument
 import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.orderflow.AmdFrvpDeltaEngine
@@ -55,6 +56,10 @@ import com.example.domain.signal.SignalStopManager
 import com.example.domain.signal.Timeframe
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.SegmentBadge
+import com.example.ui.components.SignalLifecycleMath
+import com.example.ui.components.SignalLifecycleTimingRow
+import com.example.ui.components.SignalProgressMath
+import com.example.ui.components.StopEntryTargetProgressSection
 import com.example.ui.screens.chart.SideBySideVolumeDeltaProfileChart
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceSmall
@@ -107,6 +112,7 @@ fun AmdPocSignalsTab(
     onTradeFutures: (AmdPocAnalysis) -> Unit,
     onTradeOption: (AmdPocAnalysis, strike: Int, optionType: String) -> Unit,
     modifier: Modifier = Modifier,
+    quotesBySymbol: Map<String, Instrument> = emptyMap(),
     contentPadding: PaddingValues = PaddingValues(bottom = 24.dp),
     headerContent: LazyListScope.() -> Unit = {}
 ) {
@@ -299,6 +305,7 @@ fun AmdPocSignalsTab(
             items(visibleItems, key = { "${it.analysis.symbol}_${it.timeframe.name}" }) { item ->
                 AmdPocSignalCard(
                     item = item,
+                    liveInstrument = quotesBySymbol[item.analysis.symbol.uppercase(Locale.US)],
                     onOpenChart = { onOpenChart(item.analysis.symbol, item.timeframe.name) },
                     onTradeFutures = { onTradeFutures(item.analysis) },
                     onTradeOption = { strike, optType -> onTradeOption(item.analysis, strike, optType) }
@@ -349,6 +356,7 @@ private fun SessionWindowMiniCard(
 @Composable
 private fun AmdPocSignalCard(
     item: AmdPocSignalScanItem,
+    liveInstrument: Instrument?,
     onOpenChart: () -> Unit,
     onTradeFutures: () -> Unit,
     onTradeOption: (strike: Int, optionType: String) -> Unit
@@ -489,32 +497,74 @@ private fun AmdPocSignalCard(
                 )
             }
 
-            val stopState = remember(
-                a.symbol,
-                a.entryPrice,
-                a.stopLossPrice,
-                a.target1Price,
-                a.target2Price,
-                a.direction,
-                a.currentPrice
-            ) {
-                val entry = a.entryPrice
-                val sl = a.stopLossPrice
-                val t1 = a.target1Price ?: a.target2Price
-                val dir = a.direction
-                if (entry != null && sl != null && t1 != null && dir != null) {
-                    SignalStopManager.evaluateMonotonic(
-                        key = "amd:${a.symbol}_${item.timeframe.name}_${dir.name}",
-                        entry = entry,
-                        currentStop = sl,
-                        initialStop = sl,
-                        target1 = t1,
-                        isLong = dir == SignalDirection.LONG,
-                        livePrice = a.currentPrice
+            val liveLtp = liveInstrument?.ltp?.toDouble()?.takeIf { it > 0.0 } ?: a.currentPrice
+            val entryPrice = a.entryPrice
+            val initialSl = a.stopLossPrice
+            val rawT1 = a.target1Price ?: a.target2Price
+            val dir = a.direction
+            val isLong = dir == SignalDirection.LONG
+            val targetLevels = remember(entryPrice, initialSl, rawT1, a.target2Price, a.target3Price, dir) {
+                if (entryPrice != null && initialSl != null && rawT1 != null && dir != null) {
+                    SignalLifecycleMath.deriveTargets(
+                        entry = entryPrice,
+                        stop = initialSl,
+                        target1 = rawT1,
+                        explicitT2 = a.target2Price,
+                        explicitT3 = a.target3Price,
+                        isLong = isLong
                     )
                 } else {
                     null
                 }
+            }
+            val stopState = remember(
+                a.symbol,
+                entryPrice,
+                initialSl,
+                targetLevels?.t1,
+                dir,
+                liveLtp
+            ) {
+                val t1 = targetLevels?.t1
+                if (entryPrice != null && initialSl != null && t1 != null && dir != null) {
+                    SignalStopManager.evaluateMonotonic(
+                        key = "amd:${a.symbol}_${item.timeframe.name}_${dir.name}",
+                        entry = entryPrice,
+                        currentStop = initialSl,
+                        initialStop = initialSl,
+                        target1 = t1,
+                        isLong = isLong,
+                        livePrice = liveLtp
+                    )
+                } else {
+                    null
+                }
+            }
+            val lifecycle = remember(stopState, targetLevels?.t3, liveLtp, isLong, a.stage) {
+                when {
+                    a.stage == AmdSetupStage.INVALIDATED_DELTA_VETO -> com.example.ui.components.SignalLifecycleState(
+                        statusLabel = "VETOED",
+                        isTriggered = false,
+                        isTrailOrCost = false,
+                        isClosed = true,
+                        closedReason = "Delta vetoed"
+                    )
+                    stopState != null && targetLevels != null -> SignalLifecycleMath.evaluateLiveState(
+                        stopState = stopState,
+                        t3 = targetLevels.t3,
+                        livePrice = liveLtp,
+                        isLong = isLong
+                    )
+                    else -> com.example.ui.components.SignalLifecycleState(
+                        statusLabel = "ARMED",
+                        isTriggered = false,
+                        isTrailOrCost = false,
+                        isClosed = false
+                    )
+                }
+            }
+            val closedAtMillis = remember(a.symbol, item.timeframe, lifecycle.isClosed) {
+                if (lifecycle.isClosed) System.currentTimeMillis() else null
             }
 
             // Levels Row
@@ -534,7 +584,37 @@ private fun AmdPocSignalCard(
                     },
                     modifier = Modifier.weight(1f)
                 )
-                LevelBadge("Target", fmtSigPrice(a.target2Price ?: a.target1Price), colors.bullish, Modifier.weight(1f))
+                LevelBadge("Target", fmtSigPrice(targetLevels?.t1 ?: a.target2Price ?: a.target1Price), colors.bullish, Modifier.weight(1f))
+            }
+
+            // Center-zero Stop — Entry — Target progress slider with T2/T3/R:R
+            if (entryPrice != null && initialSl != null && targetLevels != null && stopState != null) {
+                val currency = if (a.segment == MarketSegment.CRYPTO) "$" else "₹"
+                val progress = remember(entryPrice, stopState.effectiveStop, targetLevels.t1, liveLtp, isLong) {
+                    SignalProgressMath.compute(
+                        entry = entryPrice,
+                        stop = stopState.effectiveStop,
+                        target = targetLevels.t1,
+                        liveLtp = liveLtp,
+                        isLong = isLong
+                    )
+                }
+                StopEntryTargetProgressSection(
+                    metrics = progress,
+                    stopText = "$currency${fmtSigPrice(stopState.effectiveStop)}",
+                    entryText = "$currency${fmtSigPrice(entryPrice)}",
+                    targetText = "$currency${fmtSigPrice(targetLevels.t1)}",
+                    stopLabel = stopState.stopLabel("Stop"),
+                    entryLabel = "Entry",
+                    targetLabel = "Target",
+                    secondaryTargetsNote = SignalLifecycleMath.formatSecondaryTargetsNote(
+                        levels = targetLevels,
+                        formatPrice = { "$currency${fmtSigPrice(it)}" },
+                        originalStopText = if (stopState.hasStopMoved) "$currency${fmtSigPrice(initialSl)}" else null,
+                        extraSuffix = lifecycle.closedReason
+                    ),
+                    modifier = Modifier.testTag("amd_progress_${a.symbol}")
+                )
             }
 
             // Concise Checklist (top 2 bullets)
@@ -562,37 +642,28 @@ private fun AmdPocSignalCard(
                 }
             }
 
-            // Armed / Triggered / SL-to-cost IST timing line
+            // Armed / Triggered / SL-to-cost / Closed IST timing line + status pill
             val timingLine = remember(
                 item.armedAtMillis,
                 stopState?.triggeredAtMillis,
-                stopState?.breakEvenAtMillis
+                stopState?.breakEvenAtMillis,
+                closedAtMillis
             ) {
                 SignalStopManager.formatTimingLine(
                     armedAtMillis = item.armedAtMillis,
                     triggeredAtMillis = stopState?.triggeredAtMillis,
-                    breakEvenAtMillis = stopState?.breakEvenAtMillis
+                    breakEvenAtMillis = stopState?.breakEvenAtMillis,
+                    closedAtMillis = closedAtMillis
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Schedule,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(13.dp)
-                )
-                Text(
-                    text = timingLine,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            SignalLifecycleTimingRow(
+                timingLine = timingLine,
+                statusLabel = lifecycle.statusLabel,
+                isClosed = lifecycle.isClosed,
+                isTriggered = lifecycle.isTriggered,
+                isTrailOrCost = lifecycle.isTrailOrCost,
+                modifier = Modifier.testTag("amd_lifecycle_${a.symbol}")
+            )
 
             HorizontalDivider(color = colors.border)
 

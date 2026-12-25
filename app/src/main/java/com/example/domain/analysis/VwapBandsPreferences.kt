@@ -14,6 +14,12 @@ enum class VwapAssetGroup(val key: String, val label: String) {
     FOREX("FOREX", "Forex"),
     US("US", "US Eq");
 
+    val currencySymbol: String
+        get() = when (this) {
+            INDIA, MCX -> "₹"
+            CRYPTO, FOREX, US -> "$"
+        }
+
     companion object {
         fun fromSegment(segment: MarketSegment?, symbol: String = ""): VwapAssetGroup {
             return when (segment) {

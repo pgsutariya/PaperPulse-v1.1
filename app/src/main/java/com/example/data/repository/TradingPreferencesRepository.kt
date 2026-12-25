@@ -555,6 +555,7 @@ class TradingPreferencesRepository @Inject constructor(
             "AMD_POC",
             "SETUPS",
             "VWAP_PRO",
+            "TV_SUITE",
             "SAVED",
             "HISTORY"
         )

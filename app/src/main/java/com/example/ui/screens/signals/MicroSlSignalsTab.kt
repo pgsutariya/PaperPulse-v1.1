@@ -73,6 +73,11 @@ import com.example.domain.strategy.MicroSlMarketInput
 import com.example.domain.strategy.MicroSlSetup
 import com.example.domain.strategy.MicroSlTrade
 import com.example.domain.strategy.MicroSlTradeStatus
+import com.example.ui.components.SignalLifecycleMath
+import com.example.ui.components.SignalLifecycleStatusPill
+import com.example.ui.components.SignalLifecycleTimingRow
+import com.example.ui.components.SignalProgressMath
+import com.example.ui.components.StopEntryTargetProgressSection
 import com.example.ui.screens.strategy.MicroSlViewModel
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceMedium
@@ -432,12 +437,61 @@ private fun MslSignalSnapshotCard(input: MicroSlMarketInput) {
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                PriceGridCol("SPOT", mslFmt2(input.spot), MaterialTheme.colorScheme.onSurface)
-                PriceGridCol("EST. SL", "${mslFmt2(estSl)} pt", MaterialTheme.colorScheme.secondary)
-                PriceGridCol("EST. T1 / T2", "${mslFmt1(estT1)}/${mslFmt1(estT2)}", colors.bullish)
+            val previewSl = (input.spot - estSl).coerceAtLeast(0.0)
+            val previewT1 = input.spot + estT1
+            val previewLevels = remember(input.spot, previewSl, previewT1, estT2) {
+                SignalLifecycleMath.deriveTargets(
+                    entry = input.spot,
+                    stop = previewSl,
+                    target1 = previewT1,
+                    explicitT2 = input.spot + estT2,
+                    isLong = true
+                )
             }
-            Spacer(Modifier.height(10.dp))
+            val previewProgress = remember(input.spot, previewSl, previewLevels.t1) {
+                SignalProgressMath.compute(
+                    entry = input.spot,
+                    stop = previewSl,
+                    target = previewLevels.t1,
+                    liveLtp = input.spot,
+                    isLong = true
+                )
+            }
+            StopEntryTargetProgressSection(
+                metrics = previewProgress,
+                stopText = mslFmt2(previewSl),
+                entryText = mslFmt2(input.spot),
+                targetText = mslFmt2(previewLevels.t1),
+                stopLabel = "Est. SL",
+                entryLabel = "Spot",
+                targetLabel = "Est. T1",
+                secondaryTargetsNote = SignalLifecycleMath.formatSecondaryTargetsNote(
+                    levels = previewLevels,
+                    formatPrice = ::mslFmt2,
+                    extraSuffix = "±${mslFmt1(estSl)}pt risk"
+                ),
+                modifier = Modifier.testTag("msl_snapshot_progress_${input.symbol}")
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Preview bracket (long symmetry) · awaiting setup trigger",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                SignalLifecycleStatusPill(
+                    label = "ARMED",
+                    isClosed = false,
+                    isTriggered = false,
+                    isTrailOrCost = false
+                )
+            }
+            Spacer(Modifier.height(8.dp))
             HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
             Spacer(Modifier.height(8.dp))
             Text(
@@ -565,12 +619,69 @@ private fun MslOpenPositionCard(trade: MicroSlTrade, onForceClose: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                PriceGridCol("ENTRY", mslFmt2(trade.entrySpot), MaterialTheme.colorScheme.onSurface)
-                PriceGridCol("TARGET T2", mslFmt2(trade.activeT2), colors.bullish)
-                PriceGridCol("ACTIVE SL", mslFmt2(trade.activeSl), colors.bearish)
+            val isLongSpot = trade.direction >= 0
+            val dirSign = if (isLongSpot) 1.0 else -1.0
+            val initialSlSpot = (trade.entrySpot - dirSign * trade.slPts).coerceAtLeast(0.0)
+            val t1Spot = (trade.entrySpot + dirSign * trade.t1Pts).coerceAtLeast(0.0)
+            val levels = remember(trade.entrySpot, initialSlSpot, t1Spot, trade.activeT2, isLongSpot) {
+                SignalLifecycleMath.deriveTargets(
+                    entry = trade.entrySpot,
+                    stop = initialSlSpot,
+                    target1 = t1Spot,
+                    explicitT2 = trade.activeT2.takeIf { it > 0.0 },
+                    isLong = isLongSpot
+                )
             }
+            val liveSpot = trade.lastMarkSpot.takeIf { it > 0.0 } ?: trade.entrySpot
+            val progress = remember(trade.entrySpot, trade.activeSl, levels.t1, liveSpot, isLongSpot) {
+                SignalProgressMath.compute(
+                    entry = trade.entrySpot,
+                    stop = trade.activeSl,
+                    target = levels.t1,
+                    liveLtp = liveSpot,
+                    isLong = isLongSpot
+                )
+            }
+            val stopMoved = abs(trade.activeSl - initialSlSpot) > 0.05
+            val stopLabel = when {
+                trade.highestStage >= 2 -> "Trail SL"
+                trade.highestStage >= 1 -> "Cost SL"
+                else -> "Active SL"
+            }
+            StopEntryTargetProgressSection(
+                metrics = progress,
+                stopText = mslFmt2(trade.activeSl),
+                entryText = mslFmt2(trade.entrySpot),
+                targetText = mslFmt2(levels.t1),
+                stopLabel = stopLabel,
+                entryLabel = "Entry",
+                targetLabel = "Target",
+                secondaryTargetsNote = SignalLifecycleMath.formatSecondaryTargetsNote(
+                    levels = levels,
+                    formatPrice = ::mslFmt2,
+                    originalStopText = if (stopMoved) mslFmt2(initialSlSpot) else null
+                ),
+                modifier = Modifier.testTag("msl_open_progress_${trade.symbol}")
+            )
             Spacer(Modifier.height(8.dp))
+            val timingParts = buildList {
+                if (trade.entryTime.isNotBlank()) add("Armed ${trade.entryTime}")
+                if (trade.t1ExitTime.isNotBlank()) add("T1 ${trade.t1ExitTime}")
+                if (trade.lastCheckTime.isNotBlank()) add("Check ${trade.lastCheckTime}")
+            }.joinToString(" · ").ifBlank { "Live position active" }
+            val statusLabel = when {
+                trade.highestStage >= 2 -> "T1 · TRAIL"
+                trade.highestStage >= 1 -> "SL AT COST"
+                else -> "TRIGGERED"
+            }
+            SignalLifecycleTimingRow(
+                timingLine = timingParts,
+                statusLabel = statusLabel,
+                isClosed = false,
+                isTriggered = true,
+                isTrailOrCost = trade.highestStage >= 1
+            )
+            Spacer(Modifier.height(6.dp))
             Text(
                 "Peak ${mslFmt2(trade.peakSpot)} · Exp ${trade.targetExpansions}× · ${if (trade.halfBooked) "50% Booked @ ₹${mslFmt2(trade.t1ExitOptPx)}" else "Full Lot Open"}",
                 style = MonoPriceSmall,
@@ -676,6 +787,71 @@ private fun MslJournalEntryCard(trade: MicroSlTrade, onForceClose: (() -> Unit)?
                     color = accent
                 )
             }
+            Spacer(Modifier.height(8.dp))
+            val isLongSpot = trade.direction >= 0
+            val dirSign = if (isLongSpot) 1.0 else -1.0
+            val initialSlSpot = (trade.entrySpot - dirSign * trade.slPts).coerceAtLeast(0.0)
+            val t1Spot = (trade.entrySpot + dirSign * trade.t1Pts).coerceAtLeast(0.0)
+            val levels = remember(trade.entrySpot, initialSlSpot, t1Spot, trade.activeT2, isLongSpot) {
+                SignalLifecycleMath.deriveTargets(
+                    entry = trade.entrySpot,
+                    stop = initialSlSpot,
+                    target1 = t1Spot,
+                    explicitT2 = trade.activeT2.takeIf { it > 0.0 },
+                    isLong = isLongSpot
+                )
+            }
+            val markSpot = (if (isClosed) trade.exitSpot else trade.lastMarkSpot).takeIf { it > 0.0 } ?: trade.entrySpot
+            val progress = remember(trade.entrySpot, trade.activeSl, levels.t1, markSpot, isLongSpot) {
+                SignalProgressMath.compute(
+                    entry = trade.entrySpot,
+                    stop = trade.activeSl,
+                    target = levels.t1,
+                    liveLtp = markSpot,
+                    isLong = isLongSpot
+                )
+            }
+            val stopMoved = abs(trade.activeSl - initialSlSpot) > 0.05
+            StopEntryTargetProgressSection(
+                metrics = progress,
+                stopText = mslFmt2(trade.activeSl),
+                entryText = mslFmt2(trade.entrySpot),
+                targetText = mslFmt2(levels.t1),
+                stopLabel = if (trade.highestStage >= 2) "Trail SL" else if (trade.highestStage >= 1) "Cost SL" else "Stop",
+                entryLabel = "Entry",
+                targetLabel = "Target",
+                secondaryTargetsNote = SignalLifecycleMath.formatSecondaryTargetsNote(
+                    levels = levels,
+                    formatPrice = ::mslFmt2,
+                    originalStopText = if (stopMoved) mslFmt2(initialSlSpot) else null,
+                    extraSuffix = if (isClosed && trade.exitReason.isNotBlank()) trade.exitReason else null
+                )
+            )
+            Spacer(Modifier.height(6.dp))
+            val jTiming = buildList {
+                if (trade.entryTime.isNotBlank()) add("Entry ${trade.entryTime}")
+                if (trade.t1ExitTime.isNotBlank()) add("T1 ${trade.t1ExitTime}")
+                if (isClosed && trade.exitTime.isNotBlank()) {
+                    add("Closed ${trade.exitTime}")
+                } else if (trade.lastCheckTime.isNotBlank()) {
+                    add("Check ${trade.lastCheckTime}")
+                }
+            }.joinToString(" · ").ifBlank { trade.date }
+            val jStatus = when {
+                isClosed && trade.netR >= 1.5 -> "CLOSED · T3"
+                isClosed && trade.netR < 0.0 -> "CLOSED · SL"
+                isClosed -> "CLOSED"
+                trade.highestStage >= 2 -> "T1 · TRAIL"
+                trade.highestStage >= 1 -> "SL AT COST"
+                else -> "TRIGGERED"
+            }
+            SignalLifecycleTimingRow(
+                timingLine = jTiming,
+                statusLabel = jStatus,
+                isClosed = isClosed,
+                isTriggered = true,
+                isTrailOrCost = trade.highestStage >= 1
+            )
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 PriceGridCol("ENTRY OPT", "₹${mslFmt2(trade.entryOptPx)}", MaterialTheme.colorScheme.onSurface)

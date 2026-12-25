@@ -952,6 +952,72 @@ fun ChartScreen(
                     label = { Text("VWAP Bands Pro") },
                     modifier = Modifier.testTag("chart_quick_toggle_vwap_pro")
                 )
+                FilterChip(
+                    selected = state.overlays.halfTrendEngine,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.HALF_TREND_ENGINE) },
+                    label = { Text("HalfTrend") },
+                    modifier = Modifier.testTag("chart_quick_toggle_halftrend")
+                )
+                FilterChip(
+                    selected = state.overlays.luxyUtGodMode,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.LUXY_UT_GOD_MODE) },
+                    label = { Text("Luxy UT") },
+                    modifier = Modifier.testTag("chart_quick_toggle_luxy_ut")
+                )
+                FilterChip(
+                    selected = state.overlays.trendTargetRibbon,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.TREND_TARGET_RIBBON) },
+                    label = { Text("Target Ribbon") },
+                    modifier = Modifier.testTag("chart_quick_toggle_target_ribbon")
+                )
+                FilterChip(
+                    selected = state.overlays.selfAwareTrend,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.SELF_AWARE_TREND) },
+                    label = { Text("Self-Aware ST") },
+                    modifier = Modifier.testTag("chart_quick_toggle_self_aware")
+                )
+                FilterChip(
+                    selected = state.overlays.precisionSniper,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.PRECISION_SNIPER) },
+                    label = { Text("Precision Sniper") },
+                    modifier = Modifier.testTag("chart_quick_toggle_precision_sniper")
+                )
+                FilterChip(
+                    selected = state.overlays.sessionVolumeProfile,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.SESSION_VOLUME_PROFILE) },
+                    label = { Text("Session VP") },
+                    modifier = Modifier.testTag("chart_quick_toggle_session_vp")
+                )
+                FilterChip(
+                    selected = state.overlays.volumeFootprintDelta,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.VOLUME_FOOTPRINT_DELTA) },
+                    label = { Text("Footprint+Δ") },
+                    modifier = Modifier.testTag("chart_quick_toggle_footprint_delta")
+                )
+                FilterChip(
+                    selected = state.overlays.insideBarPro,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.INSIDE_BAR_PRO) },
+                    label = { Text("Inside Bar Pro") },
+                    modifier = Modifier.testTag("chart_quick_toggle_inside_bar_pro")
+                )
+                FilterChip(
+                    selected = state.overlays.fiveEmaReversal,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.FIVE_EMA_REVERSAL) },
+                    label = { Text("5 EMA 15m") },
+                    modifier = Modifier.testTag("chart_quick_toggle_five_ema")
+                )
+                FilterChip(
+                    selected = state.overlays.fvgIfvgPro,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.FVG_IFVG_PRO) },
+                    label = { Text("FVG + IFVG") },
+                    modifier = Modifier.testTag("chart_quick_toggle_fvg_ifvg")
+                )
+                FilterChip(
+                    selected = state.overlays.liquiditySweepPro,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.LIQUIDITY_SWEEP_PRO) },
+                    label = { Text("Sweep No-50/50") },
+                    modifier = Modifier.testTag("chart_quick_toggle_sweep_no5050")
+                )
             }
 
             // One-tap Scalping & Replay Workflow Presets
@@ -1094,6 +1160,22 @@ fun ChartScreen(
                         onTradeWallPlan = viewModel::prefillTradeFromWallPlan,
                         onOpenScanner = viewModel::openVwapScanner,
                         onReset = viewModel::resetVwapBandsDefaults
+                    )
+                }
+            }
+
+            if (state.overlays.volumeFootprintDelta) {
+                state.analysis?.let { currentAnalysis ->
+                    TradingViewFootprintControlsStrip(
+                        config = state.footprintConfig,
+                        snapshot = currentAnalysis.tvFootprint,
+                        onSelectMode = viewModel::setFootprintDisplayMode,
+                        onSelectImbalance = viewModel::setFootprintImbalanceRatio,
+                        onSelectRows = viewModel::setFootprintRows,
+                        onToggleValueArea = viewModel::toggleFootprintValueArea,
+                        onToggleRays = viewModel::toggleFootprintRays,
+                        onToggleUnfinished = viewModel::toggleFootprintUnfinished,
+                        onToggleTable = viewModel::toggleFootprintTable
                     )
                 }
             }
@@ -1566,6 +1648,20 @@ fun ChartScreen(
                     FibonacciLevelsSummaryCard(levels = fib)
                 }
             }
+            if (state.overlays.halfTrendEngine ||
+                state.overlays.luxyUtGodMode ||
+                state.overlays.trendTargetRibbon ||
+                state.overlays.selfAwareTrend ||
+                state.overlays.precisionSniper ||
+                state.overlays.sessionVolumeProfile ||
+                state.overlays.volumeFootprintDelta ||
+                state.overlays.insideBarPro ||
+                state.overlays.fiveEmaReversal ||
+                state.overlays.fvgIfvgPro ||
+                state.overlays.liquiditySweepPro
+            ) {
+                TradingViewIndicatorsSummaryCard(a = analysis, overlays = state.overlays)
+            }
 
             OrderflowSuitePanel(
                 snapshot = state.orderflow,
@@ -1795,6 +1891,17 @@ private fun isOverlayOn(o: ChartOverlays, key: OverlayKey): Boolean = when (key)
     OverlayKey.OTE_FIB -> o.oteFib
     OverlayKey.RANGE_2_6 -> o.range26
     OverlayKey.VWAP_PRO_BANDS -> o.vwapProBands
+    OverlayKey.HALF_TREND_ENGINE -> o.halfTrendEngine
+    OverlayKey.LUXY_UT_GOD_MODE -> o.luxyUtGodMode
+    OverlayKey.TREND_TARGET_RIBBON -> o.trendTargetRibbon
+    OverlayKey.SELF_AWARE_TREND -> o.selfAwareTrend
+    OverlayKey.PRECISION_SNIPER -> o.precisionSniper
+    OverlayKey.SESSION_VOLUME_PROFILE -> o.sessionVolumeProfile
+    OverlayKey.VOLUME_FOOTPRINT_DELTA -> o.volumeFootprintDelta
+    OverlayKey.INSIDE_BAR_PRO -> o.insideBarPro
+    OverlayKey.FIVE_EMA_REVERSAL -> o.fiveEmaReversal
+    OverlayKey.FVG_IFVG_PRO -> o.fvgIfvgPro
+    OverlayKey.LIQUIDITY_SWEEP_PRO -> o.liquiditySweepPro
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2426,6 +2533,167 @@ private fun VolumeFlowPanel(a: ChartAnalysis) {
             KeyValue("±1 SD / ±2 SD / ±3 SD", "${f2(v.lower(1.0))}–${f2(v.upper(1.0))} | ${f2(v.lower(2.0))}–${f2(v.upper(2.0))} | ${f2(v.lower(3.0))}–${f2(v.upper(3.0))}")
         } ?: a.vwap.lastOrNull()?.let { v ->
             KeyValue("VWAP ±1σ / ±2σ", "${f2(v.vwap)} • ${f2(v.lower(1.0))}–${f2(v.upper(1.0))} • ${f2(v.lower(2.0))}–${f2(v.upper(2.0))}")
+        }
+    }
+}
+
+@Composable
+private fun TradingViewIndicatorsSummaryCard(a: ChartAnalysis, overlays: ChartOverlays) {
+    val colors = LocalTradingColors.current
+    val top5 = a.tvTop5
+    Panel("TRADINGVIEW INDICATORS • SIGNALS & VOLUME") {
+        if (overlays.halfTrendEngine) {
+            val ht = top5.halfTrend.latestSignal
+            if (ht != null) {
+                val side = if (ht.isLong) "LONG" else "SHORT"
+                val hitCount = ht.targets.count { it.hitIndex != null }
+                KeyValue(
+                    "HalfTrend Engine",
+                    "$side @ ${f2(ht.entryPrice)} · SL ${f2(ht.stopLoss)} · $hitCount/3 TP✓",
+                    if (ht.isLong) colors.bullish else colors.bearish
+                )
+            } else {
+                KeyValue("HalfTrend Engine", "No flip signal yet")
+            }
+        }
+        if (overlays.luxyUtGodMode) {
+            val ut = top5.luxyUt.latestSignal
+            if (ut != null) {
+                val side = if (ut.isLong) "LONG" else "SHORT"
+                val tag = if (ut.isFilteredChop) " (chop-filtered)" else ""
+                KeyValue(
+                    "Luxy UT God Mode",
+                    "$side ${ut.confidenceScore}/100$tag · Chop ${String.format(Locale.US, "%.0f", top5.luxyUt.latestChopIndex)}",
+                    if (ut.isFilteredChop) MaterialTheme.colorScheme.onSurfaceVariant else if (ut.isLong) colors.bullish else colors.bearish
+                )
+            } else {
+                KeyValue("Luxy UT God Mode", "No UT signal yet")
+            }
+        }
+        if (overlays.trendTargetRibbon) {
+            val tr = top5.trendRibbon.latestSignal
+            if (tr != null) {
+                val side = if (tr.isLong) "BULL" else "BEAR"
+                val hitCount = tr.targets.count { it.hitIndex != null }
+                KeyValue(
+                    "Trend Target Ribbon",
+                    "$side @ ${f2(tr.entryPrice)} · $hitCount/3 targets hit✓",
+                    if (tr.isLong) colors.bullish else colors.bearish
+                )
+            } else {
+                KeyValue("Trend Target Ribbon", "Neutral ribbon")
+            }
+        }
+        if (overlays.selfAwareTrend) {
+            val sa = top5.selfAwareTrend.latestSignal
+            val erPct = String.format(Locale.US, "%.0f%%", top5.selfAwareTrend.latestEfficiency * 100.0)
+            if (sa != null) {
+                val side = if (sa.isLong) "LONG" else "SHORT"
+                KeyValue(
+                    "Self-Aware Trend",
+                    "$side · Clean ${sa.cleanlinessScore}/100 · ER $erPct",
+                    if (sa.isLong) colors.bullish else colors.bearish
+                )
+            } else {
+                KeyValue("Self-Aware Trend", "Efficiency Ratio $erPct")
+            }
+        }
+        if (overlays.precisionSniper) {
+            val ps = top5.precisionSniper.latestSignal
+            val hidden = top5.precisionSniper.hiddenWeakCount
+            if (ps != null) {
+                val side = if (ps.isLong) "LONG" else "SHORT"
+                KeyValue(
+                    "Precision Sniper (${ps.grade.label})",
+                    "$side @ ${f2(ps.entryPrice)} · SL ${f2(ps.stopLoss)} · T1 ${f2(ps.target1)} (${hidden} <B hidden)",
+                    if (ps.isLong) colors.bullish else colors.bearish
+                )
+            } else {
+                KeyValue("Precision Sniper", "No A+/A/B setup ($hidden weaker hidden)")
+            }
+        }
+        if (overlays.sessionVolumeProfile) {
+            val svp = a.sessionVp.latestSession
+            if (svp != null) {
+                val src = if (svp.hasVolumeFeed) "Vol" else "TPO fallback"
+                val dSign = if (svp.delta >= 0.0) "+" else "-"
+                KeyValue(
+                    "Session VP (${svp.sessionLabel} • $src)",
+                    "POC ${f2(svp.pocPrice)} · VA ${f2(svp.valPrice)}–${f2(svp.vahPrice)} · Δ$dSign${big(kotlin.math.abs(svp.delta))}",
+                    colors.amber
+                )
+            } else {
+                KeyValue("Session VP", "Insufficient session candles")
+            }
+        }
+        if (overlays.volumeFootprintDelta) {
+            val fp = a.tvFootprint.latestBar
+            if (fp != null && a.tvFootprint.hasVolumeFeed) {
+                val src = if (fp.isEstimated) "EST" else "LIVE"
+                val dSign = if (fp.delta >= 0.0) "+" else "-"
+                val cvdSign = if (fp.cumulativeDelta >= 0.0) "+" else "-"
+                val stackTag = when {
+                    fp.hasStackedBuyImbalance -> " · Stacked Buy"
+                    fp.hasStackedSellImbalance -> " · Stacked Sell"
+                    else -> ""
+                }
+                KeyValue(
+                    "Footprint [$src] Δ / CVD",
+                    "$dSign${big(kotlin.math.abs(fp.delta))} / $cvdSign${big(kotlin.math.abs(fp.cumulativeDelta))} · Buy ${String.format(Locale.US, "%.0f%%", fp.buyPercent)}$stackTag",
+                    if (fp.delta >= 0.0) colors.bullish else colors.bearish
+                )
+            } else {
+                KeyValue("Footprint + Δ", "No volume feed available")
+            }
+        }
+        val rs = a.refinedShorts
+        if (overlays.insideBarPro) {
+            val ib = rs.latestInsideBar
+            if (ib != null) {
+                KeyValue(
+                    "Inside Bar 5m Pro",
+                    "${ib.reason} · Score ${ib.qualityScore}/100 · Entry ${f2(ib.entryPrice)} / SL ${f2(ib.stopLoss)}",
+                    if (ib.isLong) colors.bullish else colors.bearish
+                )
+            } else {
+                KeyValue("Inside Bar 5m Pro", "No high-quality pause setup")
+            }
+        }
+        if (overlays.fiveEmaReversal) {
+            val fe = rs.latestFiveEma
+            if (fe != null) {
+                val side = if (fe.isLong) "LONG" else "SHORT"
+                KeyValue(
+                    "5 EMA Reversal 15m",
+                    "$side · ${fe.qualityScore}/100 · T2(1:3) ${f2(fe.target2)} · SL ${f2(fe.stopLoss)}",
+                    if (fe.isLong) colors.bullish else colors.bearish
+                )
+            } else {
+                KeyValue("5 EMA Reversal 15m", "No detached alert trigger")
+            }
+        }
+        if (overlays.fvgIfvgPro) {
+            val active = rs.activeFvgs
+            val invCnt = active.count { it.isInverted }
+            val last = active.lastOrNull()
+            KeyValue(
+                "FVG + IFVG",
+                if (last != null) "${active.size} active ($invCnt IFVG) · Latest ${last.kind.label}" else "No active FVG / IFVG",
+                if (last?.isBullish == true) colors.bullish else if (last != null) colors.bearish else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (overlays.liquiditySweepPro) {
+            val sw = rs.latestSweep
+            val zoneTag = if (rs.inNoTrade5050Zone) "50/50 NO-TRADE" else String.format(Locale.US, "Range %.0f%%", rs.currentRangePct)
+            if (sw != null) {
+                KeyValue(
+                    "Sweep (${sw.sourceLabel} ${sw.grade}) · $zoneTag",
+                    "${if (sw.isLong) "LONG" else "SHORT"} · R:R ${String.format(Locale.US, "%.1f", sw.rr)} (${rs.blocked5050Count} chop blocked)",
+                    if (rs.inNoTrade5050Zone) colors.amber else if (sw.isLong) colors.bullish else colors.bearish
+                )
+            } else {
+                KeyValue("Liquidity Sweep", "$zoneTag · ${rs.blocked5050Count} mid-range setups blocked", colors.amber)
+            }
         }
     }
 }

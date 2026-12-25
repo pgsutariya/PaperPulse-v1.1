@@ -114,7 +114,7 @@ class FeedSettingsViewModel @Inject constructor(
             (!currentAi.provider.requiresApiKey || currentAi.apiKey.isNotBlank())
         ) {
             viewModelScope.launch {
-                aiMarketRepository.autoConnectAndFetchModels(currentAi)
+                aiMarketRepository.autoConnectAndFetchModels(currentAi, isBackgroundAutoConnect = true)
             }
         }
     }

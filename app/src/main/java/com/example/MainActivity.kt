@@ -475,7 +475,7 @@ class MainActivity : ComponentActivity() {
                     "Skipping background AI auto-connect: waiting for FIREBASE_APPCHECK_DEBUG_TOKEN intent extra."
                 )
             } else if (cfg.autoConnect && (!cfg.provider.requiresApiKey || cfg.apiKey.isNotBlank())) {
-                repo.autoConnectAndFetchModels(cfg)
+                repo.autoConnectAndFetchModels(cfg, isBackgroundAutoConnect = true)
             }
         }
         handleBrokerDeepLink(intent)
@@ -584,7 +584,7 @@ class MainActivity : ComponentActivity() {
                     cfg.autoConnect &&
                     (status == com.example.data.ai.AiConnectionState.ERROR || status == com.example.data.ai.AiConnectionState.IDLE)
                 ) {
-                    repo.autoConnectAndFetchModels(cfg)
+                    repo.autoConnectAndFetchModels(cfg, isBackgroundAutoConnect = true)
                 }
             }
         }

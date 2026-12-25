@@ -145,6 +145,7 @@ enum class SignalsTab(val label: String) {
     QUANT_GROWTHVISTA("Quant & Growthvista"),
     SETUPS("Setups"),
     VWAP_PRO("VWAP Pro"),
+    TV_SUITE("TV Suite"),
     LIQ_DELTA_HTF("Liq Delta HTF"),
     WHALE_FOOTPRINT("Whale / Delta"),
     OPTION_SCALPER("Option Scalper"),
@@ -273,6 +274,10 @@ class SignalsViewModel @Inject constructor(
     private val _vwapProTab = MutableStateFlow(VwapProSignalsTabState())
     val vwapProTab: StateFlow<VwapProSignalsTabState> = _vwapProTab.asStateFlow()
     private var vwapProScanJob: kotlinx.coroutines.Job? = null
+
+    private val _tvSuiteTab = MutableStateFlow(TvSuiteSignalsTabState())
+    val tvSuiteTab: StateFlow<TvSuiteSignalsTabState> = _tvSuiteTab.asStateFlow()
+    private var tvSuiteScanJob: kotlinx.coroutines.Job? = null
 
     private val _filters = MutableStateFlow(SignalsFilterState())
     private val _historySubTab = MutableStateFlow(HistorySubTab.BACKTESTER)
@@ -955,7 +960,7 @@ class SignalsViewModel @Inject constructor(
             SignalsTab.ACTIVE -> active
             SignalsTab.QUANT_GROWTHVISTA -> quantGrowthvistaItems
             SignalsTab.SAVED -> saved
-            SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.VWAP_PRO, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.OPTION_SCALPER, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
+            SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.OPTION_SCALPER, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
         }
         val preRsiSignals = source.filter { item ->
             val sig = item.signal
@@ -1372,6 +1377,9 @@ class SignalsViewModel @Inject constructor(
             }
             SignalsTab.VWAP_PRO -> {
                 if (_vwapProTab.value.rows.isEmpty()) scanVwapProSetups()
+            }
+            SignalsTab.TV_SUITE -> {
+                if (_tvSuiteTab.value.items.isEmpty()) scanTvSuiteSetups()
             }
             SignalsTab.LIQ_DELTA_HTF -> {
                 syncTrackerThrottled()
@@ -2763,6 +2771,90 @@ class SignalsViewModel @Inject constructor(
             prefillProduct = ProductType.INTRADAY.name,
             prefillValidity = ValidityType.DAY.name,
             prefillStrategyTag = "VWAP $strategyTag"
+        )
+    }
+
+    fun setTvSuiteTimeframe(timeframe: Timeframe) {
+        if (_tvSuiteTab.value.timeframe == timeframe) return
+        _tvSuiteTab.update { it.copy(timeframe = timeframe) }
+        scanTvSuiteSetups()
+    }
+
+    fun setTvSuiteCategory(category: com.example.domain.analysis.TvSuiteCategory) {
+        _tvSuiteTab.update { it.copy(selectedCategory = category) }
+    }
+
+    fun setTvSuiteSource(source: com.example.domain.analysis.TvSuiteSource?) {
+        _tvSuiteTab.update { it.copy(selectedSource = source) }
+    }
+
+    fun setTvSuiteGroup(group: VwapAssetGroup?) {
+        _tvSuiteTab.update { it.copy(selectedGroup = group) }
+    }
+
+    fun setTvSuiteDirection(direction: TvSuiteDirectionFilter) {
+        _tvSuiteTab.update { it.copy(directionFilter = direction) }
+    }
+
+    fun toggleTvSuiteHighGradeOnly() {
+        _tvSuiteTab.update { it.copy(highGradeOnly = !it.highGradeOnly) }
+    }
+
+    fun setTvSuiteSearchQuery(query: String) {
+        _tvSuiteTab.update { it.copy(searchQuery = query) }
+    }
+
+    fun scanTvSuiteSetups() {
+        tvSuiteScanJob?.cancel()
+        val tf = _tvSuiteTab.value.timeframe
+        _tvSuiteTab.update { it.copy(isScanning = true) }
+        tvSuiteScanJob = viewModelScope.launch {
+            val allInstruments = runCatching { signalRepository.instrumentsFlow.first() }.getOrNull().orEmpty()
+            val (scannedCount, sortedItems) = withContext(Dispatchers.Default) {
+                val byGroup = allInstruments.groupBy { VwapAssetGroup.fromSegment(it.segment, it.symbol) }
+                val candidates = VwapAssetGroup.entries.flatMap { group ->
+                    byGroup[group].orEmpty().take(12)
+                }.distinctBy { it.symbol.uppercase(Locale.US) }
+
+                val collected = mutableListOf<com.example.domain.analysis.TvSuiteSignalItem>()
+                var scanned = 0
+                for (inst in candidates) {
+                    val bars = runCatching { signalRepository.getRecentCandles(inst.symbol, tf) }
+                        .getOrNull().orEmpty()
+                    if (bars.size < 30) continue
+                    scanned++
+                    val hits = runCatching {
+                        com.example.domain.analysis.TvSuiteSignalScanner.scanInstrument(inst, bars, tf)
+                    }.getOrNull().orEmpty()
+                    collected.addAll(hits)
+                }
+                scanned to com.example.domain.analysis.TvSuiteSignalScanner.sortItems(collected)
+            }
+            _tvSuiteTab.update {
+                it.copy(
+                    isScanning = false,
+                    scannedInstrumentsCount = scannedCount,
+                    items = sortedItems,
+                    lastScannedAtMillis = System.currentTimeMillis()
+                )
+            }
+        }
+    }
+
+    fun buildPrefilledOrderRouteForTvSuite(item: com.example.domain.analysis.TvSuiteSignalItem): InstrumentDetailRoute {
+        val snapEntry = MultiAssetVwapBandsEngine.roundToTick(item.entryPrice, item.tickSize)
+        val snapSl = MultiAssetVwapBandsEngine.roundToTick(item.stopLoss, item.tickSize)
+        val snapTarget = MultiAssetVwapBandsEngine.roundToTick(item.target1, item.tickSize)
+        fun fmtPrice(v: Double): String = BigDecimal.valueOf(v).stripTrailingZeros().toPlainString()
+        return InstrumentDetailRoute(
+            symbol = item.symbol,
+            prefillSide = if (item.isLong) OrderSide.BUY.name else OrderSide.SELL.name,
+            prefillEntry = fmtPrice(snapEntry),
+            prefillSl = fmtPrice(snapSl),
+            prefillTarget = fmtPrice(snapTarget),
+            prefillProduct = ProductType.INTRADAY.name,
+            prefillValidity = ValidityType.DAY.name,
+            prefillStrategyTag = "${item.source.shortLabel} (${item.grade})"
         )
     }
 

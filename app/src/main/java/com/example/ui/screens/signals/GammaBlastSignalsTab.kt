@@ -91,6 +91,10 @@ import com.example.domain.strategy.GammaBlastReadiness
 import com.example.domain.strategy.GammaBlastSetup
 import com.example.domain.strategy.GammaBlastTrade
 import com.example.domain.strategy.GammaBlastTradeStatus
+import com.example.ui.components.SignalLifecycleMath
+import com.example.ui.components.SignalLifecycleTimingRow
+import com.example.ui.components.SignalProgressMath
+import com.example.ui.components.StopEntryTargetProgressSection
 import com.example.ui.screens.strategy.GammaBlastViewModel
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceMedium
@@ -1239,14 +1243,72 @@ private fun GbOpenPositionCard(trade: GammaBlastTrade, onForceClose: () -> Unit)
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                GbPriceCol("ENTRY", "$cur${gbFmt2(trade.entryOptPx)}", MaterialTheme.colorScheme.onSurface)
-                GbPriceCol("PEAK", "$cur${gbFmt2(trade.peakOptPx)}", colors.bullish)
-                GbPriceCol("ACTIVE SL", "$cur${gbFmt2(trade.activeSlOptPx)}", colors.bearish)
+            val isLongContract = !(isFut && trade.direction < 0)
+            val dirSign = if (isLongContract) 1.0 else -1.0
+            val initialSlPx = (trade.entryOptPx * (1.0 - dirSign * trade.initialSlPct)).coerceAtLeast(0.0)
+            val t1Px = (trade.entryOptPx * (1.0 + dirSign * trade.targetT1Pct)).coerceAtLeast(0.0)
+            val t2SeedPx = (trade.entryOptPx * (1.0 + dirSign * trade.targetT1Pct * 2.0)).coerceAtLeast(0.0)
+            val levels = remember(trade.entryOptPx, initialSlPx, t1Px, t2SeedPx, isLongContract) {
+                SignalLifecycleMath.deriveTargets(
+                    entry = trade.entryOptPx,
+                    stop = initialSlPx,
+                    target1 = t1Px,
+                    explicitT2 = t2SeedPx,
+                    isLong = isLongContract
+                )
             }
+            val markPx = trade.lastMarkOptPx.takeIf { it > 0.0 } ?: trade.entryOptPx
+            val progress = remember(trade.entryOptPx, trade.activeSlOptPx, levels.t1, markPx, isLongContract) {
+                SignalProgressMath.compute(
+                    entry = trade.entryOptPx,
+                    stop = trade.activeSlOptPx,
+                    target = levels.t1,
+                    liveLtp = markPx,
+                    isLong = isLongContract
+                )
+            }
+            val stopMoved = abs(trade.activeSlOptPx - initialSlPx) > 0.01
+            val stopLabel = when {
+                trade.highestStage >= 2 -> "Trail SL"
+                trade.highestStage >= 1 -> "Dyn BE"
+                else -> "Active SL"
+            }
+            StopEntryTargetProgressSection(
+                metrics = progress,
+                stopText = "$cur${gbFmt2(trade.activeSlOptPx)}",
+                entryText = "$cur${gbFmt2(trade.entryOptPx)}",
+                targetText = "$cur${gbFmt2(levels.t1)}",
+                stopLabel = stopLabel,
+                entryLabel = "Entry",
+                targetLabel = "Target",
+                secondaryTargetsNote = SignalLifecycleMath.formatSecondaryTargetsNote(
+                    levels = levels,
+                    formatPrice = { "$cur${gbFmt2(it)}" },
+                    originalStopText = if (stopMoved) "$cur${gbFmt2(initialSlPx)}" else null
+                ),
+                modifier = Modifier.testTag("gb_open_progress_${trade.symbol}")
+            )
             Spacer(Modifier.height(8.dp))
+            val timingParts = buildList {
+                if (trade.entryTime.isNotBlank()) add("Entry ${trade.entryTime}")
+                if (trade.t1ExitTime.isNotBlank()) add("T1 ${trade.t1ExitTime}")
+                if (trade.lastCheckTime.isNotBlank()) add("Check ${trade.lastCheckTime}")
+            }.joinToString(" · ").ifBlank { "Live position active" }
+            val statusLabel = when {
+                trade.highestStage >= 2 -> "T1 · TRAIL"
+                trade.highestStage >= 1 -> "SL AT COST"
+                else -> "TRIGGERED"
+            }
+            SignalLifecycleTimingRow(
+                timingLine = timingParts,
+                statusLabel = statusLabel,
+                isClosed = false,
+                isTriggered = true,
+                isTrailOrCost = trade.highestStage >= 1
+            )
+            Spacer(Modifier.height(6.dp))
             Text(
-                "Mark $cur${gbFmt2(trade.lastMarkOptPx)} · Slip $cur${gbFmt2(trade.entrySlippagePerUnit)} · ${if (trade.halfBooked) "50% Booked @ $cur${gbFmt2(trade.t1ExitOptPx)}" else "Full Qty Open"}",
+                "Peak $cur${gbFmt2(trade.peakOptPx)} · Slip $cur${gbFmt2(trade.entrySlippagePerUnit)} · ${if (trade.halfBooked) "50% Booked @ $cur${gbFmt2(trade.t1ExitOptPx)}" else "Full Qty Open"}",
                 style = MonoPriceSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1352,6 +1414,72 @@ private fun GbJournalEntryCard(trade: GammaBlastTrade, onForceClose: (() -> Unit
                 }
                 Text(if (isClosed) gbSignedR(trade.netR) else "OPEN", style = MonoPriceMedium, fontWeight = FontWeight.Bold, color = accent)
             }
+            Spacer(Modifier.height(8.dp))
+            val isLongContract = !(isFut && trade.direction < 0)
+            val dirSign = if (isLongContract) 1.0 else -1.0
+            val initialSlPx = (trade.entryOptPx * (1.0 - dirSign * trade.initialSlPct)).coerceAtLeast(0.0)
+            val t1Px = (trade.entryOptPx * (1.0 + dirSign * trade.targetT1Pct)).coerceAtLeast(0.0)
+            val t2SeedPx = (trade.entryOptPx * (1.0 + dirSign * trade.targetT1Pct * 2.0)).coerceAtLeast(0.0)
+            val levels = remember(trade.entryOptPx, initialSlPx, t1Px, t2SeedPx, isLongContract) {
+                SignalLifecycleMath.deriveTargets(
+                    entry = trade.entryOptPx,
+                    stop = initialSlPx,
+                    target1 = t1Px,
+                    explicitT2 = t2SeedPx,
+                    isLong = isLongContract
+                )
+            }
+            val markPx = (if (isClosed) trade.exitOptPx else trade.lastMarkOptPx).takeIf { it > 0.0 } ?: trade.entryOptPx
+            val progress = remember(trade.entryOptPx, trade.activeSlOptPx, levels.t1, markPx, isLongContract) {
+                SignalProgressMath.compute(
+                    entry = trade.entryOptPx,
+                    stop = trade.activeSlOptPx,
+                    target = levels.t1,
+                    liveLtp = markPx,
+                    isLong = isLongContract
+                )
+            }
+            val stopMoved = abs(trade.activeSlOptPx - initialSlPx) > 0.01
+            StopEntryTargetProgressSection(
+                metrics = progress,
+                stopText = "$cur${gbFmt2(trade.activeSlOptPx)}",
+                entryText = "$cur${gbFmt2(trade.entryOptPx)}",
+                targetText = "$cur${gbFmt2(levels.t1)}",
+                stopLabel = if (trade.highestStage >= 2) "Trail SL" else if (trade.highestStage >= 1) "Dyn BE" else "Stop",
+                entryLabel = "Entry",
+                targetLabel = "Target",
+                secondaryTargetsNote = SignalLifecycleMath.formatSecondaryTargetsNote(
+                    levels = levels,
+                    formatPrice = { "$cur${gbFmt2(it)}" },
+                    originalStopText = if (stopMoved) "$cur${gbFmt2(initialSlPx)}" else null,
+                    extraSuffix = if (isClosed && trade.exitReason.isNotBlank()) trade.exitReason else null
+                )
+            )
+            Spacer(Modifier.height(6.dp))
+            val jTiming = buildList {
+                if (trade.entryTime.isNotBlank()) add("Entry ${trade.entryTime}")
+                if (trade.t1ExitTime.isNotBlank()) add("T1 ${trade.t1ExitTime}")
+                if (isClosed && trade.exitTime.isNotBlank()) {
+                    add("Closed ${trade.exitTime}")
+                } else if (trade.lastCheckTime.isNotBlank()) {
+                    add("Check ${trade.lastCheckTime}")
+                }
+            }.joinToString(" · ").ifBlank { trade.date }
+            val jStatus = when {
+                isClosed && trade.netR >= 1.5 -> "CLOSED · T3"
+                isClosed && trade.netR < 0.0 -> "CLOSED · SL"
+                isClosed -> "CLOSED"
+                trade.highestStage >= 2 -> "T1 · TRAIL"
+                trade.highestStage >= 1 -> "SL AT COST"
+                else -> "TRIGGERED"
+            }
+            SignalLifecycleTimingRow(
+                timingLine = jTiming,
+                statusLabel = jStatus,
+                isClosed = isClosed,
+                isTriggered = true,
+                isTrailOrCost = trade.highestStage >= 1
+            )
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 GbPriceCol("ENTRY", "$cur${gbFmt2(trade.entryOptPx)}", MaterialTheme.colorScheme.onSurface)

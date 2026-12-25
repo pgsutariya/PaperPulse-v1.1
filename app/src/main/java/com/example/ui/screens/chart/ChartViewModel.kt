@@ -28,6 +28,8 @@ import com.example.domain.analysis.AmdState
 import com.example.domain.analysis.ChartAnalysis
 import com.example.domain.analysis.DetectedChartPattern
 import com.example.domain.analysis.EmaCrossSetup
+import com.example.domain.analysis.FootprintConfig
+import com.example.domain.analysis.FootprintDisplayMode
 import com.example.domain.analysis.MarketAnalyzer
 import com.example.domain.analysis.MdrState
 import com.example.domain.analysis.RenkoPriceSource
@@ -189,7 +191,18 @@ data class ChartOverlays(
     val liquidityDeltaProfiler: Boolean = false,
     val oteFib: Boolean = false,
     val range26: Boolean = false,
-    val vwapProBands: Boolean = false
+    val vwapProBands: Boolean = false,
+    val halfTrendEngine: Boolean = false,
+    val luxyUtGodMode: Boolean = false,
+    val trendTargetRibbon: Boolean = false,
+    val selfAwareTrend: Boolean = false,
+    val precisionSniper: Boolean = false,
+    val sessionVolumeProfile: Boolean = false,
+    val volumeFootprintDelta: Boolean = false,
+    val insideBarPro: Boolean = false,
+    val fiveEmaReversal: Boolean = false,
+    val fvgIfvgPro: Boolean = false,
+    val liquiditySweepPro: Boolean = false
 ) {
     companion object {
         fun fromPreset(preset: ChartIndicatorPreset): ChartOverlays = ChartOverlays(
@@ -217,7 +230,18 @@ data class ChartOverlays(
             liquidityDeltaProfiler = preset.isEnabled(ChartIndicator.LIQUIDITY_DELTA_PROFILER),
             oteFib = preset.isEnabled(ChartIndicator.OTE_FIB),
             range26 = preset.isEnabled(ChartIndicator.RANGE_2_6),
-            vwapProBands = preset.isEnabled(ChartIndicator.VWAP_PRO_BANDS)
+            vwapProBands = preset.isEnabled(ChartIndicator.VWAP_PRO_BANDS),
+            halfTrendEngine = preset.isEnabled(ChartIndicator.HALF_TREND_ENGINE),
+            luxyUtGodMode = preset.isEnabled(ChartIndicator.LUXY_UT_GOD_MODE),
+            trendTargetRibbon = preset.isEnabled(ChartIndicator.TREND_TARGET_RIBBON),
+            selfAwareTrend = preset.isEnabled(ChartIndicator.SELF_AWARE_TREND),
+            precisionSniper = preset.isEnabled(ChartIndicator.PRECISION_SNIPER),
+            sessionVolumeProfile = preset.isEnabled(ChartIndicator.SESSION_VOLUME_PROFILE),
+            volumeFootprintDelta = preset.isEnabled(ChartIndicator.VOLUME_FOOTPRINT_DELTA),
+            insideBarPro = preset.isEnabled(ChartIndicator.INSIDE_BAR_PRO),
+            fiveEmaReversal = preset.isEnabled(ChartIndicator.FIVE_EMA_REVERSAL),
+            fvgIfvgPro = preset.isEnabled(ChartIndicator.FVG_IFVG_PRO),
+            liquiditySweepPro = preset.isEnabled(ChartIndicator.LIQUIDITY_SWEEP_PRO)
         )
     }
 }
@@ -252,7 +276,18 @@ enum class OverlayKey(val label: String) {
     LIQUIDITY_DELTA_PROFILER("Uni Liq-Delta + HTF v6"),
     OTE_FIB("OTE Fib 5m"),
     RANGE_2_6("2.6 Range"),
-    VWAP_PRO_BANDS("VWAP Bands Pro")
+    VWAP_PRO_BANDS("VWAP Bands Pro"),
+    HALF_TREND_ENGINE("HalfTrend"),
+    LUXY_UT_GOD_MODE("Luxy UT"),
+    TREND_TARGET_RIBBON("Target Ribbon"),
+    SELF_AWARE_TREND("Self-Aware ST"),
+    PRECISION_SNIPER("Precision Sniper"),
+    SESSION_VOLUME_PROFILE("Session VP"),
+    VOLUME_FOOTPRINT_DELTA("Footprint+Δ"),
+    INSIDE_BAR_PRO("Inside Bar Pro"),
+    FIVE_EMA_REVERSAL("5 EMA 15m"),
+    FVG_IFVG_PRO("FVG + IFVG"),
+    LIQUIDITY_SWEEP_PRO("Sweep No-50/50")
 }
 
 enum class LowerPane(val label: String) {
@@ -315,6 +350,7 @@ data class ChartUiState(
     val tvZoomDirection: Int = 0,
     val renkoConfig: AiRenkoConfig = AiRenkoConfig(),
     val vwapBandsConfig: VwapBandsConfig = VwapBandsConfig(),
+    val footprintConfig: FootprintConfig = FootprintConfig(),
     val vwapBandsPreferences: VwapBandsPreferences = VwapBandsPreferences.DEFAULT,
     val vwapBacktestReport: VwapBacktestReport = VwapBacktestReport(),
     val vwapWallConfluence: VwapWallConfluenceResult? = null,
@@ -778,6 +814,7 @@ class ChartViewModel @Inject constructor(
             tvZoomDirection = status.interactive.tvZoomDirection,
             renkoConfig = status.interactive.renkoConfig,
             vwapBandsConfig = status.interactive.vwapBandsConfig,
+            footprintConfig = status.interactive.footprintConfig,
             vwapBandsPreferences = vwapBundle.prefs,
             vwapBacktestReport = computed.vwapBacktestReport,
             vwapWallConfluence = computed.vwapWallConfluence,
@@ -1956,7 +1993,18 @@ class ChartViewModel @Inject constructor(
                 liquidityDeltaProfiler = ChartIndicator.LIQUIDITY_DELTA_PROFILER in indicators,
                 oteFib = ChartIndicator.OTE_FIB in indicators,
                 range26 = ChartIndicator.RANGE_2_6 in indicators,
-                vwapProBands = ChartIndicator.VWAP_PRO_BANDS in indicators
+                vwapProBands = ChartIndicator.VWAP_PRO_BANDS in indicators,
+                halfTrendEngine = ChartIndicator.HALF_TREND_ENGINE in indicators,
+                luxyUtGodMode = ChartIndicator.LUXY_UT_GOD_MODE in indicators,
+                trendTargetRibbon = ChartIndicator.TREND_TARGET_RIBBON in indicators,
+                selfAwareTrend = ChartIndicator.SELF_AWARE_TREND in indicators,
+                precisionSniper = ChartIndicator.PRECISION_SNIPER in indicators,
+                sessionVolumeProfile = ChartIndicator.SESSION_VOLUME_PROFILE in indicators,
+                volumeFootprintDelta = ChartIndicator.VOLUME_FOOTPRINT_DELTA in indicators,
+                insideBarPro = ChartIndicator.INSIDE_BAR_PRO in indicators,
+                fiveEmaReversal = ChartIndicator.FIVE_EMA_REVERSAL in indicators,
+                fvgIfvgPro = ChartIndicator.FVG_IFVG_PRO in indicators,
+                liquiditySweepPro = ChartIndicator.LIQUIDITY_SWEEP_PRO in indicators
             )
         }
         val turnedOn = toggled != null && toggled in indicators
@@ -2103,9 +2151,90 @@ class ChartViewModel @Inject constructor(
                     syncIndicatorFlag(ChartIndicator.VWAP_PRO_BANDS, next)
                     o.copy(vwapProBands = next)
                 }
+                OverlayKey.HALF_TREND_ENGINE -> {
+                    val next = !o.halfTrendEngine
+                    syncIndicatorFlag(ChartIndicator.HALF_TREND_ENGINE, next)
+                    o.copy(halfTrendEngine = next)
+                }
+                OverlayKey.LUXY_UT_GOD_MODE -> {
+                    val next = !o.luxyUtGodMode
+                    syncIndicatorFlag(ChartIndicator.LUXY_UT_GOD_MODE, next)
+                    o.copy(luxyUtGodMode = next)
+                }
+                OverlayKey.TREND_TARGET_RIBBON -> {
+                    val next = !o.trendTargetRibbon
+                    syncIndicatorFlag(ChartIndicator.TREND_TARGET_RIBBON, next)
+                    o.copy(trendTargetRibbon = next)
+                }
+                OverlayKey.SELF_AWARE_TREND -> {
+                    val next = !o.selfAwareTrend
+                    syncIndicatorFlag(ChartIndicator.SELF_AWARE_TREND, next)
+                    o.copy(selfAwareTrend = next)
+                }
+                OverlayKey.PRECISION_SNIPER -> {
+                    val next = !o.precisionSniper
+                    syncIndicatorFlag(ChartIndicator.PRECISION_SNIPER, next)
+                    o.copy(precisionSniper = next)
+                }
+                OverlayKey.SESSION_VOLUME_PROFILE -> {
+                    val next = !o.sessionVolumeProfile
+                    syncIndicatorFlag(ChartIndicator.SESSION_VOLUME_PROFILE, next)
+                    o.copy(sessionVolumeProfile = next)
+                }
+                OverlayKey.VOLUME_FOOTPRINT_DELTA -> {
+                    val next = !o.volumeFootprintDelta
+                    syncIndicatorFlag(ChartIndicator.VOLUME_FOOTPRINT_DELTA, next)
+                    o.copy(volumeFootprintDelta = next)
+                }
+                OverlayKey.INSIDE_BAR_PRO -> {
+                    val next = !o.insideBarPro
+                    syncIndicatorFlag(ChartIndicator.INSIDE_BAR_PRO, next)
+                    o.copy(insideBarPro = next)
+                }
+                OverlayKey.FIVE_EMA_REVERSAL -> {
+                    val next = !o.fiveEmaReversal
+                    syncIndicatorFlag(ChartIndicator.FIVE_EMA_REVERSAL, next)
+                    o.copy(fiveEmaReversal = next)
+                }
+                OverlayKey.FVG_IFVG_PRO -> {
+                    val next = !o.fvgIfvgPro
+                    syncIndicatorFlag(ChartIndicator.FVG_IFVG_PRO, next)
+                    o.copy(fvgIfvgPro = next)
+                }
+                OverlayKey.LIQUIDITY_SWEEP_PRO -> {
+                    val next = !o.liquiditySweepPro
+                    syncIndicatorFlag(ChartIndicator.LIQUIDITY_SWEEP_PRO, next)
+                    o.copy(liquiditySweepPro = next)
+                }
             }
         }
     }
+
+    fun updateFootprintConfig(transform: (FootprintConfig) -> FootprintConfig) {
+        _interactive.update { it.copy(footprintConfig = transform(it.footprintConfig)) }
+        recomputeSoon()
+    }
+
+    fun setFootprintDisplayMode(mode: FootprintDisplayMode) =
+        updateFootprintConfig { it.copy(displayMode = mode) }
+
+    fun setFootprintImbalanceRatio(ratio: Double) =
+        updateFootprintConfig { it.copy(imbalanceRatio = ratio) }
+
+    fun setFootprintRows(rows: Int) =
+        updateFootprintConfig { it.copy(rowsPerBar = rows) }
+
+    fun toggleFootprintValueArea() =
+        updateFootprintConfig { it.copy(showValueArea = !it.showValueArea) }
+
+    fun toggleFootprintRays() =
+        updateFootprintConfig { it.copy(showStackedRays = !it.showStackedRays) }
+
+    fun toggleFootprintUnfinished() =
+        updateFootprintConfig { it.copy(showUnfinishedAuction = !it.showUnfinishedAuction) }
+
+    fun toggleFootprintTable() =
+        updateFootprintConfig { it.copy(showSummaryTable = !it.showSummaryTable) }
 
     fun updateLiquidityProfilerConfig(config: LiquidityDeltaProfilerConfig) {
         _interactive.update { it.copy(liquidityProfilerConfig = config) }
@@ -2855,6 +2984,7 @@ class ChartViewModel @Inject constructor(
         }
         val renkoCfg = _interactive.value.renkoConfig
         val vwapCfg = _interactive.value.vwapBandsConfig
+        val fpCfg = _interactive.value.footprintConfig
         val liveTrades = orderflowTapeRepository.tradesFor(curSym).value
         val visibleLimit = _visibleBars.value
         val computed = withContext(Dispatchers.Default) {
@@ -2867,6 +2997,7 @@ class ChartViewModel @Inject constructor(
                         higherTimeframe = htf,
                         renkoConfig = renkoCfg,
                         vwapBandsConfig = vwapCfg,
+                        footprintConfig = fpCfg,
                         symbol = curSym
                     )
                 } else null
@@ -3180,6 +3311,7 @@ class ChartViewModel @Inject constructor(
         val tvZoomDirection: Int = 0,
         val renkoConfig: AiRenkoConfig = AiRenkoConfig(),
         val vwapBandsConfig: VwapBandsConfig = VwapBandsConfig(),
+        val footprintConfig: FootprintConfig = FootprintConfig(),
         val selectedPatternId: String? = null,
         val amdAnchorMode: AmdRangeAnchorMode = AmdRangeAnchorMode.AUTO_ACCUMULATION,
         val amdRowCount: Int = 28,

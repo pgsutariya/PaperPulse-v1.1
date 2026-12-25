@@ -49,8 +49,14 @@ import com.example.domain.analysis.VwapBandsConfig
 import com.example.domain.analysis.VwapConfirmedCandleSignal
 import com.example.domain.analysis.VwapMarketRegime
 import com.example.domain.analysis.VwapScanRow
+import com.example.domain.model.Instrument
+import com.example.domain.signal.SignalStopManager
 import com.example.domain.signal.Timeframe
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.SignalLifecycleMath
+import com.example.ui.components.SignalLifecycleTimingRow
+import com.example.ui.components.SignalProgressMath
+import com.example.ui.components.StopEntryTargetProgressSection
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceSmall
 import java.time.Instant
@@ -109,7 +115,8 @@ fun VwapProSignalsTab(
         tickSize: Double
     ) -> Unit,
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 24.dp)
+    contentPadding: PaddingValues = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 24.dp),
+    quotesBySymbol: Map<String, Instrument> = emptyMap()
 ) {
     val colors = LocalTradingColors.current
 
@@ -399,6 +406,8 @@ fun VwapProSignalsTab(
                     row = row,
                     candleSignal = candleSig,
                     timeframe = state.timeframe,
+                    liveInstrument = quotesBySymbol[row.symbol.uppercase(Locale.US)],
+                    fallbackScannedAtMillis = state.lastScannedAtMillis,
                     onOpenChart = { onOpenChart(row.symbol, state.timeframe.name) },
                     onTradeSignal = onTradeSignal
                 )
@@ -412,6 +421,8 @@ private fun VwapProSignalCard(
     row: VwapScanRow,
     candleSignal: VwapConfirmedCandleSignal?,
     timeframe: Timeframe,
+    liveInstrument: Instrument?,
+    fallbackScannedAtMillis: Long?,
     onOpenChart: () -> Unit,
     onTradeSignal: (
         symbol: String,
@@ -443,7 +454,11 @@ private fun VwapProSignalCard(
     val tradeEntry = primaryBandSig?.price ?: candleSignal?.price
     val tradeSl = primaryBandSig?.stopLoss ?: candleSignal?.stopLoss
     val tradeT1 = primaryBandSig?.target1 ?: candleSignal?.target1
+    val tradeT2 = primaryBandSig?.target2 ?: candleSignal?.target2
     val tradeTag = primaryBandSig?.kind?.chartTag ?: candleSignal?.kind?.chartTag
+    val rawArmedTs = primaryBandSig?.timestampMillis ?: candleSignal?.timestampMillis ?: fallbackScannedAtMillis
+    val armedAtMillis = rawArmedTs?.takeIf { it > 0L } ?: remember(row.symbol, timeframe) { System.currentTimeMillis() }
+    val liveLtp = liveInstrument?.ltp?.toDouble()?.takeIf { it > 0.0 } ?: row.ltp
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -650,6 +665,82 @@ private fun VwapProSignalCard(
                         modifier = Modifier.weight(1f)
                     )
                 }
+            }
+
+            // 5b. Center-Zero Stop — Entry — Target (T1/T2/T3) Progress Slider & Armed/Triggered/Closed Timing
+            if (tradeIsLong != null && tradeEntry != null && tradeSl != null && tradeT1 != null && tradeTag != null) {
+                val levels = remember(tradeEntry, tradeSl, tradeT1, tradeT2, tradeIsLong) {
+                    SignalLifecycleMath.deriveTargets(
+                        entry = tradeEntry,
+                        stop = tradeSl,
+                        target1 = tradeT1,
+                        explicitT2 = tradeT2,
+                        isLong = tradeIsLong
+                    )
+                }
+                val stopState = remember(row.symbol, timeframe, tradeTag, tradeEntry, tradeSl, levels.t1, tradeIsLong, liveLtp) {
+                    SignalStopManager.evaluateMonotonic(
+                        key = "vwap_pro:${row.symbol}_${timeframe.name}_${tradeTag}_$armedAtMillis",
+                        entry = tradeEntry,
+                        currentStop = tradeSl,
+                        initialStop = tradeSl,
+                        target1 = levels.t1,
+                        isLong = tradeIsLong,
+                        livePrice = liveLtp
+                    )
+                }
+                val progress = remember(tradeEntry, stopState.effectiveStop, levels.t1, liveLtp, tradeIsLong) {
+                    SignalProgressMath.compute(
+                        entry = tradeEntry,
+                        stop = stopState.effectiveStop,
+                        target = levels.t1,
+                        liveLtp = liveLtp,
+                        isLong = tradeIsLong
+                    )
+                }
+                val lifecycle = remember(stopState, levels.t3, liveLtp, tradeIsLong) {
+                    SignalLifecycleMath.evaluateLiveState(
+                        stopState = stopState,
+                        t3 = levels.t3,
+                        livePrice = liveLtp,
+                        isLong = tradeIsLong
+                    )
+                }
+                val closedAtMillis = remember(row.symbol, tradeTag, armedAtMillis, lifecycle.isClosed) {
+                    if (lifecycle.isClosed) System.currentTimeMillis() else null
+                }
+                val secondaryNote = SignalLifecycleMath.formatSecondaryTargetsNote(
+                    levels = levels,
+                    formatPrice = { "${row.currencySymbol}${fmt(it)}" },
+                    originalStopText = if (stopState.hasStopMoved) "${row.currencySymbol}${fmt(tradeSl)}" else null,
+                    extraSuffix = lifecycle.closedReason
+                )
+
+                StopEntryTargetProgressSection(
+                    metrics = progress,
+                    stopText = "${row.currencySymbol}${fmt(stopState.effectiveStop)}",
+                    entryText = "${row.currencySymbol}${fmt(tradeEntry)}",
+                    targetText = "${row.currencySymbol}${fmt(levels.t1)}",
+                    stopLabel = stopState.stopLabel("Stop"),
+                    entryLabel = "Entry",
+                    targetLabel = "Target",
+                    secondaryTargetsNote = secondaryNote,
+                    modifier = Modifier.testTag("vwap_pro_progress_${row.symbol.lowercase(Locale.US)}")
+                )
+
+                SignalLifecycleTimingRow(
+                    timingLine = SignalStopManager.formatTimingLine(
+                        armedAtMillis = armedAtMillis,
+                        triggeredAtMillis = stopState.triggeredAtMillis,
+                        breakEvenAtMillis = stopState.breakEvenAtMillis,
+                        closedAtMillis = closedAtMillis
+                    ),
+                    statusLabel = lifecycle.statusLabel,
+                    isClosed = lifecycle.isClosed,
+                    isTriggered = lifecycle.isTriggered,
+                    isTrailOrCost = lifecycle.isTrailOrCost,
+                    modifier = Modifier.testTag("vwap_pro_lifecycle_${row.symbol.lowercase(Locale.US)}")
+                )
             }
 
             HorizontalDivider(color = colors.border.copy(alpha = 0.55f))

@@ -126,6 +126,61 @@ enum class ChartIndicator(
         displayName = "VWAP Bands Pro (±1/2/3σ)",
         subtitle = "Welford multi-asset VWAP, 3 SD bands, weekly/MCX 17:00 anchor & signals",
         category = ChartIndicatorCategory.OVERLAYS
+    ),
+    HALF_TREND_ENGINE(
+        displayName = "HalfTrend Signal Engine",
+        subtitle = "BigBeluga-style HalfTrend flips with auto SL & 3 target levels",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    LUXY_UT_GOD_MODE(
+        displayName = "Luxy UT God Mode",
+        subtitle = "UT Bot ATR trail with choppy-market filter & 0–100 confidence score",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    TREND_TARGET_RIBBON(
+        displayName = "Trend Target Ribbon",
+        subtitle = "5-EMA color-changing ribbon with auto targets & hit checkmarks (✓)",
+        category = ChartIndicatorCategory.MOVING_AVERAGES
+    ),
+    SELF_AWARE_TREND(
+        displayName = "Self-Aware Trend System",
+        subtitle = "ER-adaptive SuperTrend scoring every signal out of 100",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    PRECISION_SNIPER(
+        displayName = "Precision Sniper",
+        subtitle = "Multi-evidence confluence grading signals A+ / A / B (hides weak)",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    SESSION_VOLUME_PROFILE(
+        displayName = "Session Volume Profile",
+        subtitle = "Per-session Up/Down histogram, POC, 70% VAH/VAL, HVN/LVN & dev POC",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    VOLUME_FOOTPRINT_DELTA(
+        displayName = "Volume Footprint & Delta",
+        subtitle = "Bid×Ask ladder, 300% diagonal imbalances, bar POC & session CVD",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    INSIDE_BAR_PRO(
+        displayName = "Inside Bar 5m Pro",
+        subtitle = "Expansion mother bar + pin-bar inside pause + confirmed breakout",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    FIVE_EMA_REVERSAL(
+        displayName = "5 EMA Reversal 15m Pro",
+        subtitle = "Detached alert candle + RSI/wick filter + 1:3 R:R target",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    FVG_IFVG_PRO(
+        displayName = "FVG Types + IFVG",
+        subtitle = "Breakaway, Continuation & Exhaustion FVGs + Inverse FVG flips",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    LIQUIDITY_SWEEP_PRO(
+        displayName = "Liquidity Sweep (No 50/50)",
+        subtitle = "PDH/PDL/EQH/EQL sweeps blocking mid-range 35%–65% chop",
+        category = ChartIndicatorCategory.OVERLAYS
     )
 }
 

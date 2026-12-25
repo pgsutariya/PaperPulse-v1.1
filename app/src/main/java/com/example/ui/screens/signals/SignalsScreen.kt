@@ -126,6 +126,7 @@ fun SignalsScreen(
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val pinnedTabKeys by viewModel.pinnedTabKeys.collectAsStateWithLifecycle()
     val vwapProState by viewModel.vwapProTab.collectAsStateWithLifecycle()
+    val tvSuiteState by viewModel.tvSuiteTab.collectAsStateWithLifecycle()
     val tradingColors = LocalTradingColors.current
 
     androidx.compose.runtime.LaunchedEffect(viewModel) {
@@ -187,6 +188,10 @@ fun SignalsScreen(
             SignalsTab.SETUPS -> "${tab.label} (${state.patternSetupsCount})"
             SignalsTab.VWAP_PRO -> {
                 val c = vwapProState.activeSignalsCount
+                if (c > 0) "${tab.label} ($c)" else tab.label
+            }
+            SignalsTab.TV_SUITE -> {
+                val c = tvSuiteState.activeSignalsCount
                 if (c > 0) "${tab.label} ($c)" else tab.label
             }
             SignalsTab.LIQ_DELTA_HTF -> "${tab.label} (${state.liqDeltaTab.setups.size})"
@@ -553,13 +558,13 @@ fun SignalsScreen(
                             selectedContainerColor = when (tab) {
                                 SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.QUANT_GROWTHVISTA, SignalsTab.WHALE_FOOTPRINT -> tradingColors.bullishContainer
                                 SignalsTab.AMD_POC, SignalsTab.OPTION_SCALPER, SignalsTab.ASTRO_EVENTS -> tradingColors.amberContainer
-                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO -> tradingColors.violetContainer
+                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE -> tradingColors.violetContainer
                                 else -> MaterialTheme.colorScheme.primaryContainer
                             },
                             selectedLabelColor = when (tab) {
                                 SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.QUANT_GROWTHVISTA, SignalsTab.WHALE_FOOTPRINT -> tradingColors.bullish
                                 SignalsTab.AMD_POC, SignalsTab.OPTION_SCALPER, SignalsTab.ASTRO_EVENTS -> tradingColors.amber
-                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO -> tradingColors.violet
+                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE -> tradingColors.violet
                                 else -> MaterialTheme.colorScheme.primary
                             }
                         )
@@ -585,8 +590,8 @@ fun SignalsScreen(
                 )
             }
 
-            // Persistent Strict MTF + Auto Paper-Trade strip on all tabs EXCEPT Saved, Performance (History), Setups, and VWAP Pro
-            if (selectedTab != SignalsTab.SAVED && selectedTab != SignalsTab.HISTORY && selectedTab != SignalsTab.SETUPS && selectedTab != SignalsTab.VWAP_PRO) {
+            // Persistent Strict MTF + Auto Paper-Trade strip on all tabs EXCEPT Saved, Performance (History), Setups, VWAP Pro, and TV Suite
+            if (selectedTab != SignalsTab.SAVED && selectedTab != SignalsTab.HISTORY && selectedTab != SignalsTab.SETUPS && selectedTab != SignalsTab.VWAP_PRO && selectedTab != SignalsTab.TV_SUITE) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -692,6 +697,7 @@ fun SignalsScreen(
                             onCreateOrderFromSignal(viewModel.resolveAmdOptionOrderRoute(analysis, strike, optType))
                         },
                         modifier = Modifier.fillMaxSize(),
+                        quotesBySymbol = state.quotesBySymbol,
                         contentPadding = signalsContentPadding,
                         headerContent = {}
                     )
@@ -800,6 +806,28 @@ fun SignalsScreen(
                             )
                         },
                         modifier = Modifier.fillMaxSize(),
+                        quotesBySymbol = state.quotesBySymbol,
+                        contentPadding = signalsContentPadding
+                    )
+                }
+
+                selectedTab == SignalsTab.TV_SUITE -> {
+                    TvProSuiteSignalsTab(
+                        state = tvSuiteState,
+                        onSelectTimeframe = viewModel::setTvSuiteTimeframe,
+                        onSelectCategory = viewModel::setTvSuiteCategory,
+                        onSelectSource = viewModel::setTvSuiteSource,
+                        onSelectGroup = viewModel::setTvSuiteGroup,
+                        onSelectDirection = viewModel::setTvSuiteDirection,
+                        onToggleHighGradeOnly = viewModel::toggleTvSuiteHighGradeOnly,
+                        onSearchQueryChange = viewModel::setTvSuiteSearchQuery,
+                        onScanNow = viewModel::scanTvSuiteSetups,
+                        onOpenChart = onOpenChart,
+                        onTradeSignal = { item ->
+                            onCreateOrderFromSignal(viewModel.buildPrefilledOrderRouteForTvSuite(item))
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        quotesBySymbol = state.quotesBySymbol,
                         contentPadding = signalsContentPadding
                     )
                 }

@@ -3,6 +3,8 @@ package com.example.data.news
 import android.content.Context
 import android.util.Log
 import com.example.data.ai.ensureFirebaseInitialized
+import com.example.data.ai.isAppCheckTokenError
+import com.example.data.ai.markAppCheckTokenRejected
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketSegment
 import com.google.firebase.Firebase
@@ -203,9 +205,15 @@ class WatchlistNewsGroundingEngine @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Search-grounded news failed", e)
-            val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
-                ?: "Search-grounded news failed. Check network connection and retry."
+            val msg = if (isAppCheckTokenError(e)) {
+                markAppCheckTokenRejected(context)
+                Log.w(TAG, "Search-grounded news rejected by Firebase App Check; cached token cleared.")
+                "Firebase App Check attestation rejected on this build. Check App Check configuration or retry."
+            } else {
+                Log.e(TAG, "Search-grounded news failed", e)
+                e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Search-grounded news failed. Check network connection and retry."
+            }
             Result.failure(IllegalStateException(msg, e))
         }
     }

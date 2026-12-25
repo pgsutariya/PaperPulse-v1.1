@@ -72,7 +72,11 @@ data class ChartAnalysis(
     val bollingerBands: List<BollingerBandPoint?> = emptyList(),
     val macd: List<MacdPoint?> = emptyList(),
     val stochastic: List<StochPoint?> = emptyList(),
-    val vwapPro: MultiAssetVwapSnapshot = MultiAssetVwapSnapshot()
+    val vwapPro: MultiAssetVwapSnapshot = MultiAssetVwapSnapshot(),
+    val tvTop5: TradingViewTop5Snapshot = TradingViewTop5Snapshot(),
+    val sessionVp: SessionVolumeProfileSnapshot = SessionVolumeProfileSnapshot(),
+    val tvFootprint: TradingViewFootprintSnapshot = TradingViewFootprintSnapshot(),
+    val refinedShorts: RefinedShortsSnapshot = RefinedShortsSnapshot()
 ) {
     val lastClose: Double get() = candles.lastOrNull()?.close ?: 0.0
     val volumeAboveMa: Boolean
@@ -92,6 +96,7 @@ object MarketAnalyzer {
         backtestRatio: Double = 2.0,
         renkoConfig: AiRenkoConfig = AiRenkoConfig(),
         vwapBandsConfig: VwapBandsConfig = VwapBandsConfig(),
+        footprintConfig: FootprintConfig = FootprintConfig(),
         symbol: String = ""
     ): ChartAnalysis {
         val closes = candles.map { it.close }
@@ -173,6 +178,28 @@ object MarketAnalyzer {
             config = vwapBandsConfig,
             symbol = symbol
         )
+        val tvTop5 = TradingViewTop5Snapshot(
+            halfTrend = HalfTrendSignalEngine.compute(candles),
+            luxyUt = LuxyUtGodModeEngine.compute(candles),
+            trendRibbon = TrendTargetRibbonEngine.compute(candles),
+            selfAwareTrend = SelfAwareTrendEngine.compute(candles),
+            precisionSniper = PrecisionSniperEngine.compute(candles)
+        )
+        val sessionVp = SessionVolumeProfileEngine.compute(
+            candles = candles,
+            timeframe = timeframe,
+            segment = segment
+        )
+        val tvFootprint = TradingViewFootprintEngine.compute(
+            candles = candles,
+            segment = segment,
+            symbol = symbol,
+            config = footprintConfig
+        )
+        val refinedShorts = RefinedShortsStrategiesEngine.compute(
+            candles = candles,
+            segment = segment
+        )
 
         return ChartAnalysis(
             candles = candles,
@@ -226,7 +253,11 @@ object MarketAnalyzer {
             bollingerBands = TechnicalIndicators.bollingerBands(closes, 20, 2.0),
             macd = TechnicalIndicators.macd(closes, 12, 26, 9),
             stochastic = TechnicalIndicators.stochastic(candles, 14, 3),
-            vwapPro = vwapPro
+            vwapPro = vwapPro,
+            tvTop5 = tvTop5,
+            sessionVp = sessionVp,
+            tvFootprint = tvFootprint,
+            refinedShorts = refinedShorts
         )
     }
 
