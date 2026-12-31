@@ -248,48 +248,6 @@ class SetupsViewModel @Inject constructor(
         val quotesMap = instruments.associateBy { it.symbol.uppercase(Locale.US) }
         // Keep Data Dash strictly scoped to purely option-chain-generated setups across all 5 tiers.
         val rawChainOpen = open.filter { ChainSetupScope.isChainSetup(it) }
-        val openChainIds = rawChainOpen.mapTo(HashSet(rawChainOpen.size)) { it.id }
-        if (promotedBreakEvenIds.isNotEmpty()) promotedBreakEvenIds.retainAll(openChainIds)
-        trailGuard.retainOpenIds(openChainIds)
-        // Promote active SWING / TRADE setups to cost-to-cost at 50%, and trail post-T1 stops 0.5R behind best price.
-        for (rawSetup in rawChainOpen) {
-            val displaySymbol = ChainSetupScope.displaySymbol(rawSetup.symbol)
-            val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(displaySymbol)
-                ?: displaySymbol.uppercase(Locale.US)
-            val livePrice = resolveLiveInstrument(displaySymbol, quotesMap, underlying)?.ltp?.toDouble()
-            if (livePrice == null || livePrice <= 0.0) continue
-
-            val pastT1WhileActive = rawSetup.status == SetupStatus.ACTIVE &&
-                rawSetup.direction * (livePrice - rawSetup.target1) >= 0.0
-            if (rawSetup.status == SetupStatus.AT_T1 || rawSetup.status == SetupStatus.AT_T2 || pastT1WhileActive) {
-                val trailed = SetupTracker.trailedStopAfterT1(rawSetup, livePrice)
-                if (trailGuard.tryAcquireTrail(rawSetup, trailed)) {
-                    viewModelScope.launch(Dispatchers.IO) {
-                        var ok = false
-                        try {
-                            setupTracker.trailStopAfterT1IfEligible(rawSetup, livePrice)
-                            ok = true
-                        } finally {
-                            trailGuard.finishTrail(rawSetup.id, succeeded = ok)
-                        }
-                    }
-                }
-            } else if (rawSetup.status == SetupStatus.ACTIVE &&
-                rawSetup.breakEvenAtMillis == null &&
-                !promotedBreakEvenIds.contains(rawSetup.id) &&
-                isLiveBreakEvenReached(rawSetup, livePrice)
-            ) {
-                if (promotedBreakEvenIds.add(rawSetup.id)) {
-                    viewModelScope.launch(Dispatchers.IO) {
-                        runCatching {
-                            setupTracker.promoteStopToCostIfEligible(rawSetup, livePrice)
-                        }.onFailure {
-                            promotedBreakEvenIds.remove(rawSetup.id)
-                        }
-                    }
-                }
-            }
-        }
         val chainOpen = SetupBoard.openOrdered(
             rawChainOpen.map { ChainSetupScope.normalizeForDisplay(it) }
         )
@@ -299,30 +257,6 @@ class SetupsViewModel @Inject constructor(
         )
         val orderedScores = SetupBoard.byConviction(scores) { it.score }
         val scoresMap = orderedScores.associateBy { it.underlying.uppercase(Locale.US) }
-
-        // Ensure every MCX / BSE / NSE F&O underlying displayed in Data Dash exists in the live
-        // instrument universe so its spot price, progress track, and trailing stops move live.
-        if (instruments.isNotEmpty()) {
-            for (score in orderedScores) {
-                val u = score.underlying.trim().uppercase(Locale.US)
-                if (u.isBlank()) continue
-                if (resolveLiveInstrument(u, quotesMap, u) == null && ensuredUnderlyings.add(u)) {
-                    val seg = ScanUniverse.defaultSegment(u)
-                    val fallbackSpot = score.spot.takeIf { it > 0.0 }
-                    viewModelScope.launch(Dispatchers.IO) {
-                        runCatching {
-                            marketDataRepository.ensureInstrumentAvailable(
-                                symbol = u,
-                                preferredSegment = seg,
-                                fallbackPrice = fallbackSpot
-                            )
-                        }.onFailure {
-                            ensuredUnderlyings.remove(u)
-                        }
-                    }
-                }
-            }
-        }
 
         val signalItems = buildDataDashSignals(
             openChainSetups = open,
@@ -369,31 +303,94 @@ class SetupsViewModel @Inject constructor(
     )
 
     init {
-        viewModelScope.launch(Dispatchers.Default) {
+        viewModelScope.launch(Dispatchers.IO) {
             uiState.collect { st ->
-                if (!st.isLoaded || st.signals.isEmpty()) return@collect
-                val candidates = st.signals.mapNotNull { sig ->
-                    if (sig.direction == 0) return@mapNotNull null
-                    val entry = sig.triggerPrice ?: sig.liveLtp ?: sig.spotPrice ?: return@mapNotNull null
-                    val sl = sig.stopLoss ?: return@mapNotNull null
-                    val t1 = sig.target1 ?: return@mapNotNull null
-                    val conf = (sig.chainScore ?: sig.strength ?: 0).coerceIn(0, 100)
-                    AutoPaperTradeCoordinator.AutoTradeCandidate(
-                        candidateId = "datadash_${sig.id}",
-                        symbol = sig.symbol,
-                        segment = sig.segment,
-                        isLong = sig.direction > 0,
-                        entryPrice = entry,
-                        stopLoss = sl,
-                        target1 = t1,
-                        confidenceScore = conf,
-                        isSwing = sig.tier == SetupTier.SWING,
-                        strategyTag = "AUTO_FNO_DATA_DASH_${sig.tier?.name ?: "PLAN"}"
-                    )
+                if (!st.isLoaded) return@collect
+                val quotesMap = st.quotesBySymbol
+                val rawChainOpen = st.open
+                val openChainIds = rawChainOpen.mapTo(HashSet(rawChainOpen.size)) { it.id }
+                if (promotedBreakEvenIds.isNotEmpty()) promotedBreakEvenIds.retainAll(openChainIds)
+                trailGuard.retainOpenIds(openChainIds)
+
+                for (rawSetup in rawChainOpen) {
+                    val displaySymbol = ChainSetupScope.displaySymbol(rawSetup.symbol)
+                    val underlying = OptionChainEligibility.resolveUnderlyingForSymbol(displaySymbol)
+                        ?: displaySymbol.uppercase(Locale.US)
+                    val livePrice = resolveLiveInstrument(displaySymbol, quotesMap, underlying)?.ltp?.toDouble()
+                    if (livePrice == null || livePrice <= 0.0) continue
+
+                    val pastT1WhileActive = rawSetup.status == SetupStatus.ACTIVE &&
+                        rawSetup.direction * (livePrice - rawSetup.target1) >= 0.0
+                    if (rawSetup.status == SetupStatus.AT_T1 || rawSetup.status == SetupStatus.AT_T2 || pastT1WhileActive) {
+                        val trailed = SetupTracker.trailedStopAfterT1(rawSetup, livePrice)
+                        if (trailGuard.tryAcquireTrail(rawSetup, trailed)) {
+                            var ok = false
+                            try {
+                                setupTracker.trailStopAfterT1IfEligible(rawSetup, livePrice)
+                                ok = true
+                            } finally {
+                                trailGuard.finishTrail(rawSetup.id, succeeded = ok)
+                            }
+                        }
+                    } else if (rawSetup.status == SetupStatus.ACTIVE &&
+                        rawSetup.breakEvenAtMillis == null &&
+                        !promotedBreakEvenIds.contains(rawSetup.id) &&
+                        isLiveBreakEvenReached(rawSetup, livePrice)
+                    ) {
+                        if (promotedBreakEvenIds.add(rawSetup.id)) {
+                            runCatching {
+                                setupTracker.promoteStopToCostIfEligible(rawSetup, livePrice)
+                            }.onFailure {
+                                promotedBreakEvenIds.remove(rawSetup.id)
+                            }
+                        }
+                    }
                 }
-                if (candidates.isNotEmpty()) {
-                    runCatching {
-                        autoPaperTradeCoordinator.autoExecuteSetupCandidates(candidates, "FNO_DATA_DASH")
+
+                if (quotesMap.isNotEmpty()) {
+                    for (score in st.scores) {
+                        val u = score.underlying.trim().uppercase(Locale.US)
+                        if (u.isBlank()) continue
+                        if (resolveLiveInstrument(u, quotesMap, u) == null && ensuredUnderlyings.add(u)) {
+                            val seg = ScanUniverse.defaultSegment(u)
+                            val fallbackSpot = score.spot.takeIf { it > 0.0 }
+                            runCatching {
+                                marketDataRepository.ensureInstrumentAvailable(
+                                    symbol = u,
+                                    preferredSegment = seg,
+                                    fallbackPrice = fallbackSpot
+                                )
+                            }.onFailure {
+                                ensuredUnderlyings.remove(u)
+                            }
+                        }
+                    }
+                }
+
+                if (st.signals.isNotEmpty()) {
+                    val candidates = st.signals.mapNotNull { sig ->
+                        if (sig.direction == 0) return@mapNotNull null
+                        val entry = sig.triggerPrice ?: sig.liveLtp ?: sig.spotPrice ?: return@mapNotNull null
+                        val sl = sig.stopLoss ?: return@mapNotNull null
+                        val t1 = sig.target1 ?: return@mapNotNull null
+                        val conf = (sig.chainScore ?: sig.strength ?: 0).coerceIn(0, 100)
+                        AutoPaperTradeCoordinator.AutoTradeCandidate(
+                            candidateId = "datadash_${sig.id}",
+                            symbol = sig.symbol,
+                            segment = sig.segment,
+                            isLong = sig.direction > 0,
+                            entryPrice = entry,
+                            stopLoss = sl,
+                            target1 = t1,
+                            confidenceScore = conf,
+                            isSwing = sig.tier == SetupTier.SWING,
+                            strategyTag = "AUTO_FNO_DATA_DASH_${sig.tier?.name ?: "PLAN"}"
+                        )
+                    }
+                    if (candidates.isNotEmpty()) {
+                        runCatching {
+                            autoPaperTradeCoordinator.autoExecuteSetupCandidates(candidates, "FNO_DATA_DASH")
+                        }
                     }
                 }
                 kotlinx.coroutines.delay(3_000L)

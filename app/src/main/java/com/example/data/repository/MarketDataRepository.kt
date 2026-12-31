@@ -1,5 +1,7 @@
 package com.example.data.repository
 
+import com.example.data.cache.LivePriceCache
+import com.example.data.cache.PriceFreshness
 import com.example.data.feed.live.AngelScripSearchResult
 import com.example.data.feed.live.BrokerFeedSettings
 import com.example.data.feed.live.FeedType
@@ -22,6 +24,10 @@ import java.math.BigDecimal
 interface MarketDataRepository {
     val instruments: Flow<List<Instrument>>
     val ticks: Flow<PriceTick>
+    /** Unthrottled accepted live tick stream (one event per received valid tick). */
+    val rawTicks: Flow<PriceTick> get() = ticks
+    /** Process-wide thread-safe live price cache keyed by (exchange, token). */
+    val livePriceCache: LivePriceCache get() = fallbackEmptyCache
     val connectionState: StateFlow<FeedConnectionState>
 
     val segmentConfigs: StateFlow<Map<MarketSegment, SegmentFeedConfig>>
@@ -109,9 +115,29 @@ interface MarketDataRepository {
     fun hasLiveQuote(symbol: String): Boolean = false
 
     /**
+     * Evaluates whether [symbol]'s latest cached price is LIVE, STALE (>5s in market hours or
+     * reloaded from disk after restart), or CLOSED (outside session hours).
+     */
+    fun getPriceFreshness(
+        symbol: String,
+        segment: MarketSegment,
+        instrumentType: InstrumentType = InstrumentType.STOCK,
+        nowMillis: Long = System.currentTimeMillis()
+    ): PriceFreshness = PriceFreshness.LIVE
+
+    /**
+     * Updates the exact set of broker-fed symbols currently needed (watchlist, armed signals,
+     * open paper trades, active chart) so WebSocket subscribes only to active symbols and
+     * unsubscribes unused ones.
+     */
+    fun updateNeededBrokerSymbols(symbols: Collection<String>) = Unit
+
+    /**
      * Pushes live spot index quotes (e.g. from Global Markets live refresh) into the repository
      * for segments not already driven by a connected live broker feed so Indices Spot and
      * Global Markets stay strictly synchronized.
      */
     suspend fun syncLiveSpotQuotes(ticks: List<PriceTick>) = Unit
 }
+
+private val fallbackEmptyCache = LivePriceCache()

@@ -379,6 +379,52 @@ fun CreateOrRenameWatchlistDialog(
     )
 }
 
+private val DERIVATIVE_SUFFIX_REGEX =
+    Regex("(\\d{2}[A-Z]{3}\\d*(CE|PE|FUT)|\\d{2}[A-Z]{3}\\d{2}\\d+(CE|PE))$")
+
+internal fun isCashEquityStock(
+    symbol: String,
+    displayName: String,
+    segment: com.example.domain.model.MarketSegment,
+    type: com.example.domain.model.InstrumentType
+): Boolean {
+    if (segment != com.example.domain.model.MarketSegment.NSE &&
+        segment != com.example.domain.model.MarketSegment.BSE
+    ) return false
+    if (type != com.example.domain.model.InstrumentType.STOCK) return false
+    val bare = symbol.trim().uppercase(java.util.Locale.US)
+        .removePrefix("NSE:")
+        .removePrefix("BSE:")
+    if (com.example.domain.orderflow.AmdFrvpDeltaEngine.isSpotIndexSymbol(bare, type)) return false
+    if (DERIVATIVE_SUFFIX_REGEX.containsMatchIn(bare)) return false
+    if (displayName.contains("Spot Index", ignoreCase = true)) return false
+    if (displayName.endsWith(" Index", ignoreCase = true)) return false
+    return true
+}
+
+internal fun isAllowedCustomCashEquityQuery(
+    cleanQueryUpper: String,
+    segment: com.example.domain.model.MarketSegment? = null
+): Boolean {
+    val bare = cleanQueryUpper.removePrefix("NSE:").removePrefix("BSE:")
+    if (bare.length < 2) return false
+    if (com.example.domain.orderflow.AmdFrvpDeltaEngine.isSpotIndexSymbol(
+            bare,
+            com.example.domain.model.InstrumentType.STOCK
+        )
+    ) return false
+    if (DERIVATIVE_SUFFIX_REGEX.containsMatchIn(bare)) return false
+    val inferred = com.example.ui.components.inferSegmentFromQuery(cleanQueryUpper)
+    if (inferred != com.example.domain.model.MarketSegment.NSE &&
+        inferred != com.example.domain.model.MarketSegment.BSE
+    ) return false
+    if (segment != null &&
+        segment != com.example.domain.model.MarketSegment.NSE &&
+        segment != com.example.domain.model.MarketSegment.BSE
+    ) return false
+    return true
+}
+
 /** Dialog letting the user search ALL local + live exchange instruments and toggle them into/out of the active watchlist. */
 @Composable
 fun AddSymbolsToWatchlistDialog(
@@ -393,11 +439,24 @@ fun AddSymbolsToWatchlistDialog(
     addingToken: String? = null,
     onRemoteSearch: ((String, com.example.domain.model.MarketSegment?) -> Unit)? = null,
     onAddLiveSymbol: ((com.example.data.feed.live.AngelScripSearchResult) -> Unit)? = null,
-    onAddCustomSymbol: ((String, com.example.domain.model.MarketSegment) -> Unit)? = null
+    onAddCustomSymbol: ((String, com.example.domain.model.MarketSegment) -> Unit)? = null,
+    stocksOnly: Boolean = false
 ) {
     val tradingColors = LocalTradingColors.current
+    val availableSegments = remember(stocksOnly) {
+        if (stocksOnly) {
+            listOf(
+                com.example.domain.model.MarketSegment.NSE,
+                com.example.domain.model.MarketSegment.BSE
+            )
+        } else {
+            com.example.domain.model.MarketSegment.entries
+        }
+    }
     var filter by remember { mutableStateOf("") }
-    var selectedSegment by remember { mutableStateOf<com.example.domain.model.MarketSegment?>(null) }
+    var selectedSegment by remember(stocksOnly) {
+        mutableStateOf<com.example.domain.model.MarketSegment?>(null)
+    }
 
     androidx.compose.runtime.LaunchedEffect(filter, selectedSegment, onRemoteSearch) {
         if (onRemoteSearch != null) {
@@ -411,24 +470,37 @@ fun AddSymbolsToWatchlistDialog(
         }
     }
 
-    val filtered = remember(allInstruments, filter, selectedSegment) {
+    val filtered = remember(allInstruments, filter, selectedSegment, stocksOnly) {
         val q = filter.trim()
         allInstruments.filter { inst ->
+            val stockOk = !stocksOnly || isCashEquityStock(
+                symbol = inst.symbol,
+                displayName = inst.displayName,
+                segment = inst.segment,
+                type = inst.type
+            )
             val segOk = selectedSegment == null || inst.segment == selectedSegment
             val textOk = q.isBlank() ||
                 inst.symbol.contains(q, ignoreCase = true) ||
                 inst.displayName.contains(q, ignoreCase = true) ||
                 inst.segment.label.contains(q, ignoreCase = true)
-            segOk && textOk
+            stockOk && segOk && textOk
         }
     }
 
     val localSet = remember(allInstruments) {
         allInstruments.map { it.symbol.uppercase(java.util.Locale.US) }.toHashSet()
     }
-    val dedupedLive = remember(liveSearchResults, localSet, selectedSegment) {
+    val dedupedLive = remember(liveSearchResults, localSet, selectedSegment, stocksOnly) {
         liveSearchResults.filter { res ->
-            (selectedSegment == null || res.segment == selectedSegment) &&
+            val stockOk = !stocksOnly || isCashEquityStock(
+                symbol = res.symbol,
+                displayName = res.displayName,
+                segment = res.segment,
+                type = res.instrumentType
+            )
+            stockOk &&
+                (selectedSegment == null || res.segment == selectedSegment) &&
                 res.symbol.uppercase(java.util.Locale.US) !in localSet
         }
     }
@@ -441,6 +513,10 @@ fun AddSymbolsToWatchlistDialog(
     val inferredSeg = remember(cleanQueryUpper, selectedSegment) {
         selectedSegment ?: com.example.ui.components.inferSegmentFromQuery(cleanQueryUpper)
     }
+    val allowCustomAdd = remember(cleanQueryUpper, inferredSeg, hasExactLocal, stocksOnly) {
+        cleanQueryUpper.length >= 2 && !hasExactLocal &&
+            (!stocksOnly || isAllowedCustomCashEquityQuery(cleanQueryUpper, inferredSeg))
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -448,7 +524,11 @@ fun AddSymbolsToWatchlistDialog(
             Column {
                 Text("Edit \"$watchlistName\"", fontWeight = FontWeight.Bold)
                 Text(
-                    text = "${memberSymbols.size} / $maxSymbols symbols • Search local & live exchanges",
+                    text = if (stocksOnly) {
+                        "${memberSymbols.size} / $maxSymbols stocks • NSE & BSE cash equities only"
+                    } else {
+                        "${memberSymbols.size} / $maxSymbols symbols • Search local & live exchanges"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -459,11 +539,16 @@ fun AddSymbolsToWatchlistDialog(
                 OutlinedTextField(
                     value = filter,
                     onValueChange = { filter = it },
-                    placeholder = { Text("Search any symbol (INFY, NVDA, SOLUSDT...)") },
+                    placeholder = {
+                        Text(
+                            if (stocksOnly) "Search NSE/BSE stock (TCS, INFY, ITC...)"
+                            else "Search any symbol (INFY, NVDA, SOLUSDT...)"
+                        )
+                    },
                     leadingIcon = {
                         Icon(
                             imageVector = androidx.compose.material.icons.Icons.Rounded.Search,
-                            contentDescription = "Search symbols"
+                            contentDescription = if (stocksOnly) "Search stocks" else "Search symbols"
                         )
                     },
                     trailingIcon = {
@@ -491,9 +576,14 @@ fun AddSymbolsToWatchlistDialog(
                     FilterChip(
                         selected = selectedSegment == null,
                         onClick = { selectedSegment = null },
-                        label = { Text("All", style = MaterialTheme.typography.labelSmall) }
+                        label = {
+                            Text(
+                                if (stocksOnly) "All Stocks" else "All",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                     )
-                    com.example.domain.model.MarketSegment.entries.forEach { seg ->
+                    availableSegments.forEach { seg ->
                         FilterChip(
                             selected = selectedSegment == seg,
                             onClick = { selectedSegment = if (selectedSegment == seg) null else seg },
@@ -550,7 +640,12 @@ fun AddSymbolsToWatchlistDialog(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = if (isLiveSearching) "SEARCHING EXCHANGES..." else "LIVE EXCHANGE MATCHES",
+                                    text = when {
+                                        isLiveSearching && stocksOnly -> "SEARCHING NSE/BSE STOCKS..."
+                                        isLiveSearching -> "SEARCHING EXCHANGES..."
+                                        stocksOnly -> "LIVE NSE/BSE STOCK MATCHES"
+                                        else -> "LIVE EXCHANGE MATCHES"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary,
@@ -617,7 +712,7 @@ fun AddSymbolsToWatchlistDialog(
                         }
                     }
 
-                    if (onAddCustomSymbol != null && cleanQueryUpper.length >= 2 && !hasExactLocal) {
+                    if (onAddCustomSymbol != null && allowCustomAdd) {
                         item(key = "wl_custom_add") {
                             OutlinedButton(
                                 onClick = { onAddCustomSymbol(cleanQueryUpper, inferredSeg) },

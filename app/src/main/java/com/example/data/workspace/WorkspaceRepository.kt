@@ -112,6 +112,34 @@ class WorkspaceRepository @Inject constructor(
         } else if (existing.none { it.id == _activeWatchlistId.value }) {
             _activeWatchlistId.value = existing.first().id
         }
+        // Always ensure the dedicated Lion Stocks watchlist exists (never overwrites user edits).
+        val afterSeed = watchlistDao.getAllWatchlistsOnce()
+        if (afterSeed.none { it.id == WorkspaceLimits.LION_STOCKS_WATCHLIST_ID }) {
+            watchlistDao.upsertWatchlist(
+                WatchlistEntity(
+                    id = WorkspaceLimits.LION_STOCKS_WATCHLIST_ID,
+                    name = WorkspaceLimits.LION_STOCKS_WATCHLIST_NAME,
+                    sortOrder = afterSeed.size,
+                    isDefault = false,
+                    createdAtMillis = now
+                )
+            )
+            val lionItems = WorkspaceLimits.DEFAULT_LION_STOCKS_SYMBOLS
+                .distinct()
+                .take(policy.maxSymbolsPerWatchlist)
+                .mapIndexed { idx, sym ->
+                    WatchlistItemEntity(
+                        watchlistId = WorkspaceLimits.LION_STOCKS_WATCHLIST_ID,
+                        symbol = sym,
+                        position = idx,
+                        flagColor = WatchlistFlagColor.NONE.name,
+                        addedAtMillis = now
+                    )
+                }
+            if (lionItems.isNotEmpty()) {
+                watchlistDao.insertItems(lionItems)
+            }
+        }
     }
 
     /** Switches the active watchlist displayed on the Watchlist screen. */

@@ -364,7 +364,7 @@ object StrategyBacktesterEngine {
         )
     }
 
-    private val sessionDayFmt = DateTimeFormatter.ofPattern("dd MMM", Locale.US)
+    private val sessionDayFmt = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
 
     private fun computeDailySessions(trades: List<BacktestTrade>): List<DailyBacktestSessionSummary> {
         if (trades.isEmpty()) return emptyList()

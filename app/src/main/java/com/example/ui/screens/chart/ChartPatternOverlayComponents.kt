@@ -58,11 +58,9 @@ import com.example.ui.theme.MonoPriceSmall
 import java.util.Locale
 import kotlin.math.abs
 
-private fun fmtPatPrice(v: Double): String = when {
-    abs(v) >= 1000 -> String.format(Locale.US, "%,.2f", v)
-    abs(v) >= 1 -> String.format(Locale.US, "%.2f", v)
-    else -> String.format(Locale.US, "%.4f", v)
-}
+private fun fmtPatPrice(v: Double): String =
+    if (abs(v) >= 1000) String.format(Locale.US, "%,.2f", v)
+    else String.format(Locale.US, "%.2f", v)
 
 /**
  * Interactive floating pill strip overlaid inside the chart panel so users can tap any

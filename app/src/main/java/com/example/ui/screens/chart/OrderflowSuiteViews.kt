@@ -56,8 +56,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val IST_TIME_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
-private val TAPE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
-private val POWER_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM HH:mm", Locale.US)
+private val TAPE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH)
+private val POWER_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm:ss", Locale.ENGLISH)
 
 private enum class ProfileMode(val label: String) {
     VOLUME_PROFILE("Volume Profile"),

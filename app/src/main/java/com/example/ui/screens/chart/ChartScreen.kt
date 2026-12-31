@@ -111,15 +111,12 @@ import java.util.Locale
 import kotlin.math.abs
 
 private fun f2(v: Double?): String = v?.let {
-    when {
-        abs(it) >= 1000 -> String.format(Locale.US, "%,.2f", it)
-        abs(it) >= 1 -> String.format(Locale.US, "%.2f", it)
-        else -> String.format(Locale.US, "%.4f", it)
-    }
+    if (abs(it) >= 1000) String.format(Locale.US, "%,.2f", it)
+    else String.format(Locale.US, "%.2f", it)
 } ?: "--"
 
 private val SETUP_IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
-private val SETUP_IST_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM, hh:mm a", Locale.US)
+private val SETUP_IST_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm:ss", Locale.ENGLISH)
 
 private fun formatSetupTimestampIst(candles: List<Candle>, index: Int?): String? {
     val candle = index?.let { candles.getOrNull(it) } ?: return null
@@ -601,6 +598,7 @@ fun ChartScreen(
                                     trendikaterrTtc = state.trendikaterrTtc,
                                     liquidityProfiler = state.liquidityDeltaProfiler,
                                     oteEvaluation = if (state.overlays.oteFib) state.oteFibEvaluation else null,
+                                    range26Result = if (state.overlays.range26) state.range26Result else null,
                                     sdZoneBoxes = sdZoneBoxes,
                                     vwapBandsConfig = state.vwapBandsConfig,
                                     modifier = Modifier.fillMaxSize().padding(2.dp)
@@ -736,7 +734,8 @@ fun ChartScreen(
                             onOpenFullTicket = { onTrade(InstrumentDetailRoute(state.symbol)) },
                             pendingOrders = state.pendingOrders,
                             onCancelPendingOrder = viewModel::cancelPendingOrderOnChart,
-                            onToggleDirectTapTrade = viewModel::toggleDirectTapTradeMode
+                            onToggleDirectTapTrade = viewModel::toggleDirectTapTradeMode,
+                            priceFreshness = state.priceFreshness
                         )
                     }
                 }
@@ -1017,6 +1016,60 @@ fun ChartScreen(
                     onClick = { viewModel.toggleIndicator(ChartIndicator.LIQUIDITY_SWEEP_PRO) },
                     label = { Text("Sweep No-50/50") },
                     modifier = Modifier.testTag("chart_quick_toggle_sweep_no5050")
+                )
+                FilterChip(
+                    selected = state.overlays.volumeProfile,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.VOLUME_PROFILE) },
+                    label = { Text("Vol Profile") },
+                    modifier = Modifier.testTag("chart_quick_toggle_vol_profile")
+                )
+                FilterChip(
+                    selected = state.overlays.deltaProfile,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.DELTA_PROFILE) },
+                    label = { Text("Δ Profile") },
+                    modifier = Modifier.testTag("chart_quick_toggle_delta_profile")
+                )
+                FilterChip(
+                    selected = state.overlays.volumeHeatmap,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.VOLUME_HEATMAP) },
+                    label = { Text("Vol Heatmap") },
+                    modifier = Modifier.testTag("chart_quick_toggle_vol_heatmap")
+                )
+                FilterChip(
+                    selected = state.overlays.deltaHeatmap,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.DELTA_HEATMAP) },
+                    label = { Text("Δ Heatmap") },
+                    modifier = Modifier.testTag("chart_quick_toggle_delta_heatmap")
+                )
+                FilterChip(
+                    selected = state.overlays.liquidity6Types,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.LIQUIDITY_6_TYPES) },
+                    label = { Text("6-Type Liq") },
+                    modifier = Modifier.testTag("chart_quick_toggle_liq6")
+                )
+                FilterChip(
+                    selected = state.overlays.smcPlaybook,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.SMC_PLAYBOOK) },
+                    label = { Text("SMC Playbook") },
+                    modifier = Modifier.testTag("chart_quick_toggle_smc_playbook")
+                )
+                FilterChip(
+                    selected = state.overlays.multiTfVp,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.MULTI_TF_VP) },
+                    label = { Text("HTF VP") },
+                    modifier = Modifier.testTag("chart_quick_toggle_htf_vp")
+                )
+                FilterChip(
+                    selected = state.overlays.doublePoc,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.DOUBLE_POC) },
+                    label = { Text("2×POC") },
+                    modifier = Modifier.testTag("chart_quick_toggle_double_poc")
+                )
+                FilterChip(
+                    selected = state.overlays.cvdVwapTrap,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.CVD_VWAP_TRAP) },
+                    label = { Text("CVD Trap") },
+                    modifier = Modifier.testTag("chart_quick_toggle_cvd_trap")
                 )
             }
 
@@ -1395,6 +1448,7 @@ fun ChartScreen(
                                     trendikaterrTtc = state.trendikaterrTtc,
                                     liquidityProfiler = state.liquidityDeltaProfiler,
                                     oteEvaluation = if (state.overlays.oteFib) state.oteFibEvaluation else null,
+                                    range26Result = if (state.overlays.range26) state.range26Result else null,
                                     sdZoneBoxes = sdZoneBoxes,
                                     vwapBandsConfig = state.vwapBandsConfig,
                                     modifier = Modifier
@@ -1582,7 +1636,8 @@ fun ChartScreen(
                     onOpenFullTicket = { onTrade(InstrumentDetailRoute(state.symbol)) },
                     pendingOrders = state.pendingOrders,
                     onCancelPendingOrder = viewModel::cancelPendingOrderOnChart,
-                    onToggleDirectTapTrade = viewModel::toggleDirectTapTradeMode
+                    onToggleDirectTapTrade = viewModel::toggleDirectTapTradeMode,
+                    priceFreshness = state.priceFreshness
                 )
             }
 
@@ -1902,6 +1957,13 @@ private fun isOverlayOn(o: ChartOverlays, key: OverlayKey): Boolean = when (key)
     OverlayKey.FIVE_EMA_REVERSAL -> o.fiveEmaReversal
     OverlayKey.FVG_IFVG_PRO -> o.fvgIfvgPro
     OverlayKey.LIQUIDITY_SWEEP_PRO -> o.liquiditySweepPro
+    OverlayKey.VOLUME_HEATMAP -> o.volumeHeatmap
+    OverlayKey.DELTA_HEATMAP -> o.deltaHeatmap
+    OverlayKey.LIQUIDITY_6_TYPES -> o.liquidity6Types
+    OverlayKey.SMC_PLAYBOOK -> o.smcPlaybook
+    OverlayKey.MULTI_TF_VP -> o.multiTfVp
+    OverlayKey.DOUBLE_POC -> o.doublePoc
+    OverlayKey.CVD_VWAP_TRAP -> o.cvdVwapTrap
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1926,9 +1988,9 @@ private fun ChartEngineToggleRow(
             )
             Text(
                 text = if (selected == ChartEngineMode.TRADINGVIEW) {
-                    "TradingView Lightweight Charts • Pinch, Log, Magnet & Heikin Ashi"
+                    "TradingView Engine • Full Indicators, Heatmaps & Profiles • Log/Magnet"
                 } else {
-                    "Native Canvas • Measure Tool, HTF Shadow & Volume Profile"
+                    "Native Canvas • Dual Vol/Δ Profile, HeatCharting Heatmaps & Footprint"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

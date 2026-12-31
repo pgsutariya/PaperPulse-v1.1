@@ -45,7 +45,7 @@ object WidgetSnapshotStore {
         encodeDefaults = true
     }
 
-    private val timeFmt = DateTimeFormatter.ofPattern("HH:mm 'IST'", Locale.US)
+    private val timeFmt = DateTimeFormatter.ofPattern("HH:mm:ss 'IST'", Locale.ENGLISH)
 
     fun save(context: Context, snapshot: WidgetSnapshot) {
         runCatching {

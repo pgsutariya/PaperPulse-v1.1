@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -173,10 +174,23 @@ fun BrokerOAuthWebViewDialog(
                     .fillMaxSize()
                     .padding(padding)
             ) {
+                var authWebViewRef by remember { mutableStateOf<WebView?>(null) }
+                DisposableEffect(Unit) {
+                    onDispose {
+                        val wv = authWebViewRef
+                        authWebViewRef = null
+                        if (wv != null) {
+                            com.example.ui.screens.chart.safeDestroyWebView(wv, jsInterfaceName = null)
+                        }
+                    }
+                }
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+                            }
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.allowFileAccess = false
@@ -235,7 +249,21 @@ fun BrokerOAuthWebViewDialog(
                                     }
                                     isLoading = false
                                 }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: android.webkit.RenderProcessGoneDetail?
+                                ): Boolean {
+                                    if (authWebViewRef === view) authWebViewRef = null
+                                    if (view != null) {
+                                        com.example.ui.screens.chart.safeDestroyWebView(view, jsInterfaceName = null)
+                                    }
+                                    isLoading = false
+                                    onDismiss()
+                                    return true
+                                }
                             }
+                            authWebViewRef = this
                             loadUrl(loginUrl)
                         }
                     }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -487,97 +488,95 @@ fun InstrumentDetailScreen(
                     }
                 }
             } else {
-                // OHLC readout, interval toolbar, exotic chart-type strip, and Bar Replay toggle live ABOVE the chart.
-                ChartOhlcHeaderRow(
-                    crosshair = crosshair,
-                    fallbackCandle = state.chartCandles.lastOrNull(),
-                    selectedTimeframe = state.chartTimeframe,
-                    onSelectTimeframe = viewModel::setChartTimeframe,
-                    onFitContent = { fitContentSignal++ },
-                    onOpenIndicatorSettings = { showIndicatorSettings = true },
-                    hasUnsavedPresetChanges = state.hasUnsavedPresetChanges,
-                    segment = inst.segment,
-                    selectedChartType = state.exoticChartType,
-                    onSelectChartType = viewModel::setExoticChartType,
-                    isReplayActive = state.barReplay.isActive,
-                    onToggleReplay = viewModel::toggleBarReplay
-                )
-
-                // Fixed-height chart WebView (360.dp) — NOT inside a verticalScroll container.
-                LightweightChartWebView(
-                    candles = state.chartCandles,
-                    sma20 = state.chartSma20,
-                    showSma20 = showSma20,
-                    showVolume = showVolume,
-                    showRenkoTrail = showRenko && !state.barReplay.isActive,
-                    renkoBullLine = state.chartAnalysis?.renkoSupertrend?.bullLine ?: emptyList(),
-                    renkoBearLine = state.chartAnalysis?.renkoSupertrend?.bearLine ?: emptyList(),
-                    priceLines = chartPriceLines,
-                    zoneBoxes = chartZoneBoxes,
-                    camarillaLevels = detailCamarilla,
-                    fibonacciLevels = detailFibonacci,
-                    engineeredLiquidity = detailEngLiquidity,
-                    trendikaterrTtc = detailTrendikaterr,
-                    liquidityProfiler = detailLiquidityProfiler,
-                    fitContentSignal = fitContentSignal,
-                    bridge = chartBridge,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(360.dp)
-                        .testTag("detail_lightweight_chart_webview")
-                )
-
-                HorizontalDivider(color = tradingColors.border)
-
-                // Independently scrollable content BELOW the chart.
-                LazyColumn(
+                // Single unified vertical scroll so the chart scrolls away cleanly when inspecting
+                // Order Book, Ticket, Replay, or Fundamentals below. Using verticalScroll keeps the
+                // WebView composed in memory (zero destroy/recreate churn on scroll), while
+                // LightweightChartWebView's requestDisallowInterceptTouchEvent preserves pan/pinch.
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .imePadding()
-                        .testTag("detail_content_lazy_column"),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                        .verticalScroll(rememberScrollState())
+                        .testTag("detail_content_lazy_column")
                 ) {
-                if (state.barReplay.isActive) {
-                    item(key = "detail_bar_replay_card") {
-                        BarReplayControlsCard(
-                            replayState = state.barReplay,
-                            segment = inst.segment,
-                            onSelectDate = viewModel::setReplayDate,
-                            onStepBackward = viewModel::stepReplayBackward,
-                            onTogglePlayPause = viewModel::toggleReplayPlayPause,
-                            onStepForward = viewModel::stepReplayForward,
-                            onCycleSpeed = viewModel::cycleReplaySpeed,
-                            onExitReplay = viewModel::exitBarReplay
-                        )
-                    }
-                }
-                if (detailLiquidityProfiler != null && liquidityProfilerConfig.showDashboard) {
-                    item(key = "detail_liquidity_delta_profiler_hud") {
-                        LiquidityDeltaProfilerHudCard(
-                            result = detailLiquidityProfiler,
-                            onOpenSettings = { showLiquidityProfilerSettings = true }
-                        )
-                    }
-                }
-                if (detailTrendikaterr != null) {
-                    item(key = "detail_trendikaterr_hud") {
-                        TrendikaterrTtcHudCard(hud = detailTrendikaterr.hud)
-                    }
-                }
-                if (state.riskControlsSuspended) {
-                    item(key = "detail_feed_lost_banner") {
-                        FeedLostWarningBanner(
-                            detail = state.liveStatusMessage,
-                            onReconnect = viewModel::reconnectFeed,
-                            onSwitchToSimulated = viewModel::switchToSimulatedFeed
-                        )
-                    }
-                }
+                    ChartOhlcHeaderRow(
+                        crosshair = crosshair,
+                        fallbackCandle = state.chartCandles.lastOrNull(),
+                        selectedTimeframe = state.chartTimeframe,
+                        onSelectTimeframe = viewModel::setChartTimeframe,
+                        onFitContent = { fitContentSignal++ },
+                        onOpenIndicatorSettings = { showIndicatorSettings = true },
+                        hasUnsavedPresetChanges = state.hasUnsavedPresetChanges,
+                        segment = inst.segment,
+                        selectedChartType = state.exoticChartType,
+                        onSelectChartType = viewModel::setExoticChartType,
+                        isReplayActive = state.barReplay.isActive,
+                        onToggleReplay = viewModel::toggleBarReplay
+                    )
 
-                // 1. Live Price Summary + Paper Sim Nudge Card
-                item(key = "detail_live_price_card") {
+                    LightweightChartWebView(
+                        candles = state.chartCandles,
+                        sma20 = state.chartSma20,
+                        showSma20 = showSma20,
+                        showVolume = showVolume,
+                        showRenkoTrail = showRenko && !state.barReplay.isActive,
+                        renkoBullLine = state.chartAnalysis?.renkoSupertrend?.bullLine ?: emptyList(),
+                        renkoBearLine = state.chartAnalysis?.renkoSupertrend?.bearLine ?: emptyList(),
+                        priceLines = chartPriceLines,
+                        zoneBoxes = chartZoneBoxes,
+                        camarillaLevels = detailCamarilla,
+                        fibonacciLevels = detailFibonacci,
+                        engineeredLiquidity = detailEngLiquidity,
+                        trendikaterrTtc = detailTrendikaterr,
+                        liquidityProfiler = detailLiquidityProfiler,
+                        fitContentSignal = fitContentSignal,
+                        bridge = chartBridge,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(340.dp)
+                            .testTag("detail_lightweight_chart_webview")
+                    )
+
+                    HorizontalDivider(color = tradingColors.border)
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        if (state.barReplay.isActive) {
+                            BarReplayControlsCard(
+                                replayState = state.barReplay,
+                                segment = inst.segment,
+                                onSelectDate = viewModel::setReplayDate,
+                                onStepBackward = viewModel::stepReplayBackward,
+                                onTogglePlayPause = viewModel::toggleReplayPlayPause,
+                                onStepForward = viewModel::stepReplayForward,
+                                onCycleSpeed = viewModel::cycleReplaySpeed,
+                                onExitReplay = viewModel::exitBarReplay
+                            )
+                        }
+                        if (detailLiquidityProfiler != null && liquidityProfilerConfig.showDashboard) {
+                            LiquidityDeltaProfilerHudCard(
+                                result = detailLiquidityProfiler,
+                                onOpenSettings = { showLiquidityProfilerSettings = true }
+                            )
+                        }
+                        if (detailTrendikaterr != null) {
+                            TrendikaterrTtcHudCard(hud = detailTrendikaterr.hud)
+                        }
+                        if (state.riskControlsSuspended) {
+                            FeedLostWarningBanner(
+                                detail = state.liveStatusMessage,
+                                onReconnect = viewModel::reconnectFeed,
+                                onSwitchToSimulated = viewModel::switchToSimulatedFeed
+                            )
+                        }
+
+                        // 1. Live Price Summary + Paper Sim Nudge Card
+                        run {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -651,22 +650,19 @@ fun InstrumentDetailScreen(
                 }
 
                 state.priceAwarePlan?.let { plan ->
-                    item(key = "detail_price_aware_card") {
-                        PriceAwareExecutionCard(
-                            plan = plan,
-                            segment = inst.segment,
-                            hasSignalTarget = draft.signalTargetEntryPrice != null,
-                            guardEnabled = draft.priceAwareGuardEnabled,
-                            slippageTolerancePercent = draft.slippageTolerancePercent,
-                            onToggleGuard = viewModel::togglePriceAwareGuard,
-                            onSlippageToleranceChange = viewModel::updateSlippageTolerance,
-                            onClearSignalEntry = viewModel::clearSignalTargetEntry
-                        )
-                    }
+                    PriceAwareExecutionCard(
+                        plan = plan,
+                        segment = inst.segment,
+                        hasSignalTarget = draft.signalTargetEntryPrice != null,
+                        guardEnabled = draft.priceAwareGuardEnabled,
+                        slippageTolerancePercent = draft.slippageTolerancePercent,
+                        onToggleGuard = viewModel::togglePriceAwareGuard,
+                        onSlippageToleranceChange = viewModel::updateSlippageTolerance,
+                        onClearSignalEntry = viewModel::clearSignalTargetEntry
+                    )
                 }
 
-                item(key = "detail_order_ticket_body") {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
 
             if (state.symbolSignals.isNotEmpty()) {
                 Surface(
@@ -1329,9 +1325,9 @@ fun InstrumentDetailScreen(
             }
 
             Spacer(Modifier.height(12.dp))
-                    }
-                }
-            }
+                    } // inner order ticket Column
+                    } // padded info Column
+                } // verticalScroll Column
             }
         }
     }

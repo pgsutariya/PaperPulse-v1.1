@@ -264,10 +264,12 @@ class SpreadChartViewModel @Inject constructor(
         val exotic = _exoticType.value
 
         computeJob = viewModelScope.launch {
-            _seriesState.value = _seriesState.value.copy(isLoading = true, statusNote = "Loading $symA & $symB (${tf.label})…")
+            _seriesState.value = SpreadSeriesFrame(isLoading = true, statusNote = "Loading $symA & $symB (${tf.label})…")
             if (loadHistoryFirst) {
                 runCatching { signalRepository.loadHistory(symA, tf, force = false) }
                 runCatching { signalRepository.loadHistory(symB, tf, force = false) }
+                runCatching { signalRepository.backfillGaps(symA, tf) }
+                runCatching { signalRepository.backfillGaps(symB, tf) }
             }
             val rawA = loadCandlesWithRoomFallback(symA, tf)
             val rawB = loadCandlesWithRoomFallback(symB, tf)

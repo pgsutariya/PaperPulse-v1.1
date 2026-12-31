@@ -1064,7 +1064,10 @@ class DualScalpChartViewModel @Inject constructor(
         tf: Timeframe,
         instrument: Instrument?
     ): List<Candle> {
-        val base = if (raw.size >= 25) {
+        val isLiveIndian = instrument?.segment == MarketSegment.NSE ||
+            instrument?.segment == MarketSegment.BSE ||
+            instrument?.segment == MarketSegment.MCX
+        val base = if (raw.isNotEmpty() || isLiveIndian) {
             raw
         } else {
             FallbackCandleSynthesizer.synthesize(symbol, tf, instrument, count = 90)

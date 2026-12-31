@@ -951,7 +951,7 @@ class MarketIntelligenceRepository @Inject constructor(
                 }
 
                 val finalQuarters = quarters.ifEmpty { synthesizeQuarterlySeries(snapshot, mcapCr, eps) }
-                val ts = SimpleDateFormat("HH:mm", Locale.US).format(System.currentTimeMillis())
+                val ts = SimpleDateFormat("HH:mm:ss", Locale.ENGLISH).format(System.currentTimeMillis())
                 LiveFundamentalDetails(
                     symbol = snapshot.symbol,
                     livePeRatio = pe.coerceIn(1.0, 250.0),
@@ -1005,7 +1005,7 @@ class MarketIntelligenceRepository @Inject constructor(
             p.dividendYieldPercent * (p.refPrice / snapshot.ltp.toDouble())
         } else p.dividendYieldPercent
         val quarters = synthesizeQuarterlySeries(snapshot, liveMcap, p.eps)
-        val ts = SimpleDateFormat("HH:mm", Locale.US).format(System.currentTimeMillis())
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.ENGLISH).format(System.currentTimeMillis())
         return LiveFundamentalDetails(
             symbol = snapshot.symbol,
             livePeRatio = snapshot.livePeRatio,
@@ -1127,7 +1127,7 @@ class MarketIntelligenceRepository @Inject constructor(
         }
 
     private fun buildBaselineFiiDiiDashboard(): FiiDiiDashboardData {
-        val fmt = SimpleDateFormat("dd MMM", Locale.US)
+        val fmt = SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH)
         val cal = Calendar.getInstance()
         val dates = mutableListOf<String>()
         while (dates.size < 7) {

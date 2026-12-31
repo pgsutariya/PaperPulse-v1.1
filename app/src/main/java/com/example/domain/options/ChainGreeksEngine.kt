@@ -44,26 +44,11 @@ object IndexContractRegistry {
     const val ANNUAL_TRADING_MINUTES: Double = TRADING_DAYS_PER_YEAR * TRADING_MINUTES_PER_DAY
 
     /**
-     * Known NSE/BSE holiday dates (extendable / updatable without altering engine math).
+     * Known NSE/BSE holiday dates — delegated to [com.example.domain.analysis.SessionCalendar]
+     * as the single source of truth.
      */
-    private val KNOWN_HOLIDAYS_2026_2027: Set<LocalDate> = setOf(
-        LocalDate.of(2026, 1, 26),
-        LocalDate.of(2026, 3, 3),
-        LocalDate.of(2026, 3, 26),
-        LocalDate.of(2026, 3, 31),
-        LocalDate.of(2026, 4, 3),
-        LocalDate.of(2026, 4, 14),
-        LocalDate.of(2026, 5, 1),
-        LocalDate.of(2026, 5, 28),
-        LocalDate.of(2026, 6, 26),
-        LocalDate.of(2026, 9, 14),
-        LocalDate.of(2026, 10, 2),
-        LocalDate.of(2026, 10, 20),
-        LocalDate.of(2026, 11, 10),
-        LocalDate.of(2026, 11, 24),
-        LocalDate.of(2026, 12, 25),
-        LocalDate.of(2027, 1, 26)
-    )
+    private val KNOWN_HOLIDAYS_2026_2027: Set<LocalDate>
+        get() = com.example.domain.analysis.SessionCalendar.NSE_BSE_HOLIDAYS_2026_2027
 
     fun specFor(symbol: String, asOfDate: LocalDate = LocalDate.now(IST_ZONE)): GammaIndexSpec {
         return when (symbol.trim().uppercase(Locale.US)) {

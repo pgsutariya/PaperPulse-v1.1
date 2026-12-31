@@ -455,7 +455,7 @@ fun CloudSyncBottomSheet(
 }
 
 private fun formatCloudIst(millis: Long): String {
-    val fmt = SimpleDateFormat("dd MMM HH:mm", Locale.forLanguageTag("en-IN")).apply {
+    val fmt = SimpleDateFormat("dd MMM yyyy HH:mm:ss", Locale.ENGLISH).apply {
         timeZone = TimeZone.getTimeZone("Asia/Kolkata")
     }
     return fmt.format(Date(millis))

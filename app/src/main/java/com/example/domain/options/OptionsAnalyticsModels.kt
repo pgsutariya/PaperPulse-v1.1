@@ -52,7 +52,7 @@ data class HistoricalExpiryPreset(
 object OptionsAnalyticsCalculator {
 
     private val IST_HH_MM: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.of("Asia/Kolkata"))
+        DateTimeFormatter.ofPattern("HH:mm:ss", java.util.Locale.ENGLISH).withZone(ZoneId.of("Asia/Kolkata"))
 
     /** Supported strike ladder counts for Phase 5.1 (configurable 32 / 64 / 128 strikes). */
     val SUPPORTED_STRIKE_COUNTS: List<Int> = listOf(32, 64, 128)

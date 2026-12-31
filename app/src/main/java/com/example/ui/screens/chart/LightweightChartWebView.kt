@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.domain.analysis.SmcPlaybookSnapshot
 import com.example.domain.chart.CamarillaLevels
 import com.example.domain.chart.CompiledDrawingSet
 import com.example.domain.chart.EngineeredLiquidityOverlay
@@ -81,8 +82,8 @@ const val DEFAULT_CHART_TIME_ZONE = "Asia/Kolkata"
  * asset normally reports in well under a second; this only has to outlast a cold WebView start.
  */
 private const val CHART_READY_TIMEOUT_MS = 8_000L
-private const val CHART_HEALTH_PROBE_DELAY_MS = 4_000L
-private const val CHART_HEALTH_PROBE_ATTEMPTS = 6
+private const val CHART_HEALTH_PROBE_DELAY_MS = 5_000L
+private const val CHART_HEALTH_PROBE_ATTEMPTS = 3
 
 /**
  * The app's web chart — TradingView Lightweight Charts by default, or whichever [ChartLibrary] is
@@ -124,6 +125,8 @@ fun LightweightChartWebView(
     tradeLines: List<GoChartTradeLine> = emptyList(),
     drawings: CompiledDrawingSet = CompiledDrawingSet(),
     lipiOverlays: List<LipiPlotSeries> = emptyList(),
+    smcPlaybook: SmcPlaybookSnapshot? = null,
+    extraMarkers: List<ChartMarkerSpec> = emptyList(),
     chartStyle: LightweightChartStyle = LightweightChartStyle.CANDLES,
     heikinAshi: Boolean = false,
     logScale: Boolean = false,
@@ -209,7 +212,7 @@ fun LightweightChartWebView(
     }
     val overlays = remember(
         candles, isDark, camarillaLevels, fibonacciLevels, engineeredLiquidity, trendikaterrTtc, liquidityProfiler, oteEvaluation, tradeLines,
-        drawings, lipiOverlays
+        drawings, lipiOverlays, smcPlaybook
     ) {
         LightweightChartOverlays.build(
             candles = candles,
@@ -222,7 +225,8 @@ fun LightweightChartWebView(
             oteEvaluation = oteEvaluation,
             tradeLines = tradeLines,
             drawings = drawings,
-            lipiPlots = lipiOverlays
+            lipiPlots = lipiOverlays,
+            smcPlaybook = smcPlaybook
         )
     }
 
@@ -252,13 +256,18 @@ fun LightweightChartWebView(
             )
         }
     }
-    val overlayScript = remember(overlays, priceLines, zoneBoxes) {
+    val overlayScript = remember(overlays, priceLines, zoneBoxes, extraMarkers) {
+        val mergedMarkers = if (extraMarkers.isEmpty()) {
+            overlays.markers
+        } else {
+            (overlays.markers + extraMarkers).sortedBy { it.timeSec }
+        }
         buildString {
             appendLine(LightweightChartJsCommands.clearOverlaysJs())
             (priceLines + overlays.priceLines).forEach { appendLine(LightweightChartJsCommands.addPriceLineJs(it)) }
             (zoneBoxes + overlays.zoneBoxes).forEach { appendLine(LightweightChartJsCommands.addZoneBoxJs(it)) }
             appendLine(LightweightChartJsCommands.setLineOverlaysJs(LightweightChartJsCommands.lineOverlaysJson(overlays.lineOverlays)))
-            appendLine(LightweightChartJsCommands.setMarkersJs(LightweightChartJsCommands.markersJson(overlays.markers)))
+            appendLine(LightweightChartJsCommands.setMarkersJs(LightweightChartJsCommands.markersJson(mergedMarkers)))
         }
     }
     val appearanceScript = remember(isDark, chartStyle, logScale, magnetCrosshair, timeZoneId, watermark, symbol) {
@@ -319,16 +328,18 @@ private fun LightweightChartWebViewSurface(
 
     LaunchedEffect(isPageLoaded, appearanceScript) {
         if (isPageLoaded && appearanceScript != lastPushedAppearance) {
+            val wv = webViewRef ?: return@LaunchedEffect
             lastPushedAppearance = appearanceScript
-            webViewRef?.evaluateJavascript(appearanceScript, null)
+            runCatching { wv.evaluateJavascript(appearanceScript, null) }
         }
     }
     LaunchedEffect(isPageLoaded, dataScript) {
         if (!isPageLoaded || dataScript == lastPushedData) return@LaunchedEffect
         if (initialDataPushed) delay(220L)
         if (dataScript != lastPushedData) {
+            val wv = webViewRef ?: return@LaunchedEffect
             lastPushedData = dataScript
-            webViewRef?.evaluateJavascript(dataScript, null)
+            runCatching { wv.evaluateJavascript(dataScript, null) }
         }
         initialDataPushed = true
     }
@@ -336,14 +347,16 @@ private fun LightweightChartWebViewSurface(
         if (!isPageLoaded || overlayScript == lastPushedOverlay) return@LaunchedEffect
         if (initialOverlayPushed) delay(220L)
         if (overlayScript != lastPushedOverlay) {
+            val wv = webViewRef ?: return@LaunchedEffect
             lastPushedOverlay = overlayScript
-            webViewRef?.evaluateJavascript(overlayScript, null)
+            runCatching { wv.evaluateJavascript(overlayScript, null) }
         }
         initialOverlayPushed = true
     }
     LaunchedEffect(isPageLoaded, fitContentSignal) {
         if (isPageLoaded && fitContentSignal > 0) {
-            webViewRef?.evaluateJavascript(LightweightChartJsCommands.fitContentJs(), null)
+            val wv = webViewRef ?: return@LaunchedEffect
+            runCatching { wv.evaluateJavascript(LightweightChartJsCommands.fitContentJs(), null) }
         }
     }
 
@@ -376,14 +389,17 @@ private fun LightweightChartWebViewSurface(
                 return@repeat
             }
             val isLastAttempt = attempt == CHART_HEALTH_PROBE_ATTEMPTS - 1
-            view.evaluateJavascript("window.PaperPulseHealth ? window.PaperPulseHealth() : null") { raw ->
-                val verdict = judgeChartHealth(raw, expectBarsNow, view.width, view.height)
-                ChartHealthLog.record(verdict.summary)
-                if (verdict.failure == null) {
-                    healthConfirmed = true
-                } else if (isLastAttempt && bridge.status.value != ChartRenderStatus.FAILED) {
-                    Log.w(CHART_LOG_TAG, "Web chart unhealthy (${verdict.summary}); using the native chart")
-                    bridge.markFailed(verdict.failure)
+            runCatching {
+                view.evaluateJavascript("window.PaperPulseHealth ? window.PaperPulseHealth() : null") { raw ->
+                    if (webViewRef !== view) return@evaluateJavascript
+                    val verdict = judgeChartHealth(raw, expectBarsNow, view.width, view.height)
+                    ChartHealthLog.record(verdict.summary)
+                    if (verdict.failure == null) {
+                        healthConfirmed = true
+                    } else if (isLastAttempt && bridge.status.value != ChartRenderStatus.FAILED) {
+                        Log.w(CHART_LOG_TAG, "Web chart unhealthy (${verdict.summary}); using the native chart")
+                        bridge.markFailed(verdict.failure)
+                    }
                 }
             }
         }
@@ -391,12 +407,12 @@ private fun LightweightChartWebViewSurface(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.let { wv ->
-                wv.removeJavascriptInterface("PaperPulseBridge")
-                wv.stopLoading()
-                wv.destroy()
-            }
+            val wv = webViewRef
             webViewRef = null
+            isPageLoaded = false
+            if (wv != null) {
+                safeDestroyWebView(wv)
+            }
         }
     }
 
@@ -427,6 +443,9 @@ private fun LightweightChartWebViewSurface(
                 isClickable = true
                 isLongClickable = true
                 overScrollMode = View.OVER_SCROLL_NEVER
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+                }
 
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
@@ -482,9 +501,19 @@ private fun LightweightChartWebViewSurface(
                     // Without this the death of the WebView's renderer process takes the app with
                     // it. Returning true keeps the app alive; the chart falls back to native.
                     override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                        Log.w(CHART_LOG_TAG, "Chart WebView renderer gone; using the native chart")
-                        if (webViewRef === view) webViewRef = null
-                        view?.destroy()
+                        val didCrash = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                            detail?.didCrash() == true
+                        } else {
+                            false
+                        }
+                        Log.w(CHART_LOG_TAG, "Chart WebView renderer gone (didCrash=$didCrash); using the native chart")
+                        if (webViewRef === view) {
+                            webViewRef = null
+                            isPageLoaded = false
+                        }
+                        if (view != null) {
+                            safeDestroyWebView(view)
+                        }
                         ChartHealthLog.record("FAILED · the WebView's renderer stopped")
                         bridge.markFailed("the WebView's renderer stopped")
                         return true
@@ -507,6 +536,26 @@ private fun LightweightChartWebViewSurface(
 }
 
 private const val CHART_LOG_TAG = "PaperPulseChart"
+
+/**
+ * Safely tears down a [WebView] by clearing its bridge and clients, detaching it from its parent
+ * container, and invoking `destroy()` inside a guard. Destroying a still-attached WebView inside
+ * `onRenderProcessGone` can throw or crash Chromium on Android.
+ */
+internal fun safeDestroyWebView(view: WebView, jsInterfaceName: String? = "PaperPulseBridge") {
+    runCatching {
+        if (!jsInterfaceName.isNullOrBlank()) {
+            view.removeJavascriptInterface(jsInterfaceName)
+        }
+        view.stopLoading()
+        view.clearHistory()
+        view.webChromeClient = null
+        view.webViewClient = WebViewClient()
+        view.removeAllViews()
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.destroy()
+    }
+}
 
 /** Says, over the native fallback, that the chosen library is not what is drawing, and why. */
 @Composable
@@ -833,11 +882,9 @@ fun ChartOhlcHeaderRow(
     }
 }
 
-internal fun fmtOhlc(value: Double): String = when {
-    abs(value) >= 1000.0 -> String.format(Locale.US, "%,.2f", value)
-    abs(value) >= 1.0 -> String.format(Locale.US, "%.2f", value)
-    else -> String.format(Locale.US, "%.4f", value)
-}
+internal fun fmtOhlc(value: Double): String =
+    if (abs(value) >= 1000.0) String.format(Locale.US, "%,.2f", value)
+    else String.format(Locale.US, "%.2f", value)
 
 private fun fmtVol(value: Double): String = when {
     abs(value) >= 1e7 -> String.format(Locale.US, "%.2fCr", value / 1e7)

@@ -840,8 +840,6 @@ private fun signedPct(v: Double): String = if (v >= 0.0) "+${fmt2(v)}%" else "${
 private fun signedNum(v: Double): String = if (v >= 0.0) "+${fmt1(v)}" else fmt1(v)
 private fun fmt1(v: Double): String = String.format(Locale.US, "%.1f", v)
 private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)
-private fun fmtPriceAuto(v: Double): String = when {
-    v >= 1000.0 -> String.format(Locale.US, "%,.1f", v)
-    v >= 10.0 -> String.format(Locale.US, "%.2f", v)
-    else -> String.format(Locale.US, "%.4f", v)
-}
+private fun fmtPriceAuto(v: Double): String =
+    if (v >= 1000.0) String.format(Locale.US, "%,.2f", v)
+    else String.format(Locale.US, "%.2f", v)

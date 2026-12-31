@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -155,14 +156,47 @@ fun OptionScalperSignalsTab(
         }
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("opt_scalp_setups_list"),
-        contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        headerContent()
+    var activeSubTab by remember { mutableStateOf(state.tracker.selectedSubTab) }
+    LaunchedEffect(state.tracker.selectedSubTab) { activeSubTab = state.tracker.selectedSubTab }
+    val subTabItems = remember(state.setups.size, state.tracker.open.size, state.tracker.journal.size) {
+        PatternSetupsSubTab.entries.map { subTab ->
+            val count = when (subTab) {
+                PatternSetupsSubTab.SIGNALS -> state.setups.size
+                PatternSetupsSubTab.OPEN -> state.tracker.open.size
+                PatternSetupsSubTab.TIERS -> null
+                PatternSetupsSubTab.JOURNAL -> state.tracker.journal.size
+                PatternSetupsSubTab.PERFORMANCE -> null
+            }
+            com.example.ui.components.SignalSubTabItem(
+                key = subTab.name,
+                label = subTab.label,
+                count = count,
+                testTag = "opt_scalp_subtab_${subTab.name.lowercase(Locale.US)}"
+            )
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        com.example.ui.components.SignalSubTabBar(
+            items = subTabItems,
+            selectedIndex = activeSubTab.ordinal,
+            onSelect = { idx ->
+                val target = PatternSetupsSubTab.entries[idx]
+                activeSubTab = target
+                onSelectSubTab(target)
+            },
+            modifier = Modifier.testTag("opt_scalp_subtabs")
+        )
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("opt_scalp_setups_list"),
+            contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            headerContent()
 
         item(key = "opt_scalp_header_banner") {
             Surface(
@@ -234,47 +268,7 @@ fun OptionScalperSignalsTab(
             }
         }
 
-        item(key = "opt_scalp_subtabs_row") {
-            ScrollableTabRow(
-                selectedTabIndex = state.tracker.selectedSubTab.ordinal,
-                edgePadding = 4.dp,
-                containerColor = MaterialTheme.colorScheme.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("opt_scalp_subtabs")
-            ) {
-                PatternSetupsSubTab.entries.forEach { subTab ->
-                    val count = when (subTab) {
-                        PatternSetupsSubTab.SIGNALS -> state.setups.size
-                        PatternSetupsSubTab.OPEN -> state.tracker.open.size
-                        PatternSetupsSubTab.TIERS -> null
-                        PatternSetupsSubTab.JOURNAL -> state.tracker.journal.size
-                        PatternSetupsSubTab.PERFORMANCE -> null
-                    }
-                    val title = if (count != null && count > 0) "${subTab.label} ($count)" else subTab.label
-                    Tab(
-                        selected = state.tracker.selectedSubTab == subTab,
-                        onClick = { onSelectSubTab(subTab) },
-                        text = {
-                            Text(
-                                text = title,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (state.tracker.selectedSubTab == subTab) {
-                                    FontWeight.Bold
-                                } else {
-                                    FontWeight.Medium
-                                }
-                            )
-                        },
-                        modifier = Modifier.testTag("opt_scalp_subtab_${subTab.name.lowercase(Locale.US)}")
-                    )
-                }
-            }
-        }
-
-        when (state.tracker.selectedSubTab) {
+        when (activeSubTab) {
             PatternSetupsSubTab.SIGNALS -> {
                 item(key = "opt_scalp_playbook_card") {
                     OptionScalpPlaybookCard(
@@ -410,6 +404,7 @@ fun OptionScalperSignalsTab(
                 emptySubtitle = "Win rate, net R, profit factor, and expectancy populate as Option Scalper trades resolve."
             )
         }
+    }
     }
 }
 
@@ -548,7 +543,8 @@ private fun OptionScalpSignalCard(
 
     val liveLtp = liveInstrument?.ltp?.toDouble()
     val referencePrice = liveLtp ?: setup.entryPrice
-    val stopState = remember(setup.id, setup.entryPrice, setup.stopLoss, setup.target1, isLong, liveLtp) {
+    val stopState = remember(setup.id, setup.entryPrice, setup.stopLoss, setup.target1, isLong, liveLtp, setup.signalTimestampMillis) {
+        val nowEvalMs = System.currentTimeMillis()
         SignalStopManager.evaluateMonotonic(
             key = "optscalp:${setup.id}",
             entry = setup.entryPrice,
@@ -556,7 +552,14 @@ private fun OptionScalpSignalCard(
             initialStop = setup.stopLoss,
             target1 = setup.target1,
             isLong = isLong,
-            livePrice = liveLtp
+            livePrice = liveLtp,
+            nowMillis = nowEvalMs,
+            armedAtMillis = setup.signalTimestampMillis,
+            canTrigger = com.example.domain.engine.MarketClock.isExchangeOpenForSignals(
+                segment = setup.segment,
+                nowMillis = nowEvalMs,
+                instrumentType = liveInstrument?.type ?: com.example.domain.model.InstrumentType.OPTIONS
+            )
         )
     }
     val progress = remember(setup.entryPrice, stopState.effectiveStop, setup.target1, referencePrice, isLong) {

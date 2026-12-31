@@ -41,11 +41,8 @@ import java.util.Locale
 import kotlin.math.abs
 
 private fun fmtHudPrice(v: Double?): String = v?.let {
-    when {
-        abs(it) >= 1000.0 -> String.format(Locale.US, "%,.2f", it)
-        abs(it) >= 1.0 -> String.format(Locale.US, "%.2f", it)
-        else -> String.format(Locale.US, "%.4f", it)
-    }
+    if (abs(it) >= 1000.0) String.format(Locale.US, "%,.2f", it)
+    else String.format(Locale.US, "%.2f", it)
 } ?: "--"
 
 private fun fmtInrSigned(v: Double): String {

@@ -39,7 +39,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -58,6 +62,8 @@ import com.example.domain.signal.SignalStopManager
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.SignalLivePriceHeader
 import com.example.ui.components.SignalProgressMath
+import com.example.ui.components.SignalSubTabBar
+import com.example.ui.components.SignalSubTabItem
 import com.example.ui.components.SignalThesisPanel
 import com.example.ui.components.StopEntryTargetProgressSection
 import com.example.ui.components.formatSignalCurrencyPrice
@@ -117,14 +123,47 @@ fun LiquidityDeltaSignalsTab(
         }
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("liq_delta_setups_list"),
-        contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        headerContent()
+    var activeSubTab by remember { mutableStateOf(state.tracker.selectedSubTab) }
+    LaunchedEffect(state.tracker.selectedSubTab) { activeSubTab = state.tracker.selectedSubTab }
+    val subTabItems = remember(state.setups.size, state.tracker.open.size, state.tracker.journal.size) {
+        PatternSetupsSubTab.entries.map { subTab ->
+            val count = when (subTab) {
+                PatternSetupsSubTab.SIGNALS -> state.setups.size
+                PatternSetupsSubTab.OPEN -> state.tracker.open.size
+                PatternSetupsSubTab.TIERS -> null
+                PatternSetupsSubTab.JOURNAL -> state.tracker.journal.size
+                PatternSetupsSubTab.PERFORMANCE -> null
+            }
+            SignalSubTabItem(
+                key = subTab.name,
+                label = subTab.label,
+                count = count,
+                testTag = "liq_delta_subtab_${subTab.name.lowercase(Locale.US)}"
+            )
+        }
+    }
+
+    androidx.compose.foundation.layout.Column(modifier = modifier.fillMaxSize()) {
+        SignalSubTabBar(
+            items = subTabItems,
+            selectedIndex = activeSubTab.ordinal,
+            onSelect = { idx ->
+                val target = PatternSetupsSubTab.entries[idx]
+                activeSubTab = target
+                onSelectSubTab(target)
+            },
+            modifier = Modifier.testTag("liq_delta_subtabs")
+        )
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("liq_delta_setups_list"),
+            contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            headerContent()
 
         // Top Universal Liquidity Delta + HTF header banner + Scan button
         item(key = "liq_delta_advisory_banner") {
@@ -197,48 +236,7 @@ fun LiquidityDeltaSignalsTab(
             }
         }
 
-        // Inner Sub-Tabs: Signals | Open | Tiers | Journal | Performance (exact match to Setups)
-        item(key = "liq_delta_subtabs_row") {
-            ScrollableTabRow(
-                selectedTabIndex = state.tracker.selectedSubTab.ordinal,
-                edgePadding = 4.dp,
-                containerColor = MaterialTheme.colorScheme.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("liq_delta_subtabs")
-            ) {
-                PatternSetupsSubTab.entries.forEach { subTab ->
-                    val count = when (subTab) {
-                        PatternSetupsSubTab.SIGNALS -> state.setups.size
-                        PatternSetupsSubTab.OPEN -> state.tracker.open.size
-                        PatternSetupsSubTab.TIERS -> null
-                        PatternSetupsSubTab.JOURNAL -> state.tracker.journal.size
-                        PatternSetupsSubTab.PERFORMANCE -> null
-                    }
-                    val title = if (count != null && count > 0) "${subTab.label} ($count)" else subTab.label
-                    Tab(
-                        selected = state.tracker.selectedSubTab == subTab,
-                        onClick = { onSelectSubTab(subTab) },
-                        text = {
-                            Text(
-                                text = title,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (state.tracker.selectedSubTab == subTab) {
-                                    FontWeight.Bold
-                                } else {
-                                    FontWeight.Medium
-                                }
-                            )
-                        },
-                        modifier = Modifier.testTag("liq_delta_subtab_${subTab.name.lowercase(Locale.US)}")
-                    )
-                }
-            }
-        }
-
-        when (state.tracker.selectedSubTab) {
+        when (activeSubTab) {
             PatternSetupsSubTab.SIGNALS -> {
                 // Filter bar: A+ HTF Only toggle + 5 Universal Market Class filters
                 item(key = "liq_delta_market_filters") {
@@ -374,6 +372,7 @@ fun LiquidityDeltaSignalsTab(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -396,7 +395,8 @@ private fun LiquidityDeltaSetupCard(
 
     val liveLtp = liveInstrument?.ltp?.toDouble()
     val referencePrice = liveLtp ?: setup.entryPrice
-    val stopState = remember(setup.id, setup.entryPrice, setup.stopLoss, setup.target1, isLong, liveLtp) {
+    val stopState = remember(setup.id, setup.entryPrice, setup.stopLoss, setup.target1, isLong, liveLtp, setup.signalTimestampMillis) {
+        val nowEvalMs = System.currentTimeMillis()
         SignalStopManager.evaluateMonotonic(
             key = "liqdelta:${setup.id}",
             entry = setup.entryPrice,
@@ -404,7 +404,14 @@ private fun LiquidityDeltaSetupCard(
             initialStop = setup.stopLoss,
             target1 = setup.target1,
             isLong = isLong,
-            livePrice = liveLtp
+            livePrice = liveLtp,
+            nowMillis = nowEvalMs,
+            armedAtMillis = setup.signalTimestampMillis,
+            canTrigger = com.example.domain.engine.MarketClock.isExchangeOpenForSignals(
+                segment = setup.segment,
+                nowMillis = nowEvalMs,
+                instrumentType = liveInstrument?.type ?: com.example.domain.model.InstrumentType.STOCK
+            )
         )
     }
 

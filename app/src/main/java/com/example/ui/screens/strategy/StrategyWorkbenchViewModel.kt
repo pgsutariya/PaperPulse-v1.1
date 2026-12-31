@@ -343,7 +343,10 @@ class StrategyWorkbenchViewModel @Inject constructor(
                 val out = mutableListOf<RsiDivergenceRow>()
                 for (inst in universe) {
                     val cached = signalRepository.getRecentCandles(inst.symbol, tf)
-                    val candles = if (cached.size >= 40) {
+                    val isLiveIndian = inst.segment == MarketSegment.NSE ||
+                        inst.segment == MarketSegment.BSE ||
+                        inst.segment == MarketSegment.MCX
+                    val candles = if (cached.size >= 40 || isLiveIndian) {
                         cached
                     } else {
                         FallbackCandleSynthesizer.synthesize(inst.symbol, tf, inst, count = 90)
@@ -464,13 +467,16 @@ class StrategyWorkbenchViewModel @Inject constructor(
                     instrumentType = inst.type,
                     availableInstruments = allInstruments
                 )
-                val amdCandles = if (intraday.size >= 24) {
+                val isLiveIndian = inst.segment == MarketSegment.NSE ||
+                    inst.segment == MarketSegment.BSE ||
+                    inst.segment == MarketSegment.MCX
+                val amdCandles = if (intraday.size >= 24 || isLiveIndian) {
                     intraday
                 } else {
                     FallbackCandleSynthesizer.synthesize(inst.symbol, Timeframe.M5, inst, count = 90)
                 }
                 val liveTrades = orderflowTapeRepository.tradesFor(inst.symbol).value
-                val strictAmd = if (compat.directChartingWorks) {
+                val strictAmd = if (compat.directChartingWorks && amdCandles.size >= 24) {
                     runCatching {
                         AmdFrvpDeltaEngine.analyze(
                             symbol = inst.symbol,
@@ -1070,7 +1076,10 @@ class StrategyWorkbenchViewModel @Inject constructor(
         }
         viewModelScope.launch {
             val realBars = signalRepository.getRecentCandles(symbol, s.trailingTimeframe)
-            val bars = if (realBars.size > s.trailingAtrPeriod) {
+            val isLiveIndian = inst.segment == MarketSegment.NSE ||
+                inst.segment == MarketSegment.BSE ||
+                inst.segment == MarketSegment.MCX
+            val bars = if (realBars.size > s.trailingAtrPeriod || isLiveIndian) {
                 realBars
             } else {
                 FallbackCandleSynthesizer.synthesize(
@@ -1080,8 +1089,12 @@ class StrategyWorkbenchViewModel @Inject constructor(
                     count = maxOf(60, s.trailingAtrPeriod + 24)
                 )
             }
-            val computedAtr = TrailingAtrCalculator.computeWilderAtr(bars, s.trailingAtrPeriod)
-                .takeIf { it > 0.0 }
+            val rawAtr = if (bars.size > s.trailingAtrPeriod) {
+                TrailingAtrCalculator.computeWilderAtr(bars, s.trailingAtrPeriod)
+            } else {
+                0.0
+            }
+            val computedAtr = rawAtr.takeIf { it > 0.0 }
                 ?: (inst.ltp.toDouble() * 0.008).coerceAtLeast(inst.tickSize.toDouble())
             val liveLtp = inst.ltp.toDouble()
             _state.update { cur ->

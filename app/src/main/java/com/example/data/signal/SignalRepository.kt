@@ -18,6 +18,7 @@ import com.example.domain.audio.AudioCueEvent
 import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.Instrument
+import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.signal.RsiFilterEvaluation
 import com.example.domain.signal.RsiScannerFilter
@@ -165,11 +166,11 @@ class SignalRepository @Inject constructor(
         val nowMillis = now.toEpochMilli()
         val livePairs = entities.mapNotNull { entity ->
             if (entity.userStatus == "DISMISSED") return@mapNotNull null
-            if (!MarketClock.isExchangeOpenForSignals(entity.segment, entity.generatedAtMillis)) {
+            if (!MarketClock.isExchangeOpenForSignals(entity.segment, entity.generatedAtMillis, entity.instrumentType)) {
                 return@mapNotNull null
             }
-            if (!MarketClock.isExchangeOpenForSignals(entity.segment, nowMillis) &&
-                entity.timeframe.durationMillis <= Timeframe.H1.durationMillis
+            if (!MarketClock.isExchangeOpenForSignals(entity.segment, nowMillis, entity.instrumentType) &&
+                (entity.triggeredAtMillis == null || entity.timeframe.durationMillis <= Timeframe.H1.durationMillis)
             ) {
                 return@mapNotNull null
             }
@@ -302,11 +303,11 @@ class SignalRepository @Inject constructor(
         val nowMillis = now.toEpochMilli()
         entities.mapNotNull { entity ->
             if (entity.userStatus == "DISMISSED") return@mapNotNull null
-            if (!MarketClock.isExchangeOpenForSignals(entity.segment, entity.generatedAtMillis)) {
+            if (!MarketClock.isExchangeOpenForSignals(entity.segment, entity.generatedAtMillis, entity.instrumentType)) {
                 return@mapNotNull null
             }
-            if (!MarketClock.isExchangeOpenForSignals(entity.segment, nowMillis) &&
-                entity.timeframe.durationMillis <= Timeframe.H1.durationMillis
+            if (!MarketClock.isExchangeOpenForSignals(entity.segment, nowMillis, entity.instrumentType) &&
+                (entity.triggeredAtMillis == null || entity.timeframe.durationMillis <= Timeframe.H1.durationMillis)
             ) {
                 return@mapNotNull null
             }
@@ -356,6 +357,7 @@ class SignalRepository @Inject constructor(
             universe.forEach {
                 instrumentCache[it.symbol] = it
                 candleAggregator.registerSegment(it.symbol, it.segment)
+                candleAggregator.registerInstrumentType(it.symbol, it.type)
             }
             candleAggregator.warmUpFromDatabaseOrSeed(universe)
             pruneCorruptedSignals()
@@ -364,36 +366,43 @@ class SignalRepository @Inject constructor(
             backfillHistory(universe)
         }
 
-        // Automatically backfill real Indian market candles once a live broker feed (e.g. Angel One)
-        // connects after the user enters credentials in Feed Settings.
+        // Automatically backfill real Indian market candles whenever a live broker feed connects
+        // OR reconnects after a disconnect (closing any gap created while disconnected).
         appScope.launch(Dispatchers.Default) {
-            val backfilledIndianSegments = mutableSetOf<MarketSegment>()
+            val wasLiveBySegment = mutableMapOf<MarketSegment, Boolean>()
             val indianSegments = setOf(MarketSegment.NSE, MarketSegment.BSE, MarketSegment.MCX)
             marketDataRepository.segmentStatuses.collect { statuses ->
-                val newlyLive = indianSegments.filter { seg ->
-                    if (seg in backfilledIndianSegments) return@filter false
+                val reconnectedOrFirstLive = indianSegments.filter { seg ->
                     val st = statuses[seg] ?: return@filter false
-                    st.badge == SegmentBadgeMode.LIVE || st.connectionStatus == LiveConnectionStatus.CONNECTED
+                    val isLive = st.badge == SegmentBadgeMode.LIVE || st.connectionStatus == LiveConnectionStatus.CONNECTED
+                    val wasLive = wasLiveBySegment[seg] == true
+                    wasLiveBySegment[seg] = isLive
+                    isLive && !wasLive
                 }
-                if (newlyLive.isEmpty()) return@collect
-                backfilledIndianSegments.addAll(newlyLive)
+                if (reconnectedOrFirstLive.isEmpty()) return@collect
                 appScope.launch(Dispatchers.Default) {
-                    val missing = instrumentDao.getAllOnce()
+                    val targets = instrumentDao.getAllOnce()
                         .map { it.toDomain() }
-                        .filter { inst ->
-                            inst.segment in newlyLive &&
-                                !candleAggregator.hasRealHistory(inst.symbol, Timeframe.M5)
+                        .filter { it.segment in reconnectedOrFirstLive }
+                    for (inst in targets) {
+                        for (tf in RECONNECT_BACKFILL_TIMEFRAMES) {
+                            if (!candleAggregator.hasRealHistory(inst.symbol, tf)) {
+                                if (tf == Timeframe.M5) {
+                                    loadHistory(inst.symbol, tf, force = true, background = true)
+                                }
+                            } else {
+                                backfillGaps(inst.symbol, tf, background = true)
+                            }
                         }
-                    if (missing.isNotEmpty()) {
-                        backfillHistory(missing)
+                        delay(BACKFILL_THROTTLE_MS)
                     }
                 }
             }
         }
 
-        // Collect live/simulated ticks cleanly without ever blocking ExecutionEngine
+        // Collect unthrottled live ticks so brief trigger/SL/T1/T2 touches are never missed
         appScope.launch(Dispatchers.Default) {
-            marketDataRepository.ticks.collect { tick ->
+            marketDataRepository.rawTicks.collect { tick ->
                 val inst = instrumentCache[tick.symbol]
                     ?: instrumentDao.getBySymbol(tick.symbol)?.toDomain()?.also { instrumentCache[it.symbol] = it }
                 if (inst != null) {
@@ -401,12 +410,28 @@ class SignalRepository @Inject constructor(
                     if (candleAggregator.segmentOf(tick.symbol) == null) {
                         candleAggregator.registerSegment(tick.symbol, inst.segment)
                     }
+                    candleAggregator.registerInstrumentType(tick.symbol, inst.type)
                 }
-                val tickNowMillis = tick.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+                // Reject ticks without a valid exchange timestamp instead of substituting local clock.
+                if (tick.timestampMillis <= 0L) return@collect
+                val tickNowMillis = tick.timestampMillis
+                val freshnessNow = if (tick.receiveTimeMillis > 0L) tick.receiveTimeMillis else tickNowMillis
                 val segment = inst?.segment ?: candleAggregator.segmentOf(tick.symbol)
+                val instType = inst?.type ?: InstrumentType.STOCK
+                val isFresh = segment != null &&
+                    marketDataRepository.getPriceFreshness(tick.symbol, segment, instType, freshnessNow).isActionable
 
                 val marketOpen = segment != null &&
-                    MarketClock.isExchangeOpenForSignals(segment, tickNowMillis)
+                    MarketClock.isExchangeOpenForSignals(segment, tickNowMillis, instType)
+                // On NSE/BSE, equity F&O trades 15:30–15:45 after cash closes at 15:30.
+                // Keep routing ticks to evaluateActiveSignalOutcomes for any open F&O signal on
+                // that symbol while blocking new cash bars and cash signal evaluations.
+                val anySessionOpenForActive = segment != null && (
+                    marketOpen || (
+                        (segment == MarketSegment.NSE || segment == MarketSegment.BSE) &&
+                            MarketClock.isExchangeOpenForSignals(segment, tickNowMillis, InstrumentType.FUTURES)
+                        )
+                    )
 
                 // Out of hours the tick still has one job: closing the bar the session ended on.
                 // onTick only finalizes a bar when a later tick arrives, so dropping post-close
@@ -415,15 +440,20 @@ class SignalRepository @Inject constructor(
                 // without opening the phantom 15:45 bar that aggregating normally would.
                 if (!marketOpen) {
                     candleAggregator.sealElapsedBars(tick.symbol, tickNowMillis)
+                    if (anySessionOpenForActive && isFresh) {
+                        evaluateActiveSignalOutcomes(tick.symbol, tick.ltp, tickNowMillis)
+                    }
                     return@collect
                 }
 
                 val completed = candleAggregator.onTick(tick)
 
-                // Track active signal performance (T1 / T2 / SL) and remove resolved signals from active noise
-                evaluateActiveSignalOutcomes(tick.symbol, tick.ltp, tickNowMillis)
+                // Track active signal performance (T1 / T2 / SL) only on LIVE non-stale prices
+                if (isFresh) {
+                    evaluateActiveSignalOutcomes(tick.symbol, tick.ltp, tickNowMillis)
+                }
 
-                if (completed.isNotEmpty() && inst != null) {
+                if (isFresh && completed.isNotEmpty() && inst != null) {
                     val now = Instant.ofEpochMilli(tickNowMillis)
                     val prevEval = lastEvalMillis[tick.symbol] ?: 0L
                     if (tickNowMillis - prevEval >= MIN_EVAL_INTERVAL_MS) {
@@ -461,6 +491,20 @@ class SignalRepository @Inject constructor(
                 val t1D = entity.target1.toDouble()
                 val ltpD = ltp.toDouble()
 
+                val canTriggerNow = MarketClock.isExchangeOpenForSignals(
+                    segment = entity.segment,
+                    nowMillis = nowMillis,
+                    instrumentType = entity.instrumentType
+                )
+                // If this signal's segment/instrument is closed, do not trigger or advance outcomes.
+                if (!canTriggerNow) {
+                    if (entity.triggeredAtMillis == null) {
+                        archiveSignal(entity, SignalOutcome.EXPIRED, ltp, nowMillis)
+                        signalDao.deleteById(entity.id)
+                        com.example.domain.signal.SignalStopManager.removeMonotonic("signal:${entity.id}")
+                    }
+                    continue
+                }
                 // Advance trigger timestamp, 50% cost-to-cost SL, and post-T1 0.5R trailing SL monotonically.
                 val progress = com.example.domain.signal.SignalStopManager.evaluateMonotonic(
                     key = "signal:${entity.id}",
@@ -474,7 +518,9 @@ class SignalRepository @Inject constructor(
                     prevTriggeredAtMillis = entity.triggeredAtMillis,
                     prevBreakEvenAtMillis = entity.breakEvenAtMillis,
                     prevT1ReachedAtMillis = entity.t1ReachedAtMillis,
-                    prevBestPrice = entity.bestPrice?.toDouble()
+                    prevBestPrice = entity.bestPrice?.toDouble(),
+                    armedAtMillis = entity.generatedAtMillis,
+                    canTrigger = canTriggerNow
                 )
                 val scale = entity.entryPrice.scale().coerceAtLeast(2)
                 val nextStopBd = BigDecimal.valueOf(progress.effectiveStop).setScale(scale, java.math.RoundingMode.HALF_UP)
@@ -550,6 +596,7 @@ class SignalRepository @Inject constructor(
             val t1Records = signalRecordDao.getT1HitForSymbol(symbol)
             for (rec in t1Records) {
                 if (nowMillis - rec.resolvedAtMillis > 24 * 60 * 60_000L) continue
+                if (!MarketClock.isExchangeOpenForSignals(rec.segment, nowMillis, rec.instrumentType)) continue
                 val isLong = rec.direction == SignalDirection.LONG
                 val hitT2 = if (isLong) ltp >= rec.target2 else ltp <= rec.target2
                 if (hitT2) {
@@ -620,18 +667,18 @@ class SignalRepository @Inject constructor(
         // 4H/1D/1W setups generated during regular market hours.
         val remaining = signalDao.getAllOnce()
         for (entity in remaining) {
-            if (!MarketClock.isExchangeOpenForSignals(entity.segment, entity.generatedAtMillis)) {
+            if (!MarketClock.isExchangeOpenForSignals(entity.segment, entity.generatedAtMillis, entity.instrumentType)) {
                 signalDao.deleteById(entity.id)
                 continue
             }
-            if (!MarketClock.isExchangeOpenForSignals(entity.segment, nowMillis) &&
-                entity.timeframe.durationMillis <= Timeframe.H1.durationMillis
-            ) {
+            val closedNow = !MarketClock.isExchangeOpenForSignals(entity.segment, nowMillis, entity.instrumentType)
+            if (closedNow && (entity.triggeredAtMillis == null || entity.timeframe.durationMillis <= Timeframe.H1.durationMillis)) {
                 if (entity.userStatus != "DISMISSED") {
                     val ltp = instrumentCache[entity.symbol]?.ltp ?: entity.entryPrice
                     archiveSignal(entity, SignalOutcome.EXPIRED, ltp, nowMillis)
                 }
                 signalDao.deleteById(entity.id)
+                com.example.domain.signal.SignalStopManager.removeMonotonic("signal:${entity.id}")
             }
         }
     }
@@ -738,6 +785,46 @@ class SignalRepository @Inject constructor(
         }
     }
 
+    /**
+     * Checks for missing session-valid candle ranges for [symbol]/[timeframe] over the last
+     * [lookbackHours] and backfills them from the historical API without deleting valid bars.
+     */
+    suspend fun backfillGaps(
+        symbol: String,
+        timeframe: Timeframe,
+        lookbackHours: Long = DEFAULT_GAP_LOOKBACK_HOURS,
+        background: Boolean = false
+    ): Result<Int> {
+        val inst = getInstrumentSnapshot(symbol)
+            ?: return Result.failure(IllegalArgumentException("Unknown symbol $symbol"))
+        candleAggregator.registerSegment(inst.symbol, inst.segment)
+        candleAggregator.registerInstrumentType(inst.symbol, inst.type)
+        val nowMillis = System.currentTimeMillis()
+        val fromMillis = nowMillis - lookbackHours * 3_600_000L
+        val gaps = candleAggregator.detectMissingRanges(symbol, timeframe, fromMillis, nowMillis)
+        if (gaps.isEmpty()) return Result.success(0)
+        var filled = 0
+        for (gap in gaps.takeLast(3)) {
+            val res = historicalCandles.fetchRange(
+                instrument = inst,
+                tf = timeframe,
+                fromMillis = (gap.fromMillis - timeframe.durationMillis).coerceAtLeast(0L),
+                toMillis = gap.toMillis.coerceAtMost(nowMillis),
+                background = background
+            )
+            res.onSuccess { candles ->
+                if (candles.isNotEmpty()) {
+                    candleAggregator.mergeBackfilledCandles(symbol, timeframe, candles, nowMillis)
+                    candleAggregator.markRealHistory(symbol, timeframe)
+                    filled += candles.size
+                }
+            }.onFailure { err ->
+                android.util.Log.w("SignalRepository", "Gap backfill failed for $symbol ${timeframe.label}: ${err.message}")
+            }
+        }
+        return Result.success(filled)
+    }
+
     fun hasRealHistory(symbol: String, timeframe: Timeframe): Boolean =
         candleAggregator.hasRealHistory(symbol, timeframe)
 
@@ -768,7 +855,9 @@ class SignalRepository @Inject constructor(
     private suspend fun evaluateSymbol(instrument: Instrument, now: Instant) {
         val nowMillis = now.toEpochMilli()
         archiveAndPruneExpired(nowMillis)
-        if (!MarketClock.isExchangeOpenForSignals(instrument.segment, nowMillis)) return
+        if (!MarketClock.isExchangeOpenForSignals(instrument.segment, nowMillis, instrument.type)) return
+        // Stale or disk-reloaded prices never arm or trigger new signals.
+        if (!marketDataRepository.getPriceFreshness(instrument.symbol, instrument.segment, instrument.type, nowMillis).isActionable) return
         val candlesByTf = candleAggregator.getCandles(instrument.symbol, includeInProgress = false)
         val context = SignalContext(
             symbol = instrument.symbol,
@@ -836,7 +925,9 @@ class SignalRepository @Inject constructor(
         private const val PRUNE_INTERVAL_MS = 30_000L
         private const val DISMISS_COOLDOWN_MS = 15 * 60_000L
         private const val HISTORY_TTL_MS = 5 * 60_000L
+        private const val DEFAULT_GAP_LOOKBACK_HOURS = 96L
         private const val BACKFILL_THROTTLE_MS = 400L
+        private val RECONNECT_BACKFILL_TIMEFRAMES = listOf(Timeframe.M1, Timeframe.M5, Timeframe.M15)
         private val BACKFILL_TIMEFRAMES = listOf(
             Timeframe.M1, Timeframe.M3, Timeframe.M5, Timeframe.M15,
             Timeframe.H1, Timeframe.H4, Timeframe.D1, Timeframe.W1

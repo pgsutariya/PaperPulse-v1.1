@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -77,6 +78,10 @@ import com.example.domain.score.TierPolicies
 import com.example.domain.score.TrackedSetup
 import com.example.ui.navigation.InstrumentDetailRoute
 import com.example.ui.theme.LocalTradingColors
+import com.example.ui.components.SignalSectionEmptyState
+import com.example.ui.components.SignalSubTabBar
+import com.example.ui.components.SignalSubTabItem
+import com.example.ui.screens.signals.computePatternSetupsPerformance
 import com.example.ui.theme.TradingExtendedColors
 import java.time.Instant
 import java.time.ZoneId
@@ -88,7 +93,8 @@ private enum class SetupsTab(val label: String) {
     OPEN("Open"),
     TIERS("Tiers"),
     CHAINS("Chains"),
-    JOURNAL("Journal")
+    JOURNAL("Journal"),
+    PERFORMANCE("Performance")
 }
 
 /**
@@ -110,7 +116,7 @@ fun SetupsScreen(
     viewModel: SetupsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var tab by remember { mutableStateOf(SetupsTab.SIGNALS) }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(SetupsTab.SIGNALS) }
     var showNotificationPrefsSheet by remember { mutableStateOf(false) }
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -186,33 +192,30 @@ fun SetupsScreen(
             }
         }
 
-        ScrollableTabRow(
-            selectedTabIndex = tab.ordinal,
-            edgePadding = 12.dp
-        ) {
-            SetupsTab.entries.forEach { entry ->
+        val subTabItems = remember(state.signals.size, state.open.size, state.scores.size, state.journal.size) {
+            SetupsTab.entries.map { entry ->
                 val count = when (entry) {
                     SetupsTab.SIGNALS -> state.signals.size
                     SetupsTab.OPEN -> state.open.size
                     SetupsTab.TIERS -> null
                     SetupsTab.CHAINS -> state.scores.size
                     SetupsTab.JOURNAL -> state.journal.size
+                    SetupsTab.PERFORMANCE -> state.journal.count { it.status.isTriggered }
                 }
-                val title = if (count != null && count > 0) "${entry.label} ($count)" else entry.label
-                Tab(
-                    selected = tab == entry,
-                    onClick = { tab = entry },
-                    text = {
-                        Text(
-                            text = title,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    modifier = Modifier.testTag("setups_tab_${entry.name.lowercase(Locale.US)}")
+                SignalSubTabItem(
+                    key = entry.name,
+                    label = entry.label,
+                    count = count,
+                    testTag = "setups_tab_${entry.name.lowercase(Locale.US)}"
                 )
             }
         }
+        SignalSubTabBar(
+            items = subTabItems,
+            selectedIndex = tab.ordinal,
+            onSelect = { idx -> tab = SetupsTab.entries[idx] },
+            modifier = Modifier.testTag("setups_subtabs_bar")
+        )
 
         when (tab) {
             SetupsTab.SIGNALS -> SetupSignalsTabContent(
@@ -264,6 +267,72 @@ fun SetupsScreen(
                 testTag = "setups_journal_list",
                 onOpenInstrument = onOpenInstrument
             )
+
+            SetupsTab.PERFORMANCE -> {
+                val perf = remember(state.journal) { computePatternSetupsPerformance(state.journal) }
+                if (perf.triggeredCount == 0) {
+                    SignalSectionEmptyState(
+                        title = "No Closed Chain Performance Yet",
+                        message = "Triggered F&O option-chain setups appear here once they close. No metrics are simulated.",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp)
+                            .testTag("setups_performance_empty")
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().testTag("setups_performance_list"),
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item(key = "setups_perf_summary") {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Closed Chain Setups · ${perf.triggeredCount} Trades",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Win Rate: ${String.format(Locale.US, "%.1f%%", perf.winRatePercent)} (${perf.wins}W / ${perf.losses}L / ${perf.flat}F)",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        text = "Net R: ${String.format(Locale.US, "%+.2fR", perf.netR)} · Exp: ${perf.expectancyR?.let { String.format(Locale.US, "%+.2fR", it) } ?: "—"} · PF: ${perf.profitFactor?.let { if (it.isInfinite()) "∞" else String.format(Locale.US, "%.2f", it) } ?: "—"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        items(perf.byPatternLabel, key = { "perf_${it.label}" }) { row ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(row.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "${row.wins}W/${row.losses}L · ${row.hitRatePercent}% · ${String.format(Locale.US, "%+.2fR", row.netR)}",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     if (showNotificationPrefsSheet) {
@@ -999,9 +1068,9 @@ private fun chainNote(score: Int, direction: Int): String =
     }
 
 private val IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
-private val IST_TIME_SEC_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
-private val IST_TIME_SHORT_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
-private val IST_DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.US)
+private val IST_TIME_SEC_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH)
+private val IST_TIME_SHORT_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH)
+private val IST_DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm:ss", Locale.ENGLISH)
 
 internal fun formatIstTimestamp(millis: Long, nowMillis: Long = System.currentTimeMillis()): String {
     if (millis <= 0L) return "—"

@@ -51,12 +51,42 @@ class MicroSlCoordinator @Inject constructor(
     private val syncMutex = Mutex()
     private var lastBackgroundSyncMs: Long = 0L
 
-    private val niftyTop5Weights = mapOf(
-        "HDFCBANK" to 0.115,
-        "RELIANCE" to 0.090,
-        "ICICIBANK" to 0.082,
-        "INFY" to 0.060,
-        "TCS" to 0.040
+    private val indexHeavyweightWeights: Map<String, Map<String, Double>> = mapOf(
+        "NIFTY" to mapOf(
+            "HDFCBANK" to 0.115,
+            "RELIANCE" to 0.090,
+            "ICICIBANK" to 0.082,
+            "INFY" to 0.060,
+            "TCS" to 0.040
+        ),
+        "SENSEX" to mapOf(
+            "HDFCBANK" to 0.145,
+            "RELIANCE" to 0.115,
+            "ICICIBANK" to 0.105,
+            "INFY" to 0.075,
+            "TCS" to 0.050
+        ),
+        "BANKNIFTY" to mapOf(
+            "HDFCBANK" to 0.290,
+            "ICICIBANK" to 0.230,
+            "SBIN" to 0.100,
+            "KOTAKBANK" to 0.090,
+            "AXISBANK" to 0.090
+        ),
+        "FINNIFTY" to mapOf(
+            "HDFCBANK" to 0.300,
+            "ICICIBANK" to 0.200,
+            "SBIN" to 0.080,
+            "KOTAKBANK" to 0.080,
+            "BAJFINANCE" to 0.070
+        ),
+        "BANKEX" to mapOf(
+            "HDFCBANK" to 0.280,
+            "ICICIBANK" to 0.220,
+            "SBIN" to 0.100,
+            "KOTAKBANK" to 0.090,
+            "AXISBANK" to 0.090
+        )
     )
 
     data class SyncOutcome(
@@ -118,11 +148,12 @@ class MicroSlCoordinator @Inject constructor(
                 isUsdBook = false
             ).isLocked
         } else false
+        val spec = MicroSlEngine.marketSpecFor(symbol, input.spot, input.segment, input.tickSize)
         val segFeed = FeedHealthEvaluator.evaluateSegment(
-            segment = MarketSegment.NSE,
+            segment = spec.segment,
             activeFeedType = marketDataRepository.activeFeedType.value,
             connectionStatus = marketDataRepository.liveConnectionStatus.value,
-            segmentStatus = marketDataRepository.segmentStatuses.value[MarketSegment.NSE],
+            segmentStatus = marketDataRepository.segmentStatuses.value[spec.segment],
             riskControlsSuspended = marketDataRepository.riskControlsSuspended.value,
             maxStaleSeconds = autoCfg?.maxFeedStaleSeconds ?: 60
         )
@@ -194,9 +225,10 @@ class MicroSlCoordinator @Inject constructor(
             val chain = chainResult?.getOrNull()
 
             val spotInst = findInstrumentForSymbol(instruments, sym)
+            val isCrypto = MicroSlEngine.isCryptoSymbol(sym) || spotInst?.segment == MarketSegment.CRYPTO
             val spot = chain?.spotPrice?.toDouble()?.takeIf { it > 0.0 }
                 ?: spotInst?.ltp?.toDouble()?.takeIf { it > 0.0 }
-                ?: if (sym == "SENSEX") 80_000.0 else 24_500.0
+                ?: if (isCrypto) 0.0 else if (sym == "SENSEX") 80_000.0 else 24_500.0
 
             val vixInst = instruments.firstOrNull {
                 val u = it.symbol.uppercase(Locale.US)
@@ -263,8 +295,8 @@ class MicroSlCoordinator @Inject constructor(
                 (advances - declines).toDouble() / (advances + declines).toDouble()
             } else 0.0
 
-            val (hmOk, hmModelMove) = if (sym == "NIFTY") {
-                computeHeavyweightModel(instruments, spot)
+            val (hmOk, hmModelMove) = if (sym in MicroSlEngine.HEATMAP_INDICES) {
+                computeHeavyweightModel(sym, instruments, spot)
             } else {
                 false to 0.0
             }
@@ -275,7 +307,19 @@ class MicroSlCoordinator @Inject constructor(
             val compositeScore = ((oiFlow * 35.0) + (breadth * 30.0) + (momNorm * 20.0) + (pcrBias * 15.0))
                 .coerceIn(-100.0, 100.0)
 
+            val spec = MicroSlEngine.marketSpecFor(sym, spot, spotInst?.segment, spotInst?.tickSize?.toDouble())
+            val resolvedLot = spotInst?.lotSize?.takeIf { it > 0 }
+                ?: IndexLotSize.forSymbolOrDefault(sym, spec.defaultLotMultiplier)
+            val resolvedTick = spotInst?.tickSize?.toDouble()?.takeIf { it > 0.0 } ?: spec.tickSize
+
             val badge = when {
+                isCrypto && spot <= 0.0 -> "NO LIVE CRYPTO FEED"
+                !spec.isSupported -> "NO FEED"
+                isCrypto && atr5m != null -> "SHADOW · CRYPTO + ATR5 (BINANCE/BYBIT)"
+                isCrypto -> "SHADOW · CRYPTO (BINANCE/BYBIT)"
+                spec.isShadow && chain != null && atr5m != null -> "SHADOW · ${spec.marketLabel} + ATR5"
+                spec.isShadow && atr5m != null -> "SHADOW · ${spec.marketLabel} + ATR5"
+                spec.isShadow -> "SHADOW · ${spec.marketLabel}"
                 chain != null && atr5m != null -> "LIVE CHAIN + ATR5"
                 chain != null -> "LIVE CHAIN + σ"
                 atr5m != null -> "SPOT + ATR5"
@@ -305,8 +349,10 @@ class MicroSlCoordinator @Inject constructor(
                 move15m = move15m,
                 heatmapOk = hmOk,
                 heatmapModelMove = hmModelMove,
-                lotSize = IndexLotSize.forSymbolOrDefault(sym, 50),
-                chain = chain
+                lotSize = resolvedLot,
+                chain = chain,
+                segment = spotInst?.segment ?: spec.segment,
+                tickSize = resolvedTick
             ) to badge
         }
 
@@ -355,11 +401,16 @@ class MicroSlCoordinator @Inject constructor(
         }
     }
 
-    private fun computeHeavyweightModel(instruments: List<Instrument>, niftySpot: Double): Pair<Boolean, Double> {
+    private fun computeHeavyweightModel(
+        indexSymbol: String,
+        instruments: List<Instrument>,
+        indexSpot: Double
+    ): Pair<Boolean, Double> {
+        val weights = indexHeavyweightWeights[indexSymbol.uppercase(Locale.US)] ?: return false to 0.0
         var found = 0
         var weightedPctSum = 0.0
         var weightSum = 0.0
-        niftyTop5Weights.forEach { (sym, w) ->
+        weights.forEach { (sym, w) ->
             val inst = instruments.firstOrNull { it.symbol.equals(sym, ignoreCase = true) }
             if (inst != null && inst.ltp.toDouble() > 0.0) {
                 weightedPctSum += (inst.changePercent.toDouble() / 100.0) * w
@@ -368,7 +419,7 @@ class MicroSlCoordinator @Inject constructor(
             }
         }
         if (found < 3 || weightSum <= 0.0) return false to 0.0
-        val impliedMovePts = (weightedPctSum / weightSum) * niftySpot * 0.25
+        val impliedMovePts = (weightedPctSum / weightSum) * indexSpot * 0.25
         return true to impliedMovePts
     }
 

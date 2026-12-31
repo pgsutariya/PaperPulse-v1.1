@@ -44,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +65,9 @@ import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.SignalLifecycleMath
 import com.example.ui.components.SignalLifecycleTimingRow
 import com.example.ui.components.SignalProgressMath
+import com.example.ui.components.SignalSectionEmptyState
+import com.example.ui.components.SignalSubTabBar
+import com.example.ui.components.SignalSubTabItem
 import com.example.ui.components.StopEntryTargetProgressSection
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoPriceSmall
@@ -154,15 +158,85 @@ fun TvProSuiteSignalsTab(
     val shorts4Count = remember(state.items) { state.items.count { it.category == TvSuiteCategory.SHORTS_4 } }
     val flowCount = remember(state.items) { state.items.count { it.category == TvSuiteCategory.ORDERFLOW } }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("tv_suite_signals_list"),
-        contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // Header + Scan button + breakdown counts
-        item(key = "tv_suite_header") {
+    var activeSubTab by rememberSaveable { mutableStateOf(PatternSetupsSubTab.SIGNALS) }
+    val subTabItems = remember(state.items.size) {
+        PatternSetupsSubTab.entries.map { tab ->
+            SignalSubTabItem(
+                key = tab.name,
+                label = tab.label,
+                count = when (tab) {
+                    PatternSetupsSubTab.SIGNALS -> state.items.size
+                    PatternSetupsSubTab.OPEN -> 0
+                    PatternSetupsSubTab.TIERS -> TvSuiteCategory.entries.count { it != TvSuiteCategory.ALL }
+                    PatternSetupsSubTab.JOURNAL -> 0
+                    PatternSetupsSubTab.PERFORMANCE -> null
+                },
+                testTag = "tv_suite_subtab_${tab.name.lowercase(Locale.US)}"
+            )
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        SignalSubTabBar(
+            items = subTabItems,
+            selectedIndex = activeSubTab.ordinal,
+            onSelect = { idx -> activeSubTab = PatternSetupsSubTab.entries[idx] },
+            modifier = Modifier.testTag("tv_suite_subtabs_bar")
+        )
+
+        when (activeSubTab) {
+            PatternSetupsSubTab.OPEN -> SignalSectionEmptyState(
+                title = "No Open TV Suite Trades",
+                message = "TV Suite scans live closed bars. Prepare an order from Signals to track it in Open Positions.",
+                modifier = Modifier.fillMaxWidth().padding(24.dp).testTag("tv_suite_open_empty")
+            )
+            PatternSetupsSubTab.TIERS -> {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth().testTag("tv_suite_tiers_list"),
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(TvSuiteCategory.entries.filter { it != TvSuiteCategory.ALL }, key = { "tv_tier_${it.name}" }) { cat ->
+                        val count = state.items.count { it.category == cat }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(cat.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                Text("$count active", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+            PatternSetupsSubTab.JOURNAL -> SignalSectionEmptyState(
+                title = "No TV Suite Journal Entries",
+                message = "No closed TV Suite trades are logged yet. No metrics are fabricated.",
+                modifier = Modifier.fillMaxWidth().padding(24.dp).testTag("tv_suite_journal_empty")
+            )
+            PatternSetupsSubTab.PERFORMANCE -> SignalSectionEmptyState(
+                title = "No TV Suite Performance Data",
+                message = "Win rate, R-multiple, and profit factor appear once closed TV Suite trades exist.",
+                modifier = Modifier.fillMaxWidth().padding(24.dp).testTag("tv_suite_performance_empty")
+            )
+            PatternSetupsSubTab.SIGNALS -> {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("tv_suite_signals_list"),
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Header + Scan button + breakdown counts
+                    item(key = "tv_suite_header") {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -487,6 +561,9 @@ fun TvProSuiteSignalsTab(
             }
         }
     }
+            }
+        }
+    }
 }
 
 @Composable
@@ -517,7 +594,8 @@ private fun TvSuiteSignalCard(
     val colors = LocalTradingColors.current
     val dirColor = if (item.isLong) colors.bullish else colors.bearish
     val dirContainer = if (item.isLong) colors.bullishContainer else colors.bearishContainer
-    val liveLtp = liveInstrument?.ltp?.toDouble()?.takeIf { it > 0.0 } ?: item.entryPrice
+    val liveLtpOrNull = liveInstrument?.ltp?.toDouble()?.takeIf { it > 0.0 }
+    val liveLtp = liveLtpOrNull ?: item.entryPrice
     val armedAtMillis = item.signalTimestampMillis.takeIf { it > 0L }
         ?: fallbackScannedAtMillis
         ?: remember(item.id) { System.currentTimeMillis() }
@@ -531,7 +609,9 @@ private fun TvSuiteSignalCard(
             isLong = item.isLong
         )
     }
-    val stopState = remember(item.id, item.entryPrice, item.stopLoss, levels.t1, item.isLong, liveLtp) {
+    val stopState = remember(item.id, item.entryPrice, item.stopLoss, levels.t1, item.isLong, liveLtpOrNull, armedAtMillis) {
+        val nowEvalMs = System.currentTimeMillis()
+        val seg = liveInstrument?.segment
         SignalStopManager.evaluateMonotonic(
             key = "tv_suite:${item.id}",
             entry = item.entryPrice,
@@ -539,7 +619,14 @@ private fun TvSuiteSignalCard(
             initialStop = item.stopLoss,
             target1 = levels.t1,
             isLong = item.isLong,
-            livePrice = liveLtp
+            livePrice = liveLtpOrNull,
+            nowMillis = nowEvalMs,
+            armedAtMillis = armedAtMillis,
+            canTrigger = seg != null && com.example.domain.engine.MarketClock.isExchangeOpenForSignals(
+                segment = seg,
+                nowMillis = nowEvalMs,
+                instrumentType = liveInstrument.type
+            )
         )
     }
     val progress = remember(item.entryPrice, stopState.effectiveStop, levels.t1, liveLtp, item.isLong) {

@@ -30,10 +30,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.isActive
@@ -61,7 +61,9 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import javax.inject.Inject
@@ -182,11 +184,14 @@ class AngelOnePriceFeed : PriceFeed {
             .build()
     }
 
-    private val _ticks = MutableSharedFlow<PriceTick>(extraBufferCapacity = 256)
+    private val _ticks = MutableSharedFlow<PriceTick>(extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val ticks: Flow<PriceTick> = _ticks.asSharedFlow()
 
-    private val _tokenTicks = MutableSharedFlow<TokenLiveTick>(extraBufferCapacity = 256)
+    private val _tokenTicks = MutableSharedFlow<TokenLiveTick>(extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val tokenTicks: Flow<TokenLiveTick> = _tokenTicks.asSharedFlow()
+
+    private val _reconnectEvents = MutableSharedFlow<Long>(extraBufferCapacity = 16)
+    val reconnectEvents: SharedFlow<Long> = _reconnectEvents.asSharedFlow()
 
     private val _connectionState = MutableStateFlow<FeedConnectionState>(
         FeedConnectionState.Disconnected(FeedSourceType.BROKER_ANGEL_ONE, "Angel One idle")
@@ -201,10 +206,14 @@ class AngelOnePriceFeed : PriceFeed {
 
     private val universe = ConcurrentHashMap<String, Instrument>()
     private val prioritySymbols = ConcurrentHashMap.newKeySet<String>()
+    private val desiredSymbols = ConcurrentHashMap.newKeySet<String>()
+    private val activeSubscribedKeys = ConcurrentHashMap.newKeySet<String>()
     private val registeredTokensBySymbol = ConcurrentHashMap<String, SmartApiTokenMapping>()
     private val registeredSymbolsByKey = ConcurrentHashMap<String, MutableSet<String>>()
     private val sessionMutex = Mutex()
     private val authAttemptCounter = AtomicInteger(0)
+    private val hasConnectedOnce = AtomicBoolean(false)
+    private val lastWsTickMillis = AtomicLong(0L)
 
     @Volatile
     private var activeWebSocket: WebSocket? = null
@@ -267,12 +276,12 @@ class AngelOnePriceFeed : PriceFeed {
     fun registerAndSubscribeToken(mapping: SmartApiTokenMapping) {
         putTokenMapping(mapping)
         credentialsStore.saveCustomAngelToken(mapping.symbol, mapping.exchangeType, mapping.token)
-        val ws = activeWebSocket
-        if (ws != null) {
-            ws.send(buildSubscriptionPayload(listOf(mapping), mode = 1))
-        }
-        appScope.launch(Dispatchers.IO) {
-            refreshRegisteredQuotesSnapshot(includeClosedExchanges = true)
+        desiredSymbols.add(mapping.symbol.trim().uppercase(Locale.US))
+        syncActiveSubscriptions()
+        if (!isWsHealthy()) {
+            appScope.launch(Dispatchers.IO) {
+                refreshRegisteredQuotesSnapshot(includeClosedExchanges = true)
+            }
         }
     }
 
@@ -283,9 +292,98 @@ class AngelOnePriceFeed : PriceFeed {
      */
     fun updatePriorityPositionSymbols(symbols: Collection<String>) {
         prioritySymbols.clear()
-        prioritySymbols.addAll(symbols)
-        if (symbols.isEmpty()) return
+        prioritySymbols.addAll(symbols.map { it.trim().uppercase(Locale.US) })
+        if (symbols.isEmpty()) {
+            syncActiveSubscriptions()
+            return
+        }
         ensureSymbolsSubscribed(symbols, includeClosedSnapshot = false)
+        syncActiveSubscriptions()
+    }
+
+    /**
+     * Updates the exact set of symbols currently needed (watchlist, armed signals, open paper
+     * trades, active chart). Subscribes newly needed tokens and unsubscribes tokens no longer
+     * needed, respecting SmartAPI's 1,000 token+mode session limit.
+     */
+    fun updateNeededSymbols(symbols: Collection<String>) {
+        desiredSymbols.clear()
+        symbols.forEach { raw ->
+            val clean = raw.trim().uppercase(Locale.US)
+            if (clean.isNotBlank()) desiredSymbols.add(clean)
+        }
+        val missing = desiredSymbols.filter { findRegisteredMapping(it) == null }
+        if (missing.isNotEmpty()) {
+            appScope.launch(Dispatchers.IO) {
+                resolveUnmappedTokens(targetSymbols = missing.toSet())
+                syncActiveSubscriptions()
+            }
+        } else {
+            syncActiveSubscriptions()
+        }
+    }
+
+    private fun isWsHealthy(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (activeWebSocket == null || _liveStatus.value != LiveConnectionStatus.CONNECTED) return false
+        val lastTick = lastWsTickMillis.get()
+        return lastTick > 0L && (nowMillis - lastTick) <= WS_SILENT_FALLBACK_MS
+    }
+
+    private fun computeDesiredMappings(): List<SmartApiTokenMapping> {
+        val neededSymbols = LinkedHashSet<String>()
+        neededSymbols.addAll(prioritySymbols)
+        neededSymbols.addAll(desiredSymbols)
+        if (neededSymbols.isEmpty()) {
+            // Before UI pushes its active set, keep core static indices/equities registered.
+            return registeredTokensBySymbol.values
+                .distinctBy { "${it.exchangeType}:${it.token}" }
+                .take(MAX_WS_SUBSCRIPTIONS)
+        }
+        val out = LinkedHashMap<String, SmartApiTokenMapping>()
+        for (sym in neededSymbols) {
+            val mapping = findRegisteredMapping(sym) ?: continue
+            val key = "${mapping.exchangeType}:${mapping.token}"
+            if (!out.containsKey(key) && out.size < MAX_WS_SUBSCRIPTIONS) {
+                out[key] = mapping
+            }
+        }
+        return out.values.toList()
+    }
+
+    private fun syncActiveSubscriptions(targetWs: WebSocket? = activeWebSocket) {
+        val ws = targetWs ?: return
+        val desired = computeDesiredMappings()
+        val desiredByKey = desired.associateBy { "${it.exchangeType}:${it.token}" }
+        val toUnsubscribeKeys = activeSubscribedKeys.filter { it !in desiredByKey.keys }
+        val toSubscribeMappings = desiredByKey.entries
+            .filter { (key, _) -> key !in activeSubscribedKeys }
+            .map { it.value }
+
+        if (toUnsubscribeKeys.isNotEmpty()) {
+            val unsubMappings = toUnsubscribeKeys.mapNotNull { key ->
+                val parts = key.split(":", limit = 2)
+                if (parts.size != 2) return@mapNotNull null
+                val exch = parts[0].toIntOrNull() ?: return@mapNotNull null
+                val tok = parts[1].takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                SmartApiTokenMapping(symbol = "", exchangeType = exch, token = tok)
+            }
+            unsubMappings.chunked(45).forEach { batch ->
+                ws.send(buildUnsubscriptionPayload(batch, mode = 1))
+            }
+            activeSubscribedKeys.removeAll(toUnsubscribeKeys.toSet())
+        }
+
+        if (toSubscribeMappings.isNotEmpty()) {
+            val room = (MAX_WS_SUBSCRIPTIONS - activeSubscribedKeys.size).coerceAtLeast(0)
+            val allowed = toSubscribeMappings.take(room)
+            if (allowed.size < toSubscribeMappings.size) {
+                Log.w(TAG, "SmartStream subscription cap ($MAX_WS_SUBSCRIPTIONS) reached; skipping ${toSubscribeMappings.size - allowed.size} tokens")
+            }
+            allowed.chunked(45).forEach { batch ->
+                ws.send(buildSubscriptionPayload(batch, mode = 1))
+            }
+            allowed.forEach { activeSubscribedKeys.add("${it.exchangeType}:${it.token}") }
+        }
     }
 
     /**
@@ -298,12 +396,17 @@ class AngelOnePriceFeed : PriceFeed {
     ) {
         if (symbols.isEmpty()) return
 
+        symbols.forEach { desiredSymbols.add(it.trim().uppercase(Locale.US)) }
         val missing = symbols.filter { findRegisteredMapping(it) == null }
-        if (missing.isEmpty()) return
+        if (missing.isEmpty()) {
+            syncActiveSubscriptions()
+            return
+        }
 
         appScope.launch(Dispatchers.IO) {
             val resolved = resolveUnmappedTokens(targetSymbols = missing.toSet())
-            if (resolved.isNotEmpty() && _liveStatus.value == LiveConnectionStatus.CONNECTED) {
+            syncActiveSubscriptions()
+            if (resolved.isNotEmpty() && !isWsHealthy() && _liveStatus.value == LiveConnectionStatus.CONNECTED) {
                 refreshRegisteredQuotesSnapshot(includeClosedExchanges = includeClosedSnapshot)
             }
         }
@@ -346,12 +449,17 @@ class AngelOnePriceFeed : PriceFeed {
                 hasUnmappedIndian = true
             }
         }
-        if (_liveStatus.value == LiveConnectionStatus.CONNECTED && (!hadUniverse || hasUnmappedIndian)) {
+        if (hasUnmappedIndian && _liveStatus.value == LiveConnectionStatus.CONNECTED) {
             appScope.launch(Dispatchers.IO) {
-                if (hasUnmappedIndian) {
-                    resolveSeededDerivativeTokens()
+                resolveSeededDerivativeTokens()
+                syncActiveSubscriptions()
+                if (!hadUniverse && !isWsHealthy()) {
+                    refreshRegisteredQuotesSnapshot(includeClosedExchanges = true)
                 }
-                refreshRegisteredQuotesSnapshot(includeClosedExchanges = !hadUniverse)
+            }
+        } else if (!hadUniverse && _liveStatus.value == LiveConnectionStatus.CONNECTED && !isWsHealthy()) {
+            appScope.launch(Dispatchers.IO) {
+                refreshRegisteredQuotesSnapshot(includeClosedExchanges = true)
             }
         }
     }
@@ -417,22 +525,26 @@ class AngelOnePriceFeed : PriceFeed {
                         is WebSocketEvent.Open -> {
                             authAttemptCounter.set(0)
                             activeWebSocket = event.webSocket
-                            val allMappings = registeredTokensBySymbol.values
-                                .distinctBy { "${it.exchangeType}:${it.token}" }
-                            if (allMappings.isNotEmpty()) {
-                                allMappings.chunked(45).forEach { batch ->
-                                    event.webSocket.send(buildSubscriptionPayload(batch, mode = 1))
-                                }
+                            activeSubscribedKeys.clear()
+                            syncActiveSubscriptions(event.webSocket)
+                            val wasReconnect = hasConnectedOnce.getAndSet(true)
+                            if (wasReconnect) {
+                                _reconnectEvents.tryEmit(System.currentTimeMillis())
                             }
                             appScope.launch(Dispatchers.IO) {
                                 resolveSeededDerivativeTokens()
-                                refreshRegisteredQuotesSnapshot(includeClosedExchanges = true)
+                                syncActiveSubscriptions(event.webSocket)
+                                // Single initial snapshot only for closed/silent fallback; no steady polling while WS is healthy.
+                                if (!isWsHealthy()) {
+                                    refreshRegisteredQuotesSnapshot(includeClosedExchanges = !wasReconnect)
+                                }
                             }
                             startPeriodicQuotePoller()
                         }
                         is WebSocketEvent.Closed -> {
                             activeWebSocket = null
-                            quotePollJob?.cancel()
+                            activeSubscribedKeys.clear()
+                            startFallbackRestPollerWhenDisconnected()
                         }
                         is WebSocketEvent.TextMessage -> {
                             if (!event.text.equals("pong", ignoreCase = true)) {
@@ -440,10 +552,13 @@ class AngelOnePriceFeed : PriceFeed {
                             }
                         }
                         is WebSocketEvent.BinaryMessage -> {
+                            val receiveTime = System.currentTimeMillis()
                             val rawBytes = event.bytes.toByteArray()
                             val rawTick = parseSmartApiBinaryPacket(rawBytes)
                             if (rawTick != null) {
+                                lastWsTickMillis.set(receiveTime)
                                 _tokenTicks.tryEmit(rawTick)
+                                val exchName = exchangeCodeToName(rawTick.exchangeType)
                                 val targetSymbols = registeredSymbolsByKey[rawTick.key]
                                     ?.takeIf { it.isNotEmpty() }
                                     ?: TOKEN_TO_SYMBOL[rawTick.token]?.let { setOf(it.symbol) }
@@ -456,7 +571,10 @@ class AngelOnePriceFeed : PriceFeed {
                                             symbol = inst.symbol,
                                             ltp = rounded,
                                             timestampMillis = rawTick.timestampMillis,
-                                            volume = rawTick.volume
+                                            volume = rawTick.volume,
+                                            exchange = exchName.ifBlank { null },
+                                            token = rawTick.token,
+                                            receiveTimeMillis = receiveTime
                                         )
                                     )
                                 }
@@ -465,8 +583,6 @@ class AngelOnePriceFeed : PriceFeed {
                         else -> Unit
                     }
                 }
-                .buffer(256, BufferOverflow.DROP_OLDEST)
-                .throttlePerInstrument(350L)
                 .flowOn(Dispatchers.Default)
                 .collect { tick ->
                     universe[tick.symbol]?.let { inst ->
@@ -477,23 +593,34 @@ class AngelOnePriceFeed : PriceFeed {
         }
     }
 
+    /**
+     * Fallback-only REST quote poller: stays completely silent while WebSocket is connected and
+     * delivering ticks. Only queries batched REST quotes (≤50 tokens/req, paced by quoteGate at
+     * 1 req/s) if WS is disconnected or silent beyond [WS_SILENT_FALLBACK_MS] during market hours.
+     */
     private fun startPeriodicQuotePoller() {
         quotePollJob?.cancel()
         quotePollJob = appScope.launch(Dispatchers.IO) {
-            while (isActive && activeWebSocket != null) {
-                // SmartStream WS already delivers sub-second LTP ticks; keep REST FULL-quote
-                // reconciliation bounded (12s cadence, 12s timeout) so mobile networks & Data Dash
-                // never stall behind an unbounded REST poll.
-                delay(12_000L)
-                if (activeWebSocket != null && _liveStatus.value == LiveConnectionStatus.CONNECTED) {
-                    runCatching {
-                        withTimeoutOrNull(12_000L) {
-                            refreshRegisteredQuotesSnapshot(includeClosedExchanges = false)
-                        }
+            while (isActive) {
+                delay(FALLBACK_POLL_INTERVAL_MS)
+                val now = System.currentTimeMillis()
+                if (isWsHealthy(now)) continue
+                val anyIndianOpen = MarketClock.isAngelExchangeOpen("NSE", now) ||
+                    MarketClock.isAngelExchangeOpen("BSE", now) ||
+                    MarketClock.isAngelExchangeOpen("MCX", now)
+                if (!anyIndianOpen) continue
+                runCatching {
+                    withTimeoutOrNull(12_000L) {
+                        refreshRegisteredQuotesSnapshot(includeClosedExchanges = false)
                     }
                 }
             }
         }
+    }
+
+    private fun startFallbackRestPollerWhenDisconnected() {
+        if (quotePollJob?.isActive == true) return
+        startPeriodicQuotePoller()
     }
 
     /**
@@ -695,6 +822,8 @@ class AngelOnePriceFeed : PriceFeed {
         quotePollJob?.cancel()
         quotePollJob = null
         activeWebSocket = null
+        activeSubscribedKeys.clear()
+        lastWsTickMillis.set(0L)
         // Keep cachedSession (already fingerprinted by apiKey|clientCode|pin and 4h TTL) so
         // immediate reconnects or post-diagnostic live starts do not trigger Angel One's 1 req/s login limit.
         _liveStatus.value = LiveConnectionStatus.DISCONNECTED
@@ -1129,7 +1258,10 @@ class AngelOnePriceFeed : PriceFeed {
                             previousClose = snap.close?.takeIf { it > BigDecimal.ZERO },
                             dayHigh = snap.high?.takeIf { it > BigDecimal.ZERO },
                             dayLow = snap.low?.takeIf { it > BigDecimal.ZERO },
-                            volume = snap.tradeVolume?.takeIf { it > 0L }
+                            volume = snap.tradeVolume?.takeIf { it > 0L },
+                            exchange = exchName,
+                            token = mapping.token,
+                            receiveTimeMillis = tickNow
                         )
                     )
                 }
@@ -1239,6 +1371,7 @@ class AngelOnePriceFeed : PriceFeed {
                         return@use null
                     }
                     if (resp.code == 403 || resp.code == 429) {
+                        Log.w(TAG, "SmartAPI quote rate-limited/blocked (HTTP ${resp.code}, mode=$mode, exchanges=${exchangeTokens.keys})")
                         // Rate-limited or WAF-blocked: do not hammer OHLC/LTP immediately
                         abortFallback = true
                         return@use null
@@ -1745,14 +1878,13 @@ class AngelOnePriceFeed : PriceFeed {
         val session = runCatching { obtainOrRefreshSession(creds) }.getOrElse {
             return@withContext Result.failure(it)
         }
-        val ist = java.time.ZoneId.of("Asia/Kolkata")
-        val formatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ist)
+        val (fromStr, toStr) = formatCandleRangeBounds(fromMillis, toMillis)
         val payload = JSONObject().apply {
             put("exchange", exchange)
             put("symboltoken", token)
             put("interval", interval)
-            put("fromdate", formatter.format(java.time.Instant.ofEpochMilli(fromMillis)))
-            put("todate", formatter.format(java.time.Instant.ofEpochMilli(toMillis)))
+            put("fromdate", fromStr)
+            put("todate", toStr)
         }
         val request = buildAuthenticatedRestRequest(
             url = "https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData",
@@ -1770,6 +1902,9 @@ class AngelOnePriceFeed : PriceFeed {
                     shouldRetryAuth = true
                     error("getCandleData HTTP 401 — retrying with refreshed session")
                 }
+                if (resp.code == 403 || resp.code == 429) {
+                    Log.w(TAG, "getCandleData rate-limited/blocked (HTTP ${resp.code}, $exchange:$token $interval)")
+                }
                 if (!resp.isSuccessful) error("getCandleData HTTP ${resp.code}")
                 val json = JSONObject(body)
                 if (!json.optBoolean("status", false)) {
@@ -1782,23 +1917,7 @@ class AngelOnePriceFeed : PriceFeed {
                     }
                     error("getCandleData failed: ${json.optString("message")} $code")
                 }
-                val rows = json.optJSONArray("data") ?: JSONArray()
-                val out = ArrayList<com.example.domain.signal.Candle>(rows.length())
-                for (i in 0 until rows.length()) {
-                    val row = rows.optJSONArray(i) ?: continue
-                    if (row.length() < 6) continue
-                    val ts = runCatching {
-                        java.time.OffsetDateTime.parse(row.getString(0)).toInstant()
-                    }.getOrNull() ?: continue
-                    val o = row.optDouble(1, Double.NaN)
-                    val h = row.optDouble(2, Double.NaN)
-                    val l = row.optDouble(3, Double.NaN)
-                    val c = row.optDouble(4, Double.NaN)
-                    val v = row.optDouble(5, 0.0)
-                    if (o.isNaN() || h.isNaN() || l.isNaN() || c.isNaN() || c <= 0.0) continue
-                    out.add(com.example.domain.signal.Candle(ts, o, h, l, c, if (v.isNaN()) 0.0 else v))
-                }
-                out.toList()
+                parseAngelCandleDataResponse(body)
             }
         }
         if (shouldRetryAuth && !retriedAuth) {
@@ -1817,6 +1936,51 @@ class AngelOnePriceFeed : PriceFeed {
 
     companion object {
         private const val TAG = "AngelOnePriceFeed"
+        private val IST_CANDLE_FMT: java.time.format.DateTimeFormatter =
+            java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+                .withZone(java.time.ZoneId.of("Asia/Kolkata"))
+
+        /** Formats IST bounds for SmartAPI `getCandleData`, ensuring `todate` is always >= 1m after `fromdate`. */
+        internal fun formatCandleRangeBounds(fromMillis: Long, toMillis: Long): Pair<String, String> {
+            val safeFrom = fromMillis.coerceAtLeast(0L)
+            val safeTo = maxOf(toMillis, safeFrom + 60_000L)
+            return IST_CANDLE_FMT.format(java.time.Instant.ofEpochMilli(safeFrom)) to
+                IST_CANDLE_FMT.format(java.time.Instant.ofEpochMilli(safeTo))
+        }
+
+        /**
+         * Parses and strictly validates SmartAPI `getCandleData` JSON rows into ascending,
+         * timestamp-deduplicated candles. Rejects NaN/Inf, non-positive OHLC, `high < low`,
+         * negative/NaN volume, and unparseable timestamps via [CandleValidation.normalizeCandle].
+         */
+        internal fun parseAngelCandleDataResponse(body: String): List<com.example.domain.signal.Candle> {
+            val json = JSONObject(body)
+            val rows = json.optJSONArray("data") ?: return emptyList()
+            val byTs = LinkedHashMap<Long, com.example.domain.signal.Candle>(rows.length())
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONArray(i) ?: continue
+                if (row.length() < 6) continue
+                val ts = runCatching {
+                    java.time.OffsetDateTime.parse(row.getString(0)).toInstant()
+                }.getOrNull() ?: continue
+                val o = row.optDouble(1, Double.NaN)
+                val h = row.optDouble(2, Double.NaN)
+                val l = row.optDouble(3, Double.NaN)
+                val c = row.optDouble(4, Double.NaN)
+                val v = row.optDouble(5, 0.0)
+                val raw = com.example.domain.signal.Candle(
+                    timestamp = ts,
+                    open = o,
+                    high = h,
+                    low = l,
+                    close = c,
+                    volume = if (v.isNaN() || v.isInfinite()) 0.0 else v
+                )
+                val normalized = com.example.domain.signal.CandleValidation.normalizeCandle(raw) ?: continue
+                byTs[normalized.timestamp.toEpochMilli()] = normalized
+            }
+            return byTs.entries.sortedBy { it.key }.map { it.value }
+        }
 
         // Angel One throttles per client code, so these are shared by every feed instance.
         // https://smartapi.angelbroking.com/docs/RateLimit
@@ -1832,6 +1996,9 @@ class AngelOnePriceFeed : PriceFeed {
         internal const val BACKGROUND_CANDLE_RESERVE = 10
         private const val SESSION_CACHE_TTL_MS = 4 * 60 * 60 * 1000L // 4 hours
         private const val LOGIN_FAILURE_COOLDOWN_MS = 15_000L // Avoid 15x sequential login retries in a scan cycle
+        internal const val MAX_WS_SUBSCRIPTIONS = 1_000
+        internal const val WS_SILENT_FALLBACK_MS = 5_000L
+        internal const val FALLBACK_POLL_INTERVAL_MS = 5_000L
         internal const val CORRELATION_ID = "ppulse0001" // Strictly 10-char alphanumeric per SmartStream V2 spec
 
         internal val LOGIN_ENDPOINTS = listOf(
@@ -2140,6 +2307,30 @@ class AngelOnePriceFeed : PriceFeed {
             }.toString()
         }
 
+        internal fun buildUnsubscriptionPayload(
+            mappings: List<SmartApiTokenMapping>,
+            mode: Int = 1
+        ): String {
+            val grouped = mappings.groupBy { it.exchangeType }
+            val tokenList = JSONArray()
+            grouped.forEach { (exchangeType, items) ->
+                tokenList.put(
+                    JSONObject().apply {
+                        put("exchangeType", exchangeType)
+                        put("tokens", JSONArray(items.map { it.token }.distinct()))
+                    }
+                )
+            }
+            return JSONObject().apply {
+                put("correlationID", CORRELATION_ID)
+                put("action", 0) // Unsubscribe
+                put("params", JSONObject().apply {
+                    put("mode", mode)
+                    put("tokenList", tokenList)
+                })
+            }.toString()
+        }
+
         /**
          * Decodes SmartStream V2 Binary Packet (LTP 51B / Quote 123B / Snap Quote 379B, little-endian):
          * [0] subscriptionMode (1 byte)
@@ -2156,6 +2347,10 @@ class AngelOnePriceFeed : PriceFeed {
             val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             val mode = buffer.get().toInt() and 0xFF
             val exchangeType = buffer.get().toInt() and 0xFF
+            if (exchangeType !in 1..5) {
+                Log.w(TAG, "Rejected SmartStream packet with invalid exchangeType=$exchangeType")
+                return null
+            }
             val tokenBytes = ByteArray(25)
             buffer.get(tokenBytes)
             // CRITICAL: Slice at the FIRST null byte (C-string) so trailing buffer garbage never breaks token lookup
@@ -2166,6 +2361,10 @@ class AngelOnePriceFeed : PriceFeed {
 
             buffer.long // sequenceNumber
             val exchangeTs = buffer.long
+            if (exchangeTs <= 0L) {
+                Log.w(TAG, "Rejected SmartStream packet with missing/invalid exchangeTs=$exchangeTs for $exchangeType:$token")
+                return null
+            }
             val ltpPaise = buffer.long
             if (ltpPaise <= 0L) return null
             val ltp = BigDecimal(ltpPaise).divide(BigDecimal(100), 2, RoundingMode.HALF_UP)
@@ -2187,7 +2386,7 @@ class AngelOnePriceFeed : PriceFeed {
                 ltp = ltp,
                 openInterest = openInterest,
                 volume = volume,
-                timestampMillis = if (exchangeTs > 0L) exchangeTs else System.currentTimeMillis()
+                timestampMillis = exchangeTs
             )
         }
 

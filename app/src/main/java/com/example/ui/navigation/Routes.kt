@@ -137,3 +137,8 @@ data object BrokerRouterRoute
 /** Phase 4 Options Club & Live Sessions: Playbook modules, persistent bookmarks & daily checklist. */
 @Serializable
 data object OptionsClubRoute
+
+/** Standalone read-only Fundamental & Dividend Research Screener (isolated from signals/orders/alerts). */
+@Serializable
+data object ResearchScreenerRoute
+

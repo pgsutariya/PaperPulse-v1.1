@@ -660,11 +660,22 @@ class WatchlistViewModel @Inject constructor(
     fun addLiveSymbolToActiveWatchlist(result: AngelScripSearchResult) {
         if (_liveSearchState.value.addingToken != null) return
         viewModelScope.launch {
+            val activeId = workspaceRepository.activeWatchlistId.value
+            if (isLionStocksWatchlist(activeId) && !isCashEquityStock(
+                    symbol = result.symbol,
+                    displayName = result.displayName,
+                    segment = result.segment,
+                    type = result.instrumentType
+                )
+            ) {
+                _workspaceMessages.emit("Lion Stocks supports NSE/BSE cash equities only")
+                return@launch
+            }
             _liveSearchState.value = _liveSearchState.value.copy(addingToken = result.symbolToken, error = null)
             val added = marketDataRepository.addLiveInstrument(result)
             _liveSearchState.value = _liveSearchState.value.copy(addingToken = null)
             added.onSuccess { inst ->
-                workspaceRepository.addSymbolToWatchlist(workspaceRepository.activeWatchlistId.value, inst.symbol)
+                workspaceRepository.addSymbolToWatchlist(activeId, inst.symbol)
                 _workspaceMessages.emit("Added ${inst.symbol} to watchlist")
             }.onFailure { err ->
                 _workspaceMessages.emit(err.message ?: "Could not add ${result.symbol}")
@@ -676,16 +687,28 @@ class WatchlistViewModel @Inject constructor(
     fun addCustomSymbolToActiveWatchlist(symbol: String, segment: MarketSegment) {
         if (_liveSearchState.value.addingToken != null) return
         viewModelScope.launch {
+            val activeId = workspaceRepository.activeWatchlistId.value
+            val cleanUpper = symbol.trim().uppercase(java.util.Locale.US).replace(" ", "")
+            if (isLionStocksWatchlist(activeId) && !isAllowedCustomCashEquityQuery(cleanUpper, segment)) {
+                _workspaceMessages.emit("Lion Stocks supports NSE/BSE cash equities only")
+                return@launch
+            }
             _liveSearchState.value = _liveSearchState.value.copy(addingToken = "CUSTOM:$symbol", error = null)
             val added = marketDataRepository.addCustomInstrument(symbol, segment)
             _liveSearchState.value = _liveSearchState.value.copy(addingToken = null)
             added.onSuccess { inst ->
-                workspaceRepository.addSymbolToWatchlist(workspaceRepository.activeWatchlistId.value, inst.symbol)
+                workspaceRepository.addSymbolToWatchlist(activeId, inst.symbol)
                 _workspaceMessages.emit("Added ${inst.symbol} (${inst.segment.label})")
             }.onFailure { err ->
                 _workspaceMessages.emit(err.message ?: "Could not add $symbol")
             }
         }
+    }
+
+    private fun isLionStocksWatchlist(watchlistId: String): Boolean {
+        if (watchlistId == WorkspaceLimits.LION_STOCKS_WATCHLIST_ID) return true
+        val name = uiState.value.watchlists.firstOrNull { it.id == watchlistId }?.name
+        return name.equals(WorkspaceLimits.LION_STOCKS_WATCHLIST_NAME, ignoreCase = true)
     }
 
     /** Adds a live search result to the universe and resolves its symbol for the Workspace builder. */
@@ -843,6 +866,21 @@ class WatchlistViewModel @Inject constructor(
     fun toggleSymbolInActiveWatchlist(symbol: String, shouldAdd: Boolean) {
         viewModelScope.launch {
             val activeId = workspaceRepository.activeWatchlistId.value
+            if (shouldAdd && isLionStocksWatchlist(activeId)) {
+                val inst = uiState.value.allUniverseInstruments.firstOrNull {
+                    it.symbol.equals(symbol, ignoreCase = true)
+                }
+                if (inst != null && !isCashEquityStock(
+                        symbol = inst.symbol,
+                        displayName = inst.displayName,
+                        segment = inst.segment,
+                        type = inst.type
+                    )
+                ) {
+                    _workspaceMessages.emit("Lion Stocks supports NSE/BSE cash equities only")
+                    return@launch
+                }
+            }
             val result = if (shouldAdd) {
                 workspaceRepository.addSymbolToWatchlist(activeId, symbol)
             } else {

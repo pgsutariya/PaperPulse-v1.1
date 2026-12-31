@@ -1,0 +1,13 @@
+symbol,amfi_rank,company_name,is_bfsi,as_of_date
+HDFCBANK,1,HDFC Bank Ltd,true,Replace Jan/Jul
+TCS,2,Tata Consultancy Services Ltd,false,Replace Jan/Jul
+ICICIBANK,4,ICICI Bank Ltd,true,Replace Jan/Jul
+INFY,5,Infosys Ltd,false,Replace Jan/Jul
+ITC,7,ITC Ltd,false,Replace Jan/Jul
+SBIN,8,State Bank of India,true,Replace Jan/Jul
+BAJFINANCE,16,Bajaj Finance Ltd,true,Replace Jan/Jul
+COALINDIA,28,Coal India Ltd,false,Replace Jan/Jul
+POWERGRID,34,Power Grid Corporation of India Ltd,false,Replace Jan/Jul
+CASTROLIND,240,Castrol India Ltd,false,Replace Jan/Jul
+SHILCTECH,510,Shilchar Technologies Ltd,false,Replace Jan/Jul
+GPPL,560,Gujarat Pipavav Port Ltd,false,Replace Jan/Jul

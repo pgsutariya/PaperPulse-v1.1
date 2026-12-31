@@ -122,6 +122,82 @@ object PublicInstrumentSearchClient {
         }.getOrNull()
     }
 
+    data class FreePublicQuoteData(
+        val price: Double,
+        val priceChange12mPct: Double?,
+        val dailyBars: List<com.example.domain.screener.DailyOhlcvBar> = emptyList()
+    )
+
+    /**
+     * Free public quote fallback (Yahoo Finance v8 chart, 1Y range) used when no broker feed is
+     * connected. Returns current price, 12-month percentage change, and daily OHLCV bars for
+     * read-only VCP contraction scoring without touching broker creds.
+     */
+    suspend fun fetchPublicQuoteWith1yChange(yahooSymbol: String): FreePublicQuoteData? = withContext(Dispatchers.IO) {
+        val clean = yahooSymbol.trim()
+        if (clean.isBlank()) return@withContext null
+        val encoded = URLEncoder.encode(clean, "UTF-8")
+        var body: String? = null
+        for (base in CHART_ENDPOINTS) {
+            body = httpGet("$base$encoded?interval=1d&range=1y")
+            if (!body.isNullOrBlank()) break
+        }
+        if (body.isNullOrBlank()) return@withContext null
+
+        runCatching {
+            val root = JSONObject(body)
+            val first = root.optJSONObject("chart")
+                ?.optJSONArray("result")
+                ?.optJSONObject(0) ?: return@runCatching null
+            val meta = first.optJSONObject("meta") ?: return@runCatching null
+            val price = meta.optDouble("regularMarketPrice", Double.NaN)
+            if (price.isNaN() || !price.isFinite() || price <= 0.0) return@runCatching null
+
+            val timestamps = first.optJSONArray("timestamp")
+            val quoteObj = first.optJSONObject("indicators")
+                ?.optJSONArray("quote")
+                ?.optJSONObject(0)
+            val highs = quoteObj?.optJSONArray("high")
+            val lows = quoteObj?.optJSONArray("low")
+            val closes = quoteObj?.optJSONArray("close")
+            val volumes = quoteObj?.optJSONArray("volume")
+            var firstValidClose: Double? = null
+            val dailyBars = ArrayList<com.example.domain.screener.DailyOhlcvBar>()
+            if (closes != null) {
+                for (i in 0 until closes.length()) {
+                    val c = closes.optDouble(i, Double.NaN)
+                    if (!c.isNaN() && c.isFinite() && c > 0.0) {
+                        if (firstValidClose == null) firstValidClose = c
+                        val h = highs?.optDouble(i, c)?.takeIf { !it.isNaN() && it.isFinite() && it > 0.0 } ?: c
+                        val l = lows?.optDouble(i, c)?.takeIf { !it.isNaN() && it.isFinite() && it > 0.0 } ?: c
+                        val v = volumes?.optDouble(i, 0.0)?.takeIf { !it.isNaN() && it.isFinite() && it >= 0.0 } ?: 0.0
+                        val tsSec = timestamps?.optLong(i, 0L) ?: 0L
+                        val epochDay = if (tsSec > 0L) tsSec / 86_400L else 0L
+                        val safeHigh = maxOf(h, l, c)
+                        val safeLow = minOf(h, l, c)
+                        dailyBars.add(
+                            com.example.domain.screener.DailyOhlcvBar(
+                                high = safeHigh,
+                                low = safeLow,
+                                close = c,
+                                volume = v,
+                                epochDay = epochDay
+                            )
+                        )
+                    }
+                }
+            }
+            val baseClose = firstValidClose ?: meta.optDouble("chartPreviousClose", Double.NaN)
+                .takeIf { !it.isNaN() && it.isFinite() && it > 0.0 }
+            val chg12m = baseClose?.let { ((price - it) / it) * 100.0 }
+            FreePublicQuoteData(
+                price = price,
+                priceChange12mPct = chg12m,
+                dailyBars = dailyBars
+            )
+        }.getOrNull()
+    }
+
     fun resolveYahooSymbolForAppSymbol(symbol: String, segment: MarketSegment): String {
         val clean = symbol.trim().uppercase(Locale.US)
         return when (segment) {

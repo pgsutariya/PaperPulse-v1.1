@@ -464,8 +464,14 @@ class MultiChartViewModel @Inject constructor(
 
     private fun loadCellCandles(cellId: String, symbol: String, tf: Timeframe) {
         cellLoadJobs[cellId]?.cancel()
+        _cells.update { list ->
+            list.map { cell ->
+                if (cell.cellId == cellId) cell.copy(candles = emptyList(), sma20 = emptyList(), isLoading = true) else cell
+            }
+        }
         cellLoadJobs[cellId] = viewModelScope.launch {
             runCatching { signalRepository.loadHistory(symbol, tf) }
+            runCatching { signalRepository.backfillGaps(symbol, tf) }
             val candles = loadCandlesWithRoomFallback(symbol, tf)
             val sma = withContext(Dispatchers.Default) {
                 TechnicalIndicators.sma(candles.map { it.close }, 20)
@@ -493,7 +499,11 @@ class MultiChartViewModel @Inject constructor(
             candleDao.getRecent(symbol, tf, limit = 240).reversed().map { it.toDomain() }
         }
         if (fromRoom.isNotEmpty()) return fromRoom
-        return synthesizeFallbackCandles(symbol, tf)
+        val inst = uiState.value.availableInstruments.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) }
+        val isLiveIndian = inst?.segment == MarketSegment.NSE ||
+            inst?.segment == MarketSegment.BSE ||
+            inst?.segment == MarketSegment.MCX
+        return if (isLiveIndian) emptyList() else synthesizeFallbackCandles(symbol, tf)
     }
 
     private fun synthesizeFallbackCandles(symbol: String, tf: Timeframe, count: Int = 80): List<Candle> {

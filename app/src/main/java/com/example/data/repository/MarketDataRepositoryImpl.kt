@@ -6,6 +6,10 @@ import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.example.data.cache.CacheUpdateResult
+import com.example.data.cache.ExchangeTokenKey
+import com.example.data.cache.LivePriceCache
+import com.example.data.cache.PriceFreshness
 import com.example.data.depth.MarketDepthRepositoryImpl
 import com.example.data.feed.SimulatedFeed
 import com.example.data.feed.live.ActiveFeedInstance
@@ -39,6 +43,7 @@ import com.example.domain.model.PriceTick
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -69,6 +74,7 @@ class MarketDataRepositoryImpl private constructor(
     private val credentialsStore: SecureBrokerCredentialsStore,
     private val appScope: CoroutineScope,
     private val marketDepthRepository: MarketDepthRepositoryImpl?,
+    override val livePriceCache: LivePriceCache,
     @Suppress("UNUSED_PARAMETER") internalTag: Boolean
 ) : MarketDataRepository {
 
@@ -81,7 +87,8 @@ class MarketDataRepositoryImpl private constructor(
         feedFactory: LiveFeedFactory,
         credentialsStore: SecureBrokerCredentialsStore,
         appScope: CoroutineScope,
-        marketDepthRepository: MarketDepthRepositoryImpl
+        marketDepthRepository: MarketDepthRepositoryImpl,
+        livePriceCache: LivePriceCache
     ) : this(
         instrumentDao = instrumentDao,
         positionDao = positionDao,
@@ -91,6 +98,7 @@ class MarketDataRepositoryImpl private constructor(
         credentialsStore = credentialsStore,
         appScope = appScope,
         marketDepthRepository = marketDepthRepository,
+        livePriceCache = livePriceCache,
         internalTag = true
     )
 
@@ -111,11 +119,15 @@ class MarketDataRepositoryImpl private constructor(
         credentialsStore = credentialsStore,
         appScope = appScope,
         marketDepthRepository = null,
+        livePriceCache = LivePriceCache(),
         internalTag = false
     )
 
-    private val _ticks = MutableSharedFlow<PriceTick>(extraBufferCapacity = 512)
+    private val _ticks = MutableSharedFlow<PriceTick>(extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val ticks: Flow<PriceTick> = _ticks.asSharedFlow()
+
+    private val _rawTicks = MutableSharedFlow<PriceTick>(extraBufferCapacity = 1024, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    override val rawTicks: Flow<PriceTick> = _rawTicks.asSharedFlow()
 
     private val _segmentConfigs = MutableStateFlow(credentialsStore.getCurrent().segmentConfigs)
     override val segmentConfigs: StateFlow<Map<MarketSegment, SegmentFeedConfig>> =
@@ -972,6 +984,16 @@ class MarketDataRepositoryImpl private constructor(
     private fun syncCacheFromEntities(entities: List<InstrumentEntity>) {
         entities.forEach { entity ->
             instrumentCache.putIfAbsent(entity.symbol, entity)
+            livePriceCache.seedReloadedFromDisk(
+                key = ExchangeTokenKey.forSymbol(entity.segment, entity.symbol),
+                symbol = entity.symbol,
+                ltp = entity.ltp,
+                lastKnownExchangeTs = 0L,
+                previousClose = entity.previousClose,
+                dayHigh = entity.dayHigh,
+                dayLow = entity.dayLow,
+                volume = entity.volume
+            )
         }
         publishInstrumentsSnapshot()
     }
@@ -1061,7 +1083,38 @@ class MarketDataRepositoryImpl private constructor(
         )
         if (!allowed || segment == null) return
 
-        val ts = tick.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val receiveTime = if (tick.receiveTimeMillis > 0L) tick.receiveTimeMillis else System.currentTimeMillis()
+        val ts = tick.timestampMillis.takeIf { it > 0L } ?: receiveTime
+        val cacheKey = if (!tick.exchange.isNullOrBlank() && !tick.token.isNullOrBlank()) {
+            ExchangeTokenKey.of(tick.exchange, tick.token)
+        } else {
+            ExchangeTokenKey.forSymbol(segment, tick.symbol)
+        }
+        val cacheResult = livePriceCache.putTick(
+            key = cacheKey,
+            symbol = tick.symbol,
+            ltp = tick.ltp,
+            exchangeTimestampMillis = ts,
+            receiveTimeMillis = receiveTime,
+            previousClose = tick.previousClose,
+            dayHigh = tick.dayHigh,
+            dayLow = tick.dayLow,
+            volume = tick.volume,
+            source = if (fromLiveFeed) "live-feed" else if (fromFallbackSimulator) "fallback-sim" else "sim",
+            isSimulated = !fromLiveFeed
+        )
+        when (cacheResult) {
+            is CacheUpdateResult.IgnoredOutOfOrder -> {
+                Log.d(TAG, "Ignored out-of-order tick for ${tick.symbol}: incoming=${cacheResult.incomingExchangeTs} < cached=${cacheResult.cachedExchangeTs}")
+                return
+            }
+            is CacheUpdateResult.IgnoredInvalid -> {
+                Log.w(TAG, "Ignored invalid tick for ${tick.symbol}: ${cacheResult.reason}")
+                return
+            }
+            is CacheUpdateResult.Accepted -> Unit
+        }
+
         lastTickTimestamps[segment] = ts
         if (fromLiveFeed || (!fromFallbackSimulator && tick.previousClose != null)) {
             liveSyncedSymbols.add(tick.symbol.uppercase())
@@ -1088,8 +1141,14 @@ class MarketDataRepositoryImpl private constructor(
             uiSnapshotDirty.set(true)
         }
 
+        val enrichedTick = if (tick.receiveTimeMillis > 0L && tick.timestampMillis > 0L) {
+            tick
+        } else {
+            tick.copy(timestampMillis = ts, receiveTimeMillis = receiveTime)
+        }
         healthRefreshDirty.set(true)
-        _ticks.emit(tick)
+        _rawTicks.emit(enrichedTick)
+        _ticks.emit(enrichedTick)
     }
 
     private fun refreshFeedHealthState() {
@@ -1287,6 +1346,27 @@ class MarketDataRepositoryImpl private constructor(
         return cfg.isEnabled && cfg.feedType != FeedType.SIMULATED && status == LiveConnectionStatus.CONNECTED
     }
 
+    override fun getPriceFreshness(
+        symbol: String,
+        segment: MarketSegment,
+        instrumentType: InstrumentType,
+        nowMillis: Long
+    ): PriceFreshness {
+        val cfg = _segmentConfigs.value[segment]
+        val isSimulated = cfg?.feedType == FeedType.SIMULATED
+        return livePriceCache.freshnessForSymbol(
+            symbol = symbol,
+            segment = segment,
+            nowMillis = nowMillis,
+            instrumentType = instrumentType,
+            isSimulatedSegment = isSimulated
+        )
+    }
+
+    override fun updateNeededBrokerSymbols(symbols: Collection<String>) {
+        feedFactory.getAngelOneFeed()?.updateNeededSymbols(symbols)
+    }
+
     override suspend fun syncLiveSpotQuotes(ticks: List<PriceTick>) {
         if (ticks.isEmpty()) return
         ensureUniverseLoaded()
@@ -1335,6 +1415,19 @@ class MarketDataRepositoryImpl private constructor(
                 lastTickDirection = if (direction != 0) direction else existing.lastTickDirection
             )
             instrumentCache[clean] = updated
+            livePriceCache.putTick(
+                key = ExchangeTokenKey.forSymbol(existing.segment, clean),
+                symbol = clean,
+                ltp = roundedLtp,
+                exchangeTimestampMillis = tick.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                receiveTimeMillis = System.currentTimeMillis(),
+                previousClose = roundedPrev,
+                dayHigh = roundedHigh,
+                dayLow = roundedLow,
+                volume = tick.volume,
+                source = "spot-sync",
+                isSimulated = false
+            )
             liveSyncedSymbols.add(clean)
             dirtySymbols.add(clean)
             simulatedFeed.updatePublicAnchor(clean, roundedLtp)

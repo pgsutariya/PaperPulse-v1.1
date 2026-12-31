@@ -13,6 +13,7 @@ import com.example.data.alerts.PriceAlert
 import com.example.data.alerts.PriceAlertCondition
 import com.example.data.alerts.PriceAlertRepository
 import com.example.data.alerts.TriggeredPriceAlertEvent
+import com.example.data.cache.PriceFreshness
 import com.example.data.iceberg.IcebergOrderStore
 import com.example.data.repository.MarketDataRepository
 import com.example.domain.iceberg.DetectedIcebergMarker
@@ -202,7 +203,14 @@ data class ChartOverlays(
     val insideBarPro: Boolean = false,
     val fiveEmaReversal: Boolean = false,
     val fvgIfvgPro: Boolean = false,
-    val liquiditySweepPro: Boolean = false
+    val liquiditySweepPro: Boolean = false,
+    val volumeHeatmap: Boolean = false,
+    val deltaHeatmap: Boolean = false,
+    val liquidity6Types: Boolean = false,
+    val smcPlaybook: Boolean = false,
+    val multiTfVp: Boolean = false,
+    val doublePoc: Boolean = false,
+    val cvdVwapTrap: Boolean = false
 ) {
     companion object {
         fun fromPreset(preset: ChartIndicatorPreset): ChartOverlays = ChartOverlays(
@@ -241,7 +249,16 @@ data class ChartOverlays(
             insideBarPro = preset.isEnabled(ChartIndicator.INSIDE_BAR_PRO),
             fiveEmaReversal = preset.isEnabled(ChartIndicator.FIVE_EMA_REVERSAL),
             fvgIfvgPro = preset.isEnabled(ChartIndicator.FVG_IFVG_PRO),
-            liquiditySweepPro = preset.isEnabled(ChartIndicator.LIQUIDITY_SWEEP_PRO)
+            liquiditySweepPro = preset.isEnabled(ChartIndicator.LIQUIDITY_SWEEP_PRO),
+            volumeProfile = preset.isEnabled(ChartIndicator.VOLUME_PROFILE),
+            deltaProfile = preset.isEnabled(ChartIndicator.DELTA_PROFILE),
+            volumeHeatmap = preset.isEnabled(ChartIndicator.VOLUME_HEATMAP),
+            deltaHeatmap = preset.isEnabled(ChartIndicator.DELTA_HEATMAP),
+            liquidity6Types = preset.isEnabled(ChartIndicator.LIQUIDITY_6_TYPES),
+            smcPlaybook = preset.isEnabled(ChartIndicator.SMC_PLAYBOOK),
+            multiTfVp = preset.isEnabled(ChartIndicator.MULTI_TF_VP),
+            doublePoc = preset.isEnabled(ChartIndicator.DOUBLE_POC),
+            cvdVwapTrap = preset.isEnabled(ChartIndicator.CVD_VWAP_TRAP)
         )
     }
 }
@@ -287,7 +304,14 @@ enum class OverlayKey(val label: String) {
     INSIDE_BAR_PRO("Inside Bar Pro"),
     FIVE_EMA_REVERSAL("5 EMA 15m"),
     FVG_IFVG_PRO("FVG + IFVG"),
-    LIQUIDITY_SWEEP_PRO("Sweep No-50/50")
+    LIQUIDITY_SWEEP_PRO("Sweep No-50/50"),
+    VOLUME_HEATMAP("Vol Heatmap"),
+    DELTA_HEATMAP("Δ Heatmap"),
+    LIQUIDITY_6_TYPES("6-Type Liq"),
+    SMC_PLAYBOOK("SMC Playbook"),
+    MULTI_TF_VP("HTF VP"),
+    DOUBLE_POC("2×POC"),
+    CVD_VWAP_TRAP("CVD Trap")
 }
 
 enum class LowerPane(val label: String) {
@@ -321,6 +345,7 @@ private data class VwapUiBundle(
 data class ChartUiState(
     val symbol: String = "",
     val instrument: Instrument? = null,
+    val priceFreshness: PriceFreshness = PriceFreshness.LIVE,
     val timeframe: Timeframe = Timeframe.M5,
     val higherTimeframe: Timeframe? = null,
     val analysis: ChartAnalysis? = null,
@@ -760,11 +785,22 @@ class ChartViewModel @Inject constructor(
             isOrderflowEstimated = computed.orderflow.isEstimated
         )
         val baseAnalysis = computed.analysis
-        val liveLtp = inst?.ltp?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
+        val cachedEntry = marketDataRepository.livePriceCache.getBySymbol(activeSymbol)
+        val unifiedInst = if (inst != null && cachedEntry != null && cachedEntry.ltp > BigDecimal.ZERO) {
+            inst.copy(ltp = cachedEntry.ltp)
+        } else {
+            inst
+        }
+        val priceFreshness = if (unifiedInst != null) {
+            marketDataRepository.getPriceFreshness(activeSymbol, unifiedInst.segment, unifiedInst.type)
+        } else {
+            PriceFreshness.STALE
+        }
+        val liveLtp = unifiedInst?.ltp?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
         val patchedAnalysis = if (
             baseAnalysis != null &&
             liveLtp != null &&
-            inst.symbol.equals(activeSymbol, ignoreCase = true) &&
+            unifiedInst.symbol.equals(activeSymbol, ignoreCase = true) &&
             !status.replayState.isActive &&
             baseAnalysis.candles.isNotEmpty()
         ) {
@@ -784,7 +820,8 @@ class ChartViewModel @Inject constructor(
         }
         ChartUiState(
             symbol = activeSymbol,
-            instrument = inst,
+            instrument = unifiedInst,
+            priceFreshness = priceFreshness,
             timeframe = view.tf,
             higherTimeframe = view.htf,
             analysis = patchedAnalysis,
@@ -945,6 +982,7 @@ class ChartViewModel @Inject constructor(
         replayPlayJob?.cancel()
         _replayState.value = BarReplayState()
         _symbol.value = clean
+        _computed.value = ComputedFrame(null, emptyList(), emptyList())
         _pan.value = 0
         _aiChartState.value = AiUiState.Idle
         _patternAiStates.value = emptyMap()
@@ -1602,6 +1640,7 @@ class ChartViewModel @Inject constructor(
         replayPlayJob?.cancel()
         _replayState.value = BarReplayState()
         _timeframe.value = tf
+        _computed.value = ComputedFrame(null, emptyList(), emptyList())
         _htf.value = if (_overlays.value.htfShadow) tf.higherTimeframes.firstOrNull() else null
         _pan.value = 0
         startRefreshLoop(loadHistoryFirst = true)
@@ -1697,7 +1736,10 @@ class ChartViewModel @Inject constructor(
             val tf = _timeframe.value
             val inst = signalRepository.getInstrumentSnapshot(curSym) ?: uiState.value.instrument
             val raw = signalRepository.getRecentCandles(curSym, tf)
-            val source = if (raw.size >= 40) raw else FallbackCandleSynthesizer.synthesize(curSym, tf, inst, count = 110)
+            val isLiveIndian = inst?.segment == MarketSegment.NSE ||
+                inst?.segment == MarketSegment.BSE ||
+                inst?.segment == MarketSegment.MCX
+            val source = if (raw.size >= 40 || isLiveIndian) raw else FallbackCandleSynthesizer.synthesize(curSym, tf, inst, count = 110)
             if (source.size < 20) return@launch
             replayPlayJob?.cancel()
             _pan.value = 0
@@ -2004,7 +2046,16 @@ class ChartViewModel @Inject constructor(
                 insideBarPro = ChartIndicator.INSIDE_BAR_PRO in indicators,
                 fiveEmaReversal = ChartIndicator.FIVE_EMA_REVERSAL in indicators,
                 fvgIfvgPro = ChartIndicator.FVG_IFVG_PRO in indicators,
-                liquiditySweepPro = ChartIndicator.LIQUIDITY_SWEEP_PRO in indicators
+                liquiditySweepPro = ChartIndicator.LIQUIDITY_SWEEP_PRO in indicators,
+                volumeProfile = ChartIndicator.VOLUME_PROFILE in indicators,
+                deltaProfile = ChartIndicator.DELTA_PROFILE in indicators,
+                volumeHeatmap = ChartIndicator.VOLUME_HEATMAP in indicators,
+                deltaHeatmap = ChartIndicator.DELTA_HEATMAP in indicators,
+                liquidity6Types = ChartIndicator.LIQUIDITY_6_TYPES in indicators,
+                smcPlaybook = ChartIndicator.SMC_PLAYBOOK in indicators,
+                multiTfVp = ChartIndicator.MULTI_TF_VP in indicators,
+                doublePoc = ChartIndicator.DOUBLE_POC in indicators,
+                cvdVwapTrap = ChartIndicator.CVD_VWAP_TRAP in indicators
             )
         }
         val turnedOn = toggled != null && toggled in indicators
@@ -2106,11 +2157,19 @@ class ChartViewModel @Inject constructor(
                 OverlayKey.LIQUIDITY -> o.copy(liquidity = !o.liquidity)
                 OverlayKey.STRUCTURE -> o.copy(structure = !o.structure)
                 OverlayKey.PD -> o.copy(premiumDiscount = !o.premiumDiscount)
-                OverlayKey.VP -> o.copy(volumeProfile = !o.volumeProfile)
+                OverlayKey.VP -> {
+                    val next = !o.volumeProfile
+                    syncIndicatorFlag(ChartIndicator.VOLUME_PROFILE, next)
+                    o.copy(volumeProfile = next)
+                }
                 OverlayKey.DIVERGENCE -> o.copy(divergences = !o.divergences)
                 OverlayKey.SETUP -> o.copy(setupLevels = !o.setupLevels)
                 OverlayKey.AMD_FRVP_DELTA -> o.copy(amdFrvpDelta = !o.amdFrvpDelta)
-                OverlayKey.DELTA_PROFILE -> o.copy(deltaProfile = !o.deltaProfile)
+                OverlayKey.DELTA_PROFILE -> {
+                    val next = !o.deltaProfile
+                    syncIndicatorFlag(ChartIndicator.DELTA_PROFILE, next)
+                    o.copy(deltaProfile = next)
+                }
                 OverlayKey.CAMARILLA -> {
                     val next = !o.camarillaLevels
                     syncIndicatorFlag(ChartIndicator.CAMARILLA_LEVELS, next)
@@ -2205,6 +2264,41 @@ class ChartViewModel @Inject constructor(
                     val next = !o.liquiditySweepPro
                     syncIndicatorFlag(ChartIndicator.LIQUIDITY_SWEEP_PRO, next)
                     o.copy(liquiditySweepPro = next)
+                }
+                OverlayKey.VOLUME_HEATMAP -> {
+                    val next = !o.volumeHeatmap
+                    syncIndicatorFlag(ChartIndicator.VOLUME_HEATMAP, next)
+                    o.copy(volumeHeatmap = next)
+                }
+                OverlayKey.DELTA_HEATMAP -> {
+                    val next = !o.deltaHeatmap
+                    syncIndicatorFlag(ChartIndicator.DELTA_HEATMAP, next)
+                    o.copy(deltaHeatmap = next)
+                }
+                OverlayKey.LIQUIDITY_6_TYPES -> {
+                    val next = !o.liquidity6Types
+                    syncIndicatorFlag(ChartIndicator.LIQUIDITY_6_TYPES, next)
+                    o.copy(liquidity6Types = next)
+                }
+                OverlayKey.SMC_PLAYBOOK -> {
+                    val next = !o.smcPlaybook
+                    syncIndicatorFlag(ChartIndicator.SMC_PLAYBOOK, next)
+                    o.copy(smcPlaybook = next)
+                }
+                OverlayKey.MULTI_TF_VP -> {
+                    val next = !o.multiTfVp
+                    syncIndicatorFlag(ChartIndicator.MULTI_TF_VP, next)
+                    o.copy(multiTfVp = next)
+                }
+                OverlayKey.DOUBLE_POC -> {
+                    val next = !o.doublePoc
+                    syncIndicatorFlag(ChartIndicator.DOUBLE_POC, next)
+                    o.copy(doublePoc = next)
+                }
+                OverlayKey.CVD_VWAP_TRAP -> {
+                    val next = !o.cvdVwapTrap
+                    syncIndicatorFlag(ChartIndicator.CVD_VWAP_TRAP, next)
+                    o.copy(cvdVwapTrap = next)
                 }
             }
         }
@@ -2913,6 +3007,7 @@ class ChartViewModel @Inject constructor(
                 _loading.value = true
                 val tf = _timeframe.value
                 val res = signalRepository.loadHistory(symbol, tf, force = force)
+                runCatching { signalRepository.backfillGaps(symbol, tf) }
                 val htf = _htf.value
                 // AMD frames need hourly+ history as well.
                 listOf(Timeframe.H1, Timeframe.H4, Timeframe.D1).forEach { frame ->
@@ -2921,7 +3016,7 @@ class ChartViewModel @Inject constructor(
                 if (htf != null && htf != tf) signalRepository.loadHistory(symbol, htf)
                 _historyNote.value = when {
                     signalRepository.hasRealHistory(symbol, tf) -> "Real exchange history + live ticks"
-                    res.isFailure -> "Simulated warm-up history (${res.exceptionOrNull()?.message ?: "no history source"}) + live ticks"
+                    res.isFailure -> "Waiting for exchange history (${res.exceptionOrNull()?.message ?: "no history source"})"
                     else -> "Live-built candles"
                 }
                 _loading.value = false
@@ -2965,7 +3060,10 @@ class ChartViewModel @Inject constructor(
         val instrumentSnapshot = signalRepository.getInstrumentSnapshot(curSym) ?: uiState.value.instrument
         val segment: MarketSegment? = instrumentSnapshot?.segment
         val rawCandles = signalRepository.getRecentCandles(curSym, tf)
-        val fullCandles = if (rawCandles.size >= 30) {
+        val isLiveIndian = segment == MarketSegment.NSE ||
+            segment == MarketSegment.BSE ||
+            segment == MarketSegment.MCX
+        val fullCandles = if (rawCandles.isNotEmpty() || isLiveIndian) {
             rawCandles
         } else {
             FallbackCandleSynthesizer.synthesize(curSym, tf, instrumentSnapshot, count = 90)

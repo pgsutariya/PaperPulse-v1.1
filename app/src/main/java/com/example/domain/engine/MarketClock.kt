@@ -1,5 +1,6 @@
 package com.example.domain.engine
 
+import com.example.domain.analysis.SessionCalendar
 import com.example.domain.model.CustomSquareOffConfig
 import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
@@ -11,6 +12,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 object MarketClock {
@@ -43,9 +45,10 @@ object MarketClock {
     /** FX week in New York time: Sunday 17:00 ET open through Friday 17:00 ET close. */
     val FX_WEEK_BOUNDARY_ET: LocalTime = LocalTime.of(17, 0)
 
-    private val dateFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy")
-    private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
-    private val shortTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+    private val dateFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
+    private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH)
+    private val dateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm:ss", Locale.ENGLISH)
+    private val shortTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH)
 
     fun nowIst(nowMillis: Long = System.currentTimeMillis()): ZonedDateTime {
         return Instant.ofEpochMilli(nowMillis).atZone(IST_ZONE)
@@ -150,55 +153,51 @@ object MarketClock {
     }
 
     /**
-     * True when the underlying exchange's regular trading session is actively open for live
+     * True when the underlying exchange's continuous trading session is actively open for live
      * quotes and signal/setup generation.
      *
-     * Unlike [isMarketSessionOpen] (which closes NSE/BSE equities at 15:15 IST for intraday order
-     * entry and options at 15:40 IST), signals and live REST quote polling run strictly during the
-     * regular exchange trading window:
-     * - NSE / BSE: weekdays 09:15–15:30 IST
-     * - MCX: weekdays 09:00–23:30 IST
-     * - US_STOCK: weekdays 09:30–16:00 America/New_York
-     * - FOREX: Sunday 17:00 ET – Friday 17:00 ET
-     * - CRYPTO: 24/7
+     * Delegates to [SessionCalendar.isOpenForSignals] as the single source of truth:
+     * - NSE / BSE (effective 7 Dec 2026, non-holiday weekdays only):
+     *   - Cash / index spot (`STOCK`): 09:15 <= t < 15:30 IST (CAS 15:30–15:40 & post-close excluded)
+     *   - Equity F&O (`FUTURES` / `OPTIONS`, non-expiring index deriv): 09:15 <= t < 15:45 IST
+     *   - Expiring index derivatives: 09:15 <= t < 15:30 IST
+     * - MCX: weekdays 09:00–23:30 IST (unchanged)
+     * - US_STOCK: weekdays 09:30–16:00 America/New_York (unchanged)
+     * - FOREX: Sunday 17:00 ET – Friday 17:00 ET (unchanged)
+     * - CRYPTO: 24/7 (unchanged)
      */
     fun isExchangeOpenForSignals(
         segment: MarketSegment,
-        nowMillis: Long = System.currentTimeMillis()
-    ): Boolean {
-        return when (segment) {
-            MarketSegment.CRYPTO -> true
-            MarketSegment.US_STOCK, MarketSegment.FOREX ->
-                isMarketSessionOpen(segment, InstrumentType.STOCK, nowMillis)
-            MarketSegment.MCX -> {
-                val ist = nowIst(nowMillis)
-                val time = ist.toLocalTime()
-                isWeekday(ist.dayOfWeek) &&
-                    !time.isBefore(MCX_OPEN_TIME) &&
-                    !time.isAfter(MCX_SESSION_CLOSE_TIME)
-            }
-            MarketSegment.NSE, MarketSegment.BSE -> {
-                val ist = nowIst(nowMillis)
-                val time = ist.toLocalTime()
-                isWeekday(ist.dayOfWeek) &&
-                    !time.isBefore(INDIA_MARKET_OPEN_TIME) &&
-                    !time.isAfter(SESSION_CLOSE_TIME)
-            }
-        }
-    }
+        nowMillis: Long = System.currentTimeMillis(),
+        instrumentType: InstrumentType = InstrumentType.STOCK,
+        isExpiringIndexDerivative: Boolean = false
+    ): Boolean = SessionCalendar.isOpenForSignals(
+        segment = segment,
+        timestampMillis = nowMillis,
+        instrumentType = instrumentType,
+        isExpiringIndexDerivative = isExpiringIndexDerivative
+    )
 
     /** Maps Angel One exchange codes (NSE/NFO/BSE/BFO/MCX) to whether that exchange is open. */
     fun isAngelExchangeOpen(
         exchange: String,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        isExpiringIndexDerivative: Boolean = false
     ): Boolean {
-        val segment = when (exchange.trim().uppercase()) {
-            "NSE", "NFO" -> MarketSegment.NSE
-            "BSE", "BFO" -> MarketSegment.BSE
-            "MCX" -> MarketSegment.MCX
+        val (segment, instType) = when (exchange.trim().uppercase()) {
+            "NSE" -> MarketSegment.NSE to InstrumentType.STOCK
+            "NFO" -> MarketSegment.NSE to InstrumentType.FUTURES
+            "BSE" -> MarketSegment.BSE to InstrumentType.STOCK
+            "BFO" -> MarketSegment.BSE to InstrumentType.FUTURES
+            "MCX" -> MarketSegment.MCX to InstrumentType.FUTURES
             else -> return false
         }
-        return isExchangeOpenForSignals(segment, nowMillis)
+        return isExchangeOpenForSignals(
+            segment = segment,
+            nowMillis = nowMillis,
+            instrumentType = instType,
+            isExpiringIndexDerivative = isExpiringIndexDerivative
+        )
     }
 
     private fun isWeekday(day: DayOfWeek): Boolean =
@@ -289,6 +288,10 @@ object MarketClock {
 
     fun formatIstTime(millis: Long): String {
         return Instant.ofEpochMilli(millis).atZone(IST_ZONE).format(timeFormatter)
+    }
+
+    fun formatIstDateTime(millis: Long): String {
+        return Instant.ofEpochMilli(millis).atZone(IST_ZONE).format(dateTimeFormatter)
     }
 
     fun formatIstShortTime(millis: Long): String {

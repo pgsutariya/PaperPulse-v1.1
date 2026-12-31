@@ -4,6 +4,7 @@ import com.example.data.feed.live.SegmentBadgeMode
 import com.example.data.repository.MarketDataRepository
 import com.example.data.signal.CandleAggregator
 import com.example.domain.engine.MarketClock
+import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.pattern.ClosedCandleBatch
 import com.example.domain.pattern.PatternBatchOutcome
@@ -104,20 +105,26 @@ class PatternSignalService @Inject constructor(
         segment: MarketSegment,
         timeframe: Timeframe,
         nowMillis: Long = System.currentTimeMillis(),
-        notifyLiveBridge: Boolean = true
+        notifyLiveBridge: Boolean = true,
+        instrumentType: InstrumentType = InstrumentType.STOCK
     ): PatternBatchOutcome {
-        if (!MarketClock.isExchangeOpenForSignals(segment, nowMillis)) {
+        if (!MarketClock.isExchangeOpenForSignals(segment, nowMillis, instrumentType)) {
             return PatternBatchOutcome(feedHealth = resolveFeedHealth(segment))
         }
         val closed = candleAggregator
             .getCandles(symbol, includeInProgress = false)[timeframe]
             .orEmpty()
+        val lastBarTs = closed.lastOrNull()?.timestamp?.toEpochMilli()
+        if (lastBarTs != null && !MarketClock.isExchangeOpenForSignals(segment, lastBarTs, instrumentType)) {
+            return PatternBatchOutcome(feedHealth = resolveFeedHealth(segment))
+        }
         val outcome = engine.processClosedBatch(
             ClosedCandleBatch(
                 symbol = symbol,
                 segment = segment,
                 timeframe = timeframe,
-                closedCandles = closed
+                closedCandles = closed,
+                closedBarTimestampMillis = lastBarTs ?: nowMillis
             )
         )
         if (notifyLiveBridge && outcome.emittedSignals.isNotEmpty()) {

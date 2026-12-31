@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -94,6 +95,8 @@ import com.example.domain.strategy.GammaBlastTradeStatus
 import com.example.ui.components.SignalLifecycleMath
 import com.example.ui.components.SignalLifecycleTimingRow
 import com.example.ui.components.SignalProgressMath
+import com.example.ui.components.SignalSubTabBar
+import com.example.ui.components.SignalSubTabItem
 import com.example.ui.components.StopEntryTargetProgressSection
 import com.example.ui.screens.strategy.GammaBlastViewModel
 import com.example.ui.theme.LocalTradingColors
@@ -146,40 +149,38 @@ fun GammaBlastSignalsTab(
 
     val openTrades = state.openTrades
     val closedTrades = state.closedTrades
-
-    LazyColumn(
-        modifier = modifier.testTag("signals_gamma_blast_tab"),
-        contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        headerContent()
-
-        // 5-section sub-navigation mirroring Micro SL
-        item(key = "gb_sig_sections") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(sectionScroll),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                GammaBlastSignalsSection.entries.forEach { sec ->
-                    val badge = when (sec) {
-                        GammaBlastSignalsSection.SIGNALS -> "${state.latestReadiness?.totalScore ?: 0}"
-                        GammaBlastSignalsSection.OPEN -> "${openTrades.size}"
-                        GammaBlastSignalsSection.TIERS -> "${GammaBlastSetup.entries.size}"
-                        GammaBlastSignalsSection.JOURNAL -> "${state.trades.size}"
-                        GammaBlastSignalsSection.PERFORMANCE -> "${closedTrades.size}"
-                    }
-                    FilterChip(
-                        selected = section == sec,
-                        onClick = { section = sec },
-                        label = { Text("${sec.label} ($badge)", maxLines = 1) },
-                        modifier = Modifier.testTag("gamma_blast_sec_${sec.name.lowercase(Locale.US)}")
-                    )
-                }
+    val subTabItems = remember(state.latestReadiness?.totalScore, openTrades.size, state.trades.size, closedTrades.size) {
+        GammaBlastSignalsSection.entries.map { sec ->
+            val badge = when (sec) {
+                GammaBlastSignalsSection.SIGNALS -> state.latestReadiness?.totalScore ?: 0
+                GammaBlastSignalsSection.OPEN -> openTrades.size
+                GammaBlastSignalsSection.TIERS -> GammaBlastSetup.entries.size
+                GammaBlastSignalsSection.JOURNAL -> state.trades.size
+                GammaBlastSignalsSection.PERFORMANCE -> closedTrades.size
             }
+            SignalSubTabItem(
+                key = sec.name,
+                label = sec.label,
+                count = badge,
+                testTag = "gamma_blast_sec_${sec.name.lowercase(Locale.US)}"
+            )
         }
+    }
+
+    Column(modifier = modifier.fillMaxSize().testTag("signals_gamma_blast_tab")) {
+        SignalSubTabBar(
+            items = subTabItems,
+            selectedIndex = section.ordinal,
+            onSelect = { idx -> section = GammaBlastSignalsSection.entries[idx] },
+            modifier = Modifier.testTag("gamma_blast_subtabs_bar")
+        )
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            headerContent()
 
         // Phase 3 Sync bar (Asset Class + Live Watchlist Symbols + Scan Live + CSV + Clear)
         item(key = "gb_sig_sync_bar") {
@@ -747,6 +748,7 @@ fun GammaBlastSignalsTab(
                 }
             }
         }
+    }
     }
 }
 

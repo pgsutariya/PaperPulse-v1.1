@@ -27,6 +27,17 @@ object WorkspaceLimits {
 
     /** Default display name for the seeded primary watchlist. */
     const val DEFAULT_WATCHLIST_NAME: String = "Main Watchlist"
+
+    /** Dedicated read-only research watchlist for Lion Stocks candidates. */
+    const val LION_STOCKS_WATCHLIST_ID: String = "lion_stocks_watchlist"
+
+    /** Display name for the Lion Stocks watchlist. */
+    const val LION_STOCKS_WATCHLIST_NAME: String = "Lion Stocks"
+
+    /** Seeded NSE symbols shown in the Lion Stocks watchlist until replaced by Screener PASS results. */
+    val DEFAULT_LION_STOCKS_SYMBOLS: List<String> = listOf(
+        "TCS", "SHILCTECH", "INFY", "ITC", "COALINDIA", "POWERGRID", "CASTROLIND", "GPPL"
+    )
 }
 
 /**

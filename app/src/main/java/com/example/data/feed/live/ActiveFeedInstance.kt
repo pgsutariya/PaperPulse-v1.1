@@ -63,7 +63,6 @@ class ActiveFeedInstance(
 
         ticksJob = feed.ticks
             .filter { tick -> symbolToSegment(tick.symbol) == segment }
-            .throttlePerInstrument(500L)
             .onEach { tick ->
                 onTick(tick, feedType != FeedType.SIMULATED)
             }

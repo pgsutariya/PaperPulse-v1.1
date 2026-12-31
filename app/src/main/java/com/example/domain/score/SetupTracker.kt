@@ -1,5 +1,6 @@
 package com.example.domain.score
 
+import com.example.domain.signal.SignalTimingConfig
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -37,7 +38,13 @@ object SetupTracker {
         val low: Double,
         val spot: Double,
         /** The session's open, when this is the first run of a new session: a gap fills here. */
-        val gapOpen: Double? = null
+        val gapOpen: Double? = null,
+        /**
+         * Fresh high/low observed on THIS run only (excludes carried-over `lastSpot` from a prior
+         * poll inside an arm-to-trigger gap), used when evaluating waiting setup triggers.
+         */
+        val freshHigh: Double = high,
+        val freshLow: Double = low
     )
 
     /** A setup the signal layer is offering this run. Null means the tier has no read. */
@@ -138,6 +145,8 @@ object SetupTracker {
         val sameDay = state.lastDay == today
         var high = spot
         var low = spot
+        val freshHigh = spot
+        val freshLow = spot
         if (sameDay && state.lastSpot != null) {
             high = max(high, state.lastSpot)
             low = min(low, state.lastSpot)
@@ -159,7 +168,14 @@ object SetupTracker {
             lastDayHigh = dayHigh,
             lastDayLow = dayLow
         )
-        return PriceInterval(high = high, low = low, spot = spot, gapOpen = gapOpen) to next
+        return PriceInterval(
+            high = high,
+            low = low,
+            spot = spot,
+            gapOpen = gapOpen,
+            freshHigh = freshHigh,
+            freshLow = freshLow
+        ) to next
     }
 
     /**
@@ -176,7 +192,10 @@ object SetupTracker {
         times: SessionTimes,
         interval: PriceInterval,
         proposals: Map<SetupTier, Proposal?>,
-        expiryDate: LocalDate? = null
+        expiryDate: LocalDate? = null,
+        minArmToTriggerGapMillis: Long = SignalTimingConfig.minArmToTriggerGapMillis,
+        canArm: Boolean = true,
+        canTrigger: Boolean = true
     ): Update {
         val events = mutableListOf<Event>()
         val closed = mutableListOf<TrackedSetup>()
@@ -192,7 +211,10 @@ object SetupTracker {
                 times = times,
                 interval = interval,
                 proposal = proposals[tier],
-                expiryDate = expiryDate
+                expiryDate = expiryDate,
+                minArmToTriggerGapMillis = minArmToTriggerGapMillis,
+                canArm = canArm,
+                canTrigger = canTrigger
             )
             tiers[tier] = outcome.state
             events += outcome.events
@@ -223,7 +245,10 @@ object SetupTracker {
         times: SessionTimes,
         interval: PriceInterval,
         proposal: Proposal?,
-        expiryDate: LocalDate?
+        expiryDate: LocalDate?,
+        minArmToTriggerGapMillis: Long,
+        canArm: Boolean,
+        canTrigger: Boolean
     ): TierOutcome {
         val policy = TierPolicies[tier]
         val events = mutableListOf<Event>()
@@ -248,7 +273,7 @@ object SetupTracker {
                 record(closeSetup(open, SetupStatus.EXPIRED, nowMillis, null, "session ended without trigger"))
                 open = null
             } else {
-                val step = advance(open, interval, nowMillis, policy)
+                val step = advance(open, interval, nowMillis, policy, minArmToTriggerGapMillis, canTrigger)
                 events += step.events
                 if (step.closed != null) {
                     record(step.closed)
@@ -329,7 +354,8 @@ object SetupTracker {
 
         // Read into a local: `cooldownUntil` is mutated by `record` above, which blocks a smart cast.
         val cooldown = cooldownUntil
-        if (proposal != null &&
+        if (canArm &&
+            proposal != null &&
             open == null &&
             direction != 0 &&
             streakRuns >= policy.armRuns &&
@@ -392,19 +418,27 @@ object SetupTracker {
         setup: TrackedSetup,
         interval: PriceInterval,
         nowMillis: Long,
-        policy: TierPolicy
+        policy: TierPolicy,
+        minArmToTriggerGapMillis: Long = SignalTimingConfig.minArmToTriggerGapMillis,
+        canTrigger: Boolean = true
     ): Step {
         var su = setup
         val events = mutableListOf<Event>()
         val long = setup.isLong
         val hi = interval.high
         val lo = interval.low
+        val freshHi = interval.freshHigh
+        val freshLo = interval.freshLow
 
-        /** Price reached [level] in the trade's favour. */
+        /** Price reached [level] in the trade's favour across the interval. */
         fun favoured(level: Double): Boolean = if (long) hi >= level else lo <= level
 
-        /** Price reached [level] against the trade. */
+        /** Price reached [level] against the trade across the interval. */
         fun against(level: Double): Boolean = if (long) lo <= level else hi >= level
+
+        /** Fresh tick/candle check used strictly for waiting setup triggers after the arm gap. */
+        fun freshFavoured(level: Double): Boolean = if (long) freshHi >= level else freshLo <= level
+        fun freshAgainst(level: Double): Boolean = if (long) freshLo <= level else freshHi >= level
 
         /** An overnight gap through a level fills at the open, not at the level. */
         fun fillPrice(level: Double): Double {
@@ -416,12 +450,21 @@ object SetupTracker {
         fun closing(status: SetupStatus, price: Double?, note: String = ""): Step =
             Step(su, events, closeSetup(su, status, nowMillis, price, note))
 
+        // Enforce session gate and configurable minimum arm-to-trigger gap (default 30s, 30–60s).
+        // Ignore all price touches during the gap (and outside the trading session) so nothing
+        // triggers or latches a pre-gap/in-gap touch; only a fresh tick/candle after the gap triggers.
+        if (su.status == SetupStatus.WAITING) {
+            if (!canTrigger || !SignalTimingConfig.isArmToTriggerGapElapsed(su.armedAtMillis, nowMillis, minArmToTriggerGapMillis)) {
+                return Step(su, events, null)
+            }
+        }
+
         // --- limit and confirmed entries: price has to come back to the level ---
         if (su.status == SetupStatus.WAITING && su.entryType != EntryType.STOP) {
             val confirm = su.confirmPoints
             if (su.touchedAtMillis == null) {
-                if (!against(su.trigger)) {
-                    return if (favoured(su.target2)) {
+                if (!freshAgainst(su.trigger)) {
+                    return if (freshFavoured(su.target2)) {
                         closing(SetupStatus.EXPIRED, null, "ran to target without coming back to the entry")
                     } else {
                         Step(su, events, null)
@@ -429,15 +472,15 @@ object SetupTracker {
                 }
                 su = su.copy(touchedAtMillis = nowMillis)
                 if (confirm <= 0.0) {
-                    return fill(su, nowMillis, su.trigger, events, { against(it) }, { fillPrice(it) }, "")
+                    return fill(su, nowMillis, su.trigger, events, { freshAgainst(it) }, { fillPrice(it) }, "")
                 }
-                return if (against(su.stop)) {
+                return if (freshAgainst(su.stop)) {
                     closing(SetupStatus.INVALIDATED, null, "price ran straight through the level — no entry")
                 } else {
                     Step(su, events, null)
                 }
             }
-            if (against(su.stop)) {
+            if (freshAgainst(su.stop)) {
                 return closing(SetupStatus.INVALIDATED, null, "level broke before price turned — no entry")
             }
             // The turn-back is judged from this run's price, not from the range: the range would
@@ -446,7 +489,7 @@ object SetupTracker {
                 val entry = su.trigger + su.direction * confirm
                 return fill(
                     su, nowMillis, entry, events,
-                    { against(it) }, { fillPrice(it) },
+                    { freshAgainst(it) }, { fillPrice(it) },
                     "turned back from the level"
                 )
             }
@@ -456,8 +499,8 @@ object SetupTracker {
         // --- stop entries ---
         var justTriggered = false
         if (su.status == SetupStatus.WAITING) {
-            val hitTrigger = favoured(su.trigger)
-            val hitStop = against(su.stop)
+            val hitTrigger = freshFavoured(su.trigger)
+            val hitStop = freshAgainst(su.stop)
             if (hitStop && !hitTrigger) {
                 return closing(SetupStatus.INVALIDATED, null, "stop level reached before the trigger")
             }

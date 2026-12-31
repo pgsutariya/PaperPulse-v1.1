@@ -209,7 +209,7 @@ object GammaBlastEngine {
         }
         val hardGates = listOf(
             GammaGateStatus("DTE", if (allow1DteMode) "0–1 DTE" else "Expiry", dteOk, if (!spec.supportsOptionsChain) "FUT" else "${input.tradingDaysToExpiry}d"),
-            GammaGateStatus("WIN", winLabel, windowOk, if (!notLateTrap) "${localTime.format(DateTimeFormatter.ofPattern("HH:mm"))} (<15m)" else localTime.format(DateTimeFormatter.ofPattern("HH:mm"))),
+            GammaGateStatus("WIN", winLabel, windowOk, if (!notLateTrap) "${localTime.format(DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH))} (<15m)" else localTime.format(DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH))),
             GammaGateStatus("CMP", cmpLabel, compressionOk, "${fmt2(input.morningRangePct * 100.0)}%"),
             GammaGateStatus("SPR", "Spread ≤ ${fmt1(spec.maxSpreadPct)}%", spreadOk && liqOk, "${fmt2(input.estimatedSpreadPct)}%")
         )

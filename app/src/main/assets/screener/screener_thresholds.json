@@ -1,0 +1,63 @@
+{
+  "fundamentals": {
+    "large": {
+      "maxPe": 35.0,
+      "minRoePct": 18.0,
+      "minProfitGrowth3yPct": 12.0,
+      "minSalesGrowth3yPct": 10.0,
+      "maxDebtToEquity": 0.5,
+      "minOcfToNetProfit3y": 0.9,
+      "minFiiHoldingPct": 10.0,
+      "minInterestCoverage": 5.0
+    },
+    "mid": {
+      "maxPe": 30.0,
+      "minRoePct": 22.0,
+      "minProfitGrowth3yPct": 18.0,
+      "minSalesGrowth3yPct": 15.0,
+      "maxDebtToEquity": 0.4,
+      "minOcfToNetProfit3y": 0.8,
+      "minFiiHoldingPct": 3.0,
+      "minInterestCoverage": 5.0
+    },
+    "small": {
+      "maxPe": 25.0,
+      "minRoePct": 25.0,
+      "minProfitGrowth3yPct": 22.0,
+      "minSalesGrowth3yPct": 18.0,
+      "maxDebtToEquity": 0.25,
+      "minOcfToNetProfit3y": 0.8,
+      "minFiiHoldingPct": 1.0,
+      "minInterestCoverage": 6.0,
+      "minPromoterHoldingPct": 50.0,
+      "minMarketCapCr": 1500.0
+    },
+    "otherIncomePctOfPbtFlag": 15.0,
+    "pegFlag": 1.5
+  },
+  "dividends": {
+    "safeDividend": {
+      "minYieldPct": 2.5,
+      "maxYieldPct": 8.0,
+      "minPayout3yAvgPct": 30.0,
+      "maxPayout3yAvgPct": 90.0,
+      "minRoePct": 18.0,
+      "maxDebtToEquity": 0.5,
+      "minProfitGrowth3yPct": 8.0
+    },
+    "strictQuality": {
+      "minYieldPct": 2.5,
+      "maxYieldPct": 8.0,
+      "minPayout3yAvgPct": 35.0,
+      "maxPayout3yAvgPct": 90.0,
+      "minRoePct": 22.0,
+      "maxDebtToEquity": 0.25,
+      "minProfitGrowth3yPct": 10.0,
+      "maxPe": 25.0,
+      "minMarketCapCr": 2000.0,
+      "requireZeroPledge": true
+    },
+    "payoutFlagPct": 100.0,
+    "priceDropYieldFlagPct": -10.0
+  }
+}

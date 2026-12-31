@@ -82,7 +82,7 @@ data class AstroAlertsUiState(
 )
 
 private val MONTH_YEAR_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
-private val SHORT_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, dd MMM", Locale.US)
+private val SHORT_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
 
 @Composable
 private fun categoryAccentColor(cat: AstroEventCategory): Color {

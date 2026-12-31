@@ -1,5 +1,6 @@
 package com.example.ui.screens.chart
 
+import com.example.domain.analysis.SmcPlaybookSnapshot
 import com.example.domain.chart.CamarillaLevels
 import com.example.domain.chart.CompiledDrawingSet
 import com.example.domain.chart.EngineeredLiquidityOverlay
@@ -80,7 +81,8 @@ object LightweightChartOverlays {
         oteEvaluation: OteFibonacciEvaluation? = null,
         tradeLines: List<GoChartTradeLine> = emptyList(),
         drawings: CompiledDrawingSet = CompiledDrawingSet(),
-        lipiPlots: List<LipiPlotSeries> = emptyList()
+        lipiPlots: List<LipiPlotSeries> = emptyList(),
+        smcPlaybook: SmcPlaybookSnapshot? = null
     ): LightweightOverlayPayload {
         if (candles.isEmpty()) return LightweightOverlayPayload()
         val bull = bullColor(isDark)
@@ -396,6 +398,44 @@ object LightweightChartOverlays {
         // Only overlay plots belong on the price chart; the native canvas draws no others either.
         lipiPlots.filter { it.isOverlay }.forEachIndexed { i, plot ->
             lines += seriesOverlay("lipi_$i", candles, plot.values, plot.colorHex, width = 2)
+        }
+
+        smcPlaybook?.let { pb ->
+            val lastIndex = candles.lastIndex
+            fun addPlaybookDiagonal(
+                id: String,
+                startIdxRaw: Int,
+                endIdxRaw: Int,
+                startPrice: Double,
+                endPrice: Double,
+                colorHex: String,
+                lineStyle: Int,
+                width: Int = 2
+            ) {
+                val s = startIdxRaw.coerceIn(0, lastIndex)
+                val e = endIdxRaw.coerceIn(s, lastIndex)
+                val ts = timeAt(s) ?: return
+                val te = timeAt(e) ?: return
+                if (te <= ts || !startPrice.isFinite() || !endPrice.isFinite()) return
+                lines += ChartLineOverlaySpec(
+                    id = id,
+                    colorHex = colorHex,
+                    points = listOf(
+                        ChartLinePoint(ts, startPrice),
+                        ChartLinePoint(te, endPrice)
+                    ),
+                    width = width,
+                    lineStyle = lineStyle
+                )
+            }
+            pb.channel?.let { ch ->
+                addPlaybookDiagonal("pb_ch_upper", ch.startIndex, ch.endIndex, ch.upperStartPrice, ch.upperEndPrice, "#EF5350", LINE_STYLE_DASHED, width = 2)
+                addPlaybookDiagonal("pb_ch_lower", ch.startIndex, ch.endIndex, ch.lowerStartPrice, ch.lowerEndPrice, "#26A69A", LINE_STYLE_DASHED, width = 2)
+            }
+            pb.wedge?.let { wd ->
+                addPlaybookDiagonal("pb_wd_upper", wd.startIndex, wd.endIndex, wd.upperStartPrice, wd.upperEndPrice, "#FF9100", LINE_STYLE_SOLID, width = 2)
+                addPlaybookDiagonal("pb_wd_lower", wd.startIndex, wd.endIndex, wd.lowerStartPrice, wd.lowerEndPrice, "#00E5FF", LINE_STYLE_SOLID, width = 2)
+            }
         }
 
         return LightweightOverlayPayload(

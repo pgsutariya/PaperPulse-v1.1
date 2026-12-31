@@ -64,6 +64,7 @@ fun TradingViewChartPanel(
     trendikaterrTtc: TrendikaterrTtcResult? = null,
     liquidityProfiler: LiquidityDeltaProfilerResult? = null,
     oteEvaluation: OteFibonacciEvaluation? = null,
+    range26Result: com.example.domain.chart.Range26Result? = null,
     vwapBandsConfig: VwapBandsConfig = VwapBandsConfig()
 ) {
     var fitNonce by remember { mutableIntStateOf(0) }
@@ -99,33 +100,14 @@ fun TradingViewChartPanel(
             )
         } else base
     }
-    val vwapLipiOverlays = remember(overlays.vwapProBands, vwapBandsConfig, analysis.vwapPro) {
-        if (!overlays.vwapProBands || !analysis.vwapPro.hasData) {
-            emptyList()
-        } else {
-            val pro = analysis.vwapPro
-            buildList {
-                add(LipiPlotSeries(if (pro.isPercentageFallback) "VWAP%" else "VWAP Pro", "#2962FF", pro.sessionBands.map { it?.vwap }, true))
-                if (vwapBandsConfig.showBand1) {
-                    add(LipiPlotSeries("+1 SD", "#00897B", pro.sessionBands.map { it?.upper(vwapBandsConfig.mult1) }, true))
-                    add(LipiPlotSeries("-1 SD", "#00897B", pro.sessionBands.map { it?.lower(vwapBandsConfig.mult1) }, true))
-                }
-                if (vwapBandsConfig.showBand2) {
-                    add(LipiPlotSeries("+2 SD", "#E53935", pro.sessionBands.map { it?.upper(vwapBandsConfig.mult2) }, true))
-                    add(LipiPlotSeries("-2 SD", "#E53935", pro.sessionBands.map { it?.lower(vwapBandsConfig.mult2) }, true))
-                }
-                if (vwapBandsConfig.showBand3) {
-                    add(LipiPlotSeries("+3 SD", "#AB47BC", pro.sessionBands.map { it?.upper(vwapBandsConfig.mult3) }, true))
-                    add(LipiPlotSeries("-3 SD", "#AB47BC", pro.sessionBands.map { it?.lower(vwapBandsConfig.mult3) }, true))
-                }
-                if (vwapBandsConfig.showWeekly && pro.weeklyBands.any { it != null }) {
-                    add(LipiPlotSeries("Weekly VWAP", "#FF6D00", pro.weeklyBands, true))
-                }
-                if (vwapBandsConfig.showMcxUsAnchor && pro.eventAnchorBands.any { it != null }) {
-                    add(LipiPlotSeries("MCX US 17:00", "#E040FB", pro.eventAnchorBands.map { it?.vwap }, true))
-                }
-            }
-        }
+    val parityOverlays = remember(analysis, overlays, range26Result, vwapBandsConfig, focusSetup) {
+        TradingViewParityOverlays.build(
+            analysis = analysis,
+            overlays = overlays,
+            range26Result = range26Result,
+            vwapBandsConfig = vwapBandsConfig,
+            focusSetup = focusSetup
+        )
     }
     val mappedAlertLines = remember(priceAlertLines) {
         priceAlertLines.map { al ->
@@ -258,16 +240,18 @@ fun TradingViewChartPanel(
                 sma20 = analysis.sma20,
                 showSma20 = overlays.sma20,
                 showVolume = overlays.volume,
-                priceLines = mappedAlertLines,
+                priceLines = mappedAlertLines + parityOverlays.priceLines,
                 tradeLines = mappedTradeLines,
-                zoneBoxes = combinedZoneBoxes,
+                zoneBoxes = combinedZoneBoxes + parityOverlays.zoneBoxes,
                 camarillaLevels = if (overlays.camarillaLevels) camarillaLevels else null,
                 fibonacciLevels = if (overlays.fibonacciLevels) fibonacciLevels else null,
                 engineeredLiquidity = if (overlays.engineeredLiquidity) engineeredLiquidity else null,
                 trendikaterrTtc = if (overlays.trendikaterrTtc) trendikaterrTtc else null,
                 liquidityProfiler = if (overlays.liquidityDeltaProfiler) liquidityProfiler else null,
                 oteEvaluation = if (overlays.oteFib) oteEvaluation else null,
-                lipiOverlays = vwapLipiOverlays,
+                lipiOverlays = parityOverlays.lipiSeries,
+                smcPlaybook = if (overlays.smcPlaybook) analysis.smcPlaybook else null,
+                extraMarkers = parityOverlays.markers,
                 chartStyle = seriesStyle,
                 heikinAshi = chartStyle == TvChartStyle.HEIKIN_ASHI,
                 logScale = logScale,

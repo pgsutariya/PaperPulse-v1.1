@@ -14,16 +14,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Add
@@ -68,12 +74,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -368,6 +380,8 @@ fun WatchlistScreen(
 
     if (showAddSymbolsDialog) {
         val activeName = state.watchlists.firstOrNull { it.id == state.activeWatchlistId }?.name ?: "Watchlist"
+        val isLionStocks = state.activeWatchlistId == WorkspaceLimits.LION_STOCKS_WATCHLIST_ID ||
+            activeName.equals(WorkspaceLimits.LION_STOCKS_WATCHLIST_NAME, ignoreCase = true)
         AddSymbolsToWatchlistDialog(
             watchlistName = activeName,
             allInstruments = state.allUniverseInstruments,
@@ -383,7 +397,8 @@ fun WatchlistScreen(
             addingToken = state.addingToken,
             onRemoteSearch = viewModel::searchLiveInstrumentsForDialog,
             onAddLiveSymbol = viewModel::addLiveSymbolToActiveWatchlist,
-            onAddCustomSymbol = viewModel::addCustomSymbolToActiveWatchlist
+            onAddCustomSymbol = viewModel::addCustomSymbolToActiveWatchlist,
+            stocksOnly = isLionStocks
         )
     }
 
@@ -471,10 +486,57 @@ fun WatchlistScreenContent(
     val tradingColors = LocalTradingColors.current
     val showLiveSection = state.isLiveSearching || state.liveSearchResults.isNotEmpty() || state.liveSearchError != null
     var compactTableMode by rememberSaveable { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+
+    // Keep TextFieldValue strictly local so async 9-way combine emissions in WatchlistViewModel
+    // never overwrite in-progress typing or reset the cursor to index 0 (right-to-left typing).
+    val pendingQueries = remember { ArrayDeque<String>() }
+    var localSearchField by remember {
+        mutableStateOf(TextFieldValue(state.searchQuery, TextRange(state.searchQuery.length)))
+    }
+    var lastSentQuery by remember { mutableStateOf(state.searchQuery) }
+    var searchFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.searchQuery) {
+        val incoming = state.searchQuery
+        if (incoming == lastSentQuery) {
+            pendingQueries.clear()
+            return@LaunchedEffect
+        }
+        val staleIdx = pendingQueries.indexOfLast { it == incoming }
+        if (staleIdx >= 0) {
+            repeat(staleIdx + 1) { pendingQueries.removeFirst() }
+            return@LaunchedEffect
+        }
+        pendingQueries.clear()
+        lastSentQuery = incoming
+        localSearchField = TextFieldValue(
+            text = incoming,
+            selection = TextRange(incoming.length)
+        )
+    }
+
+    val searchBarIndex = 1 +
+        (if (state.globalMarkets.isNotEmpty()) 1 else 0) +
+        (if (state.spotIndices.isNotEmpty()) 1 else 0) +
+        1 + // watchlist_today_command_bar
+        1 + // watchlist_portfolio_header
+        (if (state.riskControlsSuspended) 1 else 0)
+
+    LaunchedEffect(searchFocused, imeVisible) {
+        if (searchFocused) {
+            listState.animateScrollToItem(searchBarIndex)
+        }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .testTag("watchlist_lazy_column"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -563,10 +625,19 @@ fun WatchlistScreenContent(
 
         item(key = "watchlist_search_bar") {
             OutlinedTextField(
-                value = state.searchQuery,
-                onValueChange = onSearchChange,
+                value = localSearchField,
+                onValueChange = { next ->
+                    localSearchField = next
+                    if (next.text != lastSentQuery) {
+                        lastSentQuery = next.text
+                        pendingQueries.addLast(next.text)
+                        if (pendingQueries.size > 32) pendingQueries.removeFirst()
+                        onSearchChange(next.text)
+                    }
+                },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onFocusChanged { searchFocused = it.isFocused }
                     .testTag("watchlist_search_input"),
                 placeholder = {
                     Text(
@@ -587,8 +658,15 @@ fun WatchlistScreenContent(
                     )
                 },
                 trailingIcon = {
-                    if (state.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
+                    if (localSearchField.text.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                pendingQueries.clear()
+                                lastSentQuery = ""
+                                localSearchField = TextFieldValue("")
+                                onSearchChange("")
+                            }
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Clear search"
@@ -597,6 +675,8 @@ fun WatchlistScreenContent(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surface,

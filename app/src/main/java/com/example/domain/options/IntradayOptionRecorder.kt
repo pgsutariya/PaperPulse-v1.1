@@ -46,7 +46,7 @@ object IntradayOptionRecorder {
 
     const val MAX_MINUTES_PER_SESSION = 375 // Full 6h15m NSE intraday session
     private val IST_HH_MM: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.of("Asia/Kolkata"))
+        DateTimeFormatter.ofPattern("HH:mm:ss", java.util.Locale.ENGLISH).withZone(ZoneId.of("Asia/Kolkata"))
 
     /**
      * Records [snapshot] into [history] bucketed by 1-minute intervals (`timestampMillis / 60_000L`).

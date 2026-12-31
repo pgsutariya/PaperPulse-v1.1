@@ -1178,6 +1178,14 @@ class ScheduledScanRunner @Inject constructor(
             null
         }
 
+        val resolvedType = liveQuoteInst?.type ?: com.example.domain.model.InstrumentType.STOCK
+        val isExpiringIdx = (segment == MarketSegment.NSE || segment == MarketSegment.BSE) &&
+            (resolvedType == com.example.domain.model.InstrumentType.FUTURES ||
+                resolvedType == com.example.domain.model.InstrumentType.OPTIONS) &&
+            score != null &&
+            com.example.domain.options.OptionChainEligibility.resolveUnderlyingForSymbol(symbol) in
+                com.example.domain.options.OptionChainEligibility.indexUnderlyings &&
+            score.daysToExpiry == 0
         val update = runCatching {
             setupTracker.run(
                 symbol = trackerKey,
@@ -1199,7 +1207,9 @@ class ScheduledScanRunner @Inject constructor(
                     SetupProposals.fromSignals(signals, score)
                 } else {
                     emptyMap()
-                }
+                },
+                instrumentType = resolvedType,
+                isExpiringIndexDerivative = isExpiringIdx
             )
         }.getOrNull() ?: return 0
 
@@ -1259,6 +1269,11 @@ class ScheduledScanRunner @Inject constructor(
             null
         }
 
+        val isExpiringIdx = (segment == MarketSegment.NSE || segment == MarketSegment.BSE) &&
+            score != null &&
+            com.example.domain.options.OptionChainEligibility.resolveUnderlyingForSymbol(underlying) in
+                com.example.domain.options.OptionChainEligibility.indexUnderlyings &&
+            score.daysToExpiry == 0
         val update = runCatching {
             setupTracker.run(
                 symbol = ChainSetupScope.trackerKey(underlying),
@@ -1272,7 +1287,9 @@ class ScheduledScanRunner @Inject constructor(
                     ChainTierProposals.proposeAll(score = score, segment = segment, nowMillis = nowMillis)
                 } else {
                     emptyMap()
-                }
+                },
+                instrumentType = com.example.domain.model.InstrumentType.OPTIONS,
+                isExpiringIndexDerivative = isExpiringIdx
             )
         }.getOrNull() ?: return 0
 

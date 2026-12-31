@@ -385,17 +385,11 @@ object RiskMath {
     }
 
     fun formatPrice(price: BigDecimal, segment: MarketSegment): String {
-        val decimals = when {
-            // Sub-10 crypto and every FX pair need 4 dp (EURUSD 1.0550, not 1.06).
-            segment == MarketSegment.FOREX -> 4
-            segment == MarketSegment.CRYPTO && price < BigDecimal("10") -> 4
-            else -> 2
-        }
-        val pattern = if (decimals == 4) "#,##0.0000" else "#,##0.00"
+        val pattern = "#,##0.00"
         // Lakh/crore digit grouping only applies to the INR books.
         val locale = if (segment.isUsdDenominated) Locale.US else Locale.forLanguageTag("en-IN")
         val df = DecimalFormat(pattern, DecimalFormatSymbols(locale))
-        return "${segment.currencySymbol}${df.format(price)}"
+        return "${segment.currencySymbol}${df.format(price.setScale(2, RoundingMode.HALF_UP))}"
     }
 
     fun formatSignedCurrency(amount: BigDecimal, segment: MarketSegment): String {

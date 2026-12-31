@@ -186,8 +186,8 @@ fun formatSignalCurrencyPrice(value: Double, segment: MarketSegment): String =
     RiskMath.formatPrice(BigDecimal.valueOf(value), segment)
 
 private val IST_ZONE_ID: ZoneId = ZoneId.of("Asia/Kolkata")
-private val IST_TIME_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
-private val IST_DATE_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM HH:mm", Locale.US)
+private val IST_TIME_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH)
+private val IST_DATE_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm:ss", Locale.ENGLISH)
 
 /**
  * Formats an expiry instant into a compact "Valid till ..." label in IST.

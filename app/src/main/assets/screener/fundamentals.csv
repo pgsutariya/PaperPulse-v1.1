@@ -1,0 +1,11 @@
+symbol,company_name,sector,is_bfsi,current_price,price_change_12m_pct,market_cap_cr,pe_ratio,roe_pct,eps,fii_holding_pct,promoter_holding_pct,promoter_pledge_pct,profit_growth_3y_pct,sales_growth_3y_pct,debt_to_equity,interest_coverage,ocf_3y_cum_cr,net_profit_3y_cum_cr,other_income_cr,pbt_cr,peg_ratio,payout_ratio_3y_avg_pct,payout_ratio_latest_pct,source,data_date
+TCS,Tata Consultancy Services Ltd,IT,false,2432.40,,890181.0,17.05,,,,,,5.3,,,,,,,,,,,user_provided,30 Dec 2026
+SHILCTECH,Shilchar Technologies Ltd,Capital Goods,false,3099.80,,3558.0,28.46,37.8,108.9,2.62,62.12,0.0,54.2,32.5,0.0,,347.0,440.0,26.0,212.0,,,,user_provided,30 Dec 2026
+INFY,Infosys Ltd,IT,false,,,,,,,,,,,,,,,,,,,,,csv_import_needed,
+ITC,ITC Ltd,FMCG,false,,,,,,,,,,,,,,,,,,,,,csv_import_needed,
+COALINDIA,Coal India Ltd,Metals & Mining,false,,,,,,,,,,,,,,,,,,,,,csv_import_needed,
+POWERGRID,Power Grid Corporation of India Ltd,Power,false,,,,,,,,,,,,,,,,,,,,,csv_import_needed,
+CASTROLIND,Castrol India Ltd,Oil & Gas,false,,,,,,,,,,,,,,,,,,,,,csv_import_needed,
+GPPL,Gujarat Pipavav Port Ltd,Ports & Infra,false,,,,,,,,,,,,,,,,,,,,,csv_import_needed,
+HDFCBANK,HDFC Bank Ltd,Banking,true,,,,,,,,,,,,,,,,,,,,,csv_import_needed,
+BAJFINANCE,Bajaj Finance Ltd,NBFC,true,,,,,,,,,,,,,,,,,,,,,csv_import_needed,

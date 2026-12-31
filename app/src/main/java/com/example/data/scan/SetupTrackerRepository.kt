@@ -4,8 +4,11 @@ import com.example.data.local.SetupTrackerDao
 import com.example.data.local.toDomain
 import com.example.data.local.toEntity
 import com.example.domain.analysis.SessionCalendar
+import com.example.domain.engine.MarketClock
+import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.score.SessionTimes
+import com.example.domain.signal.SignalTimingConfig
 import com.example.domain.score.SetupStatus
 import com.example.domain.score.SetupTier
 import com.example.domain.score.SetupTracker
@@ -75,10 +78,23 @@ class SetupTrackerRepository @Inject constructor(
         dayLow: Double? = null,
         dayOpen: Double? = null,
         proposals: Map<SetupTier, SetupTracker.Proposal?>,
-        expiryDate: LocalDate? = null
+        expiryDate: LocalDate? = null,
+        instrumentType: InstrumentType = InstrumentType.STOCK,
+        isExpiringIndexDerivative: Boolean = false,
+        minArmToTriggerGapMillis: Long = SignalTimingConfig.minArmToTriggerGapMillis
     ): SetupTracker.Update {
         val zone = SessionCalendar.zoneFor(segment)
-        val times = SessionTimes.forSegment(segment)
+        val times = SessionTimes.forInstrument(
+            segment = segment,
+            instrumentType = instrumentType,
+            isExpiringIndexDerivative = isExpiringIndexDerivative
+        )
+        val sessionOpen = segment == null || MarketClock.isExchangeOpenForSignals(
+            segment = segment,
+            nowMillis = nowMillis,
+            instrumentType = instrumentType,
+            isExpiringIndexDerivative = isExpiringIndexDerivative
+        )
         val loaded = loadState(symbol)
         val (interval, withInterval) = SetupTracker.interval(
             state = loaded,
@@ -96,7 +112,10 @@ class SetupTrackerRepository @Inject constructor(
             times = times,
             interval = interval,
             proposals = proposals,
-            expiryDate = expiryDate
+            expiryDate = expiryDate,
+            minArmToTriggerGapMillis = minArmToTriggerGapMillis,
+            canArm = sessionOpen,
+            canTrigger = sessionOpen
         )
         persist(update)
         return update

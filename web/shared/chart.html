@@ -763,14 +763,16 @@
       }
 
       function resizeZoneCanvas() {
-        const dpr = window.devicePixelRatio || 1;
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
         const w = Math.max(1, containerEl.clientWidth);
         const h = Math.max(1, containerEl.clientHeight);
-        if (zoneCanvas.width !== Math.round(w * dpr) || zoneCanvas.height !== Math.round(h * dpr)) {
-          zoneCanvas.width = Math.round(w * dpr);
-          zoneCanvas.height = Math.round(h * dpr);
+        const pw = Math.min(2048, Math.round(w * dpr));
+        const ph = Math.min(2048, Math.round(h * dpr));
+        if (zoneCanvas.width !== pw || zoneCanvas.height !== ph) {
+          zoneCanvas.width = pw;
+          zoneCanvas.height = ph;
         }
-        zoneCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        zoneCtx.setTransform(pw / w, 0, 0, ph / h, 0, 0);
       }
 
       function drawZoneBoxes() {
@@ -825,9 +827,15 @@
         });
       }
 
+      let overlayRafPending = false;
       function redrawOverlays() {
-        updateLastPriceHitPosition();
-        drawZoneBoxes();
+        if (overlayRafPending) return;
+        overlayRafPending = true;
+        requestAnimationFrame(function () {
+          overlayRafPending = false;
+          updateLastPriceHitPosition();
+          drawZoneBoxes();
+        });
       }
 
       function bindLastPriceHitGestures() {
@@ -1556,20 +1564,32 @@
       // most one or two.
       // ---------------------------------------------------------------------------------------
       let barCount = null;
+      let probeCanvas = null;
       function sampledColours() {
         const seen = new Set();
         const canvases = document.querySelectorAll("canvas");
+        const S = 32;
+        if (!probeCanvas) {
+          probeCanvas = document.createElement("canvas");
+          probeCanvas.width = S;
+          probeCanvas.height = S;
+        }
+        let pctx = null;
+        try { pctx = probeCanvas.getContext("2d", { willReadFrequently: true }); } catch (_) {}
+        if (!pctx) return 0;
         for (let k = 0; k < canvases.length && seen.size < 8; k++) {
           const c = canvases[k];
-          if (!c.width || !c.height || c === zoneCanvas) continue;
+          if (!c.width || !c.height || c === zoneCanvas || c === probeCanvas) continue;
           let data = null;
           try {
-            const ctx = c.getContext("2d"); // null for a WebGL canvas, which is skipped
-            if (ctx) data = ctx.getImageData(0, 0, c.width, c.height).data;
+            // Downsample into a 32x32 scratch canvas (4 KB) instead of reading back the full
+            // GPU framebuffer (5–15 MB), which stalls/crashes Android WebView renderers.
+            pctx.clearRect(0, 0, S, S);
+            pctx.drawImage(c, 0, 0, S, S);
+            data = pctx.getImageData(0, 0, S, S).data;
           } catch (_) {}
           if (!data) continue;
-          const stride = Math.max(1, Math.floor(data.length / 4 / 4000)) * 4;
-          for (let i = 0; i < data.length && seen.size < 8; i += stride) {
+          for (let i = 0; i < data.length && seen.size < 8; i += 4) {
             if (data[i + 3] > 0) seen.add(data[i] + "," + data[i + 1] + "," + data[i + 2]);
           }
         }

@@ -537,6 +537,5 @@ object CavemanTradingEngine {
         return ema
     }
 
-    private fun fmtPrice(v: Double): String =
-        if (v >= 100.0) "%.2f".format(v) else "%.4f".format(v)
+    private fun fmtPrice(v: Double): String = String.format(java.util.Locale.US, "%.2f", v)
 }

@@ -48,6 +48,7 @@ import com.example.domain.analysis.SetupState
 import com.example.domain.analysis.VwapBandsConfig
 import com.example.domain.analysis.VwapSignalKind
 import com.example.domain.analysis.ZoneKind
+import com.example.domain.analysis.VolumeDeltaHeatmapEngine
 import com.example.domain.chart.CamarillaLevels
 import com.example.domain.chart.EngineeredLiquidityOverlay
 import com.example.domain.chart.EngineeredPoolStatus
@@ -107,11 +108,7 @@ data class ChartWindow(val start: Int, val end: Int) {
 
 private const val AXIS_DP = 58
 
-private fun fmtPrice(v: Double): String = when {
-    abs(v) >= 1000 -> String.format(Locale.US, "%.1f", v)
-    abs(v) >= 10 -> String.format(Locale.US, "%.2f", v)
-    else -> String.format(Locale.US, "%.4f", v)
-}
+private fun fmtPrice(v: Double): String = String.format(Locale.US, "%.2f", v)
 
 private fun fmtCompactVol(v: Double): String = when {
     abs(v) >= 1e6 -> String.format(Locale.US, "%.2fM", v / 1e6)
@@ -326,6 +323,46 @@ fun PriceChartCanvas(
         bands = vwapEnvelopeBands,
         enabled = overlays.vwapProBands || overlays.vwapBands
     )
+    val heatmapSnapshot = remember(
+        analysis.candles,
+        analysis.tvFootprint,
+        window.start,
+        window.end,
+        overlays.volumeHeatmap,
+        overlays.deltaHeatmap
+    ) {
+        if ((overlays.volumeHeatmap || overlays.deltaHeatmap) && window.end > window.start) {
+            VolumeDeltaHeatmapEngine.computeHeatmap(
+                candles = analysis.candles,
+                footprint = analysis.tvFootprint,
+                startIdx = window.start,
+                endIdxExclusive = window.end,
+                rowCount = 28
+            )
+        } else {
+            null
+        }
+    }
+    val dualSpineProfile = remember(
+        analysis.candles,
+        analysis.tvFootprint,
+        window.start,
+        window.end,
+        overlays.volumeProfile,
+        overlays.deltaProfile
+    ) {
+        if ((overlays.volumeProfile || overlays.deltaProfile) && window.end > window.start) {
+            VolumeDeltaHeatmapEngine.computeDualSpineProfile(
+                candles = analysis.candles,
+                footprint = analysis.tvFootprint,
+                startIdx = window.start,
+                endIdxExclusive = window.end,
+                binCount = 34
+            )
+        } else {
+            null
+        }
+    }
 
     val interactiveModifier = modifier
         .pointerInput(measureMode) {
@@ -530,6 +567,35 @@ fun PriceChartCanvas(
                 val vh = ((c.volume / maxVol) * volAreaH).toFloat().coerceAtLeast(1f)
                 val vCol = (if (c.close >= c.open) palette.bull else palette.bear).copy(alpha = 0.22f)
                 drawRect(vCol, Offset(xOf(i) - volBarW / 2f, plotBottom - vh), Size(volBarW, vh))
+            }
+        }
+
+        // HeatCharting-inspired Volume & Delta Heatmaps (drawn behind candles for crisp legibility)
+        if (heatmapSnapshot != null && heatmapSnapshot.hasData) {
+            if (overlays.volumeHeatmap) {
+                drawVolumeHeatmap(
+                    snapshot = heatmapSnapshot,
+                    barW = barW,
+                    chartW = chartW,
+                    topHudH = topHudH,
+                    plotBottom = plotBottom,
+                    xOf = xOf,
+                    yOf = yOf,
+                    tm = tm
+                )
+            }
+            if (overlays.deltaHeatmap) {
+                drawDeltaHeatmap(
+                    snapshot = heatmapSnapshot,
+                    barW = barW,
+                    chartW = chartW,
+                    topHudH = topHudH,
+                    plotBottom = plotBottom,
+                    xOf = xOf,
+                    yOf = yOf,
+                    tm = tm,
+                    offsetLegendY = overlays.volumeHeatmap
+                )
             }
         }
 
@@ -797,24 +863,21 @@ fun PriceChartCanvas(
                 }
         }
 
-        // Volume profile (right-anchored histogram)
-        val vp = analysis.volumeProfile
-        if (overlays.volumeProfile && vp != null && vp.maxBinVolume > 0) {
-            val maxLen = chartW * 0.22f
-            vp.bins.forEach { bin ->
-                val top = yOf(bin.priceHigh)
-                val bottom = yOf(bin.priceLow)
-                val len = (bin.volume / vp.maxBinVolume * maxLen).toFloat()
-                val buyLen = if (bin.volume > 0) (bin.buyVolume / bin.volume).toFloat() * len else 0f
-                val isPoc = vp.poc in bin.priceLow..bin.priceHigh
-                val h = (bottom - top - 1f).coerceAtLeast(1f)
-                drawRect(palette.bull.copy(alpha = if (isPoc) 0.45f else 0.22f), Offset(chartW - len, top), Size(buyLen, h))
-                drawRect(palette.bear.copy(alpha = if (isPoc) 0.45f else 0.22f), Offset(chartW - len + buyLen, top), Size(len - buyLen, h))
-            }
-            hLine(yOf(vp.poc), 0f, chartW, palette.amber, 1.4f)
-            safeText(tm, "POC", 4f, yOf(vp.poc) - 12f, palette.amber)
-            hLine(yOf(vp.valueAreaHigh), 0f, chartW, palette.amber.copy(alpha = 0.5f), 1f, dashed = true)
-            hLine(yOf(vp.valueAreaLow), 0f, chartW, palette.amber.copy(alpha = 0.5f), 1f, dashed = true)
+        // Universal Back-to-Back Dual-Spine Volume & Delta Profile (works on ALL symbols/charts)
+        if (dualSpineProfile != null && dualSpineProfile.hasData) {
+            drawDualSpineVolumeDeltaProfile(
+                profile = dualSpineProfile,
+                showVolume = overlays.volumeProfile,
+                showDelta = overlays.deltaProfile,
+                chartW = chartW,
+                topHudH = topHudH,
+                plotBottom = plotBottom,
+                yOf = yOf,
+                tm = tm,
+                drawRightAxisPill = { py, label, bg, fg ->
+                    drawAxisPricePill(tm, chartW, axisW, py, label, bg, fg)
+                }
+            )
         }
 
         // Session Volume Profile (TradingView SVP: per-session Up/Down split, POC, devPOC, 70% VAH/VAL)
@@ -832,6 +895,76 @@ fun PriceChartCanvas(
                 bearColor = palette.bear,
                 pocColor = palette.amber,
                 vahColor = palette.cyan
+            )
+        }
+
+        // Multi-TF (HTF) Volume Profile
+        if (overlays.multiTfVp && analysis.multiTfVp.hasData) {
+            drawMultiTfProfile(
+                profile = analysis.multiTfVp,
+                chartW = chartW,
+                topHudH = topHudH,
+                plotBottom = plotBottom,
+                yOf = yOf,
+                tm = tm
+            )
+        }
+
+        // 6-Type Liquidity Map (BSL, SSL, EQH, EQL, INT, EXT)
+        if (overlays.liquidity6Types && window.end > window.start && analysis.sixLiquidity.hasData) {
+            drawSixLiquidityMap(
+                map = analysis.sixLiquidity,
+                startIdx = window.start,
+                endIdx = window.end,
+                chartW = chartW,
+                topHudH = topHudH,
+                plotBottom = plotBottom,
+                xOf = xOf,
+                yOf = yOf,
+                tm = tm
+            )
+        }
+
+        // SMC Playbook Suite (3+ Confluences, Channels, Wedges 5+, Breakers, IDM/OF, FVG->OB, 1st Close)
+        if (overlays.smcPlaybook && window.end > window.start && analysis.smcPlaybook.hasData) {
+            drawSmcPlaybookOverlays(
+                snap = analysis.smcPlaybook,
+                startIdx = window.start,
+                endIdx = window.end,
+                barW = barW,
+                chartW = chartW,
+                topHudH = topHudH,
+                plotBottom = plotBottom,
+                xOf = xOf,
+                yOf = yOf,
+                tm = tm
+            )
+        }
+
+        // Double POC Balance Badge (TPO POC == Volume POC)
+        if (overlays.doublePoc && analysis.doublePoc.hasData) {
+            drawDoublePocBalance(
+                snap = analysis.doublePoc,
+                chartW = chartW,
+                topHudH = topHudH,
+                plotBottom = plotBottom,
+                yOf = yOf,
+                tm = tm
+            )
+        }
+
+        // CVD + VWAP Bounce Trap / Absorption warnings
+        if (overlays.cvdVwapTrap && window.end > window.start && analysis.cvdVwapTrap.hasData) {
+            drawCvdVwapTraps(
+                snap = analysis.cvdVwapTrap,
+                startIdx = window.start,
+                endIdx = window.end,
+                chartW = chartW,
+                topHudH = topHudH,
+                plotBottom = plotBottom,
+                xOf = xOf,
+                yOf = yOf,
+                tm = tm
             )
         }
 
@@ -1934,7 +2067,7 @@ fun PriceChartCanvas(
         // AMD + Fixed Range Volume Profile (FRVP) + Standalone Aggressive Buy/Sell Delta Profile + POC Retest Overlay
         val amd = amdPocAnalysis
         val showFrvp = overlays.amdFrvpDelta
-        val showDeltaProfile = overlays.deltaProfile && (amd?.compatibility?.deltaProfileEnabled == true)
+        val showDeltaProfile = overlays.deltaProfile && dualSpineProfile == null && (amd?.compatibility?.deltaProfileEnabled == true)
         if ((showFrvp || showDeltaProfile) && amd != null && amd.profile.bins.isNotEmpty() && amd.compatibility.directChartingWorks) {
             val sIdx = amd.rangeStartIndex.coerceIn(window.start, (window.end - 1).coerceAtLeast(window.start))
             val eIdx = amd.rangeEndIndex.coerceIn(sIdx, (window.end - 1).coerceAtLeast(sIdx))

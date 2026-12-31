@@ -154,7 +154,15 @@ data class PriceTick(
     /** Size of this individual trade when the feed streams trades (e.g. Binance), not cumulative. */
     val tradeQuantity: Double? = null,
     /** true = buyer was the aggressor, false = seller; null when unknown. Drives true order-flow delta. */
-    val buyerInitiated: Boolean? = null
+    val buyerInitiated: Boolean? = null,
+    /** Optional exchange name (e.g. NSE, NFO, BSE, BFO, MCX) for (exchange, token) cache keying. */
+    val exchange: String? = null,
+    /** Optional broker instrument token for (exchange, token) cache keying. */
+    val token: String? = null,
+    /** Local receipt timestamp (ms) recorded when the tick arrived from the network/feed. */
+    val receiveTimeMillis: Long = 0L,
+    /** True when the tick represents a persisted snapshot reloaded on restart (counts as stale). */
+    val isReloadedFromDisk: Boolean = false
 )
 
 data class Order(

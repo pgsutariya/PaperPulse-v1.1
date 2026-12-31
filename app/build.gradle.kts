@@ -107,11 +107,9 @@ composeCompiler {
   includeTraceMarkers.set(false)
 }
 
-tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-  compilerOptions {
-    freeCompilerArgs.add("-Xbackend-threads=4")
-  }
-}
+// Keep default single-threaded JVM IR backend (-Xbackend-threads=1). Multi-threaded backend
+// codegen (-Xbackend-threads=4) triggers a non-thread-safe LinkedCustomHashMap crash
+// (ArrayIndexOutOfBoundsException) inside Kotlin's IR backend.
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.

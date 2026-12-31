@@ -97,7 +97,7 @@ private enum class BacktestLedgerFilter(val label: String) {
 }
 
 private val BT_TIMEFRAMES = listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1, Timeframe.D1)
-private val BT_DATE_FMT = DateTimeFormatter.ofPattern("dd MMM HH:mm").withZone(ZoneId.of("Asia/Kolkata"))
+private val BT_DATE_FMT = DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm:ss", java.util.Locale.ENGLISH).withZone(ZoneId.of("Asia/Kolkata"))
 private val OTE_ACCENT = Color(0xFFF59E0B)
 private val SNIPER_ACCENT = Color(0xFF38BDF8)
 

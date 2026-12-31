@@ -37,7 +37,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -59,6 +63,9 @@ import com.example.ui.components.SegmentBadge
 import com.example.ui.components.SignalLifecycleMath
 import com.example.ui.components.SignalLifecycleTimingRow
 import com.example.ui.components.SignalProgressMath
+import com.example.ui.components.SignalSectionEmptyState
+import com.example.ui.components.SignalSubTabBar
+import com.example.ui.components.SignalSubTabItem
 import com.example.ui.components.StopEntryTargetProgressSection
 import com.example.ui.screens.chart.SideBySideVolumeDeltaProfileChart
 import com.example.ui.theme.LocalTradingColors
@@ -138,14 +145,84 @@ fun AmdPocSignalsTab(
         marketOk && deltaOk && stageOk
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("signals_amd_poc_tab"),
-        contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        headerContent()
+    var activeSubTab by rememberSaveable { mutableStateOf(PatternSetupsSubTab.SIGNALS) }
+    val subTabItems = remember(state.items.size) {
+        PatternSetupsSubTab.entries.map { tab ->
+            SignalSubTabItem(
+                key = tab.name,
+                label = tab.label,
+                count = when (tab) {
+                    PatternSetupsSubTab.SIGNALS -> state.items.size
+                    PatternSetupsSubTab.OPEN -> 0
+                    PatternSetupsSubTab.TIERS -> AmdSetupStage.entries.size
+                    PatternSetupsSubTab.JOURNAL -> 0
+                    PatternSetupsSubTab.PERFORMANCE -> null
+                },
+                testTag = "amd_poc_subtab_${tab.name.lowercase(Locale.US)}"
+            )
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        SignalSubTabBar(
+            items = subTabItems,
+            selectedIndex = activeSubTab.ordinal,
+            onSelect = { idx -> activeSubTab = PatternSetupsSubTab.entries[idx] },
+            modifier = Modifier.testTag("amd_poc_subtabs_bar")
+        )
+
+        when (activeSubTab) {
+            PatternSetupsSubTab.OPEN -> SignalSectionEmptyState(
+                title = "No Open AMD + POC Trades",
+                message = "AMD + POC scans live closed bars. Prepare an order from Signals to track it in Open Positions.",
+                modifier = Modifier.fillMaxWidth().padding(24.dp).testTag("amd_poc_open_empty")
+            )
+            PatternSetupsSubTab.TIERS -> {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth().testTag("amd_poc_tiers_list"),
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(AmdSetupStage.entries, key = { "amd_tier_${it.name}" }) { stage ->
+                        val count = state.items.count { it.analysis.stage == stage }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(stage.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                Text("$count scanned", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+            PatternSetupsSubTab.JOURNAL -> SignalSectionEmptyState(
+                title = "No AMD + POC Journal Entries",
+                message = "No closed AMD + POC trades are logged yet. No metrics are fabricated.",
+                modifier = Modifier.fillMaxWidth().padding(24.dp).testTag("amd_poc_journal_empty")
+            )
+            PatternSetupsSubTab.PERFORMANCE -> SignalSectionEmptyState(
+                title = "No AMD + POC Performance Data",
+                message = "Win rate, R-multiple, and profit factor appear once closed AMD + POC trades exist.",
+                modifier = Modifier.fillMaxWidth().padding(24.dp).testTag("amd_poc_performance_empty")
+            )
+            PatternSetupsSubTab.SIGNALS -> {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("signals_amd_poc_tab"),
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    headerContent()
 
         // Header + IST Institutional Liquidity Windows Matrix
         item(key = "amd_header_blueprint") {
@@ -310,6 +387,9 @@ fun AmdPocSignalsTab(
                     onTradeFutures = { onTradeFutures(item.analysis) },
                     onTradeOption = { strike, optType -> onTradeOption(item.analysis, strike, optType) }
                 )
+            }
+        }
+    }
             }
         }
     }
@@ -523,10 +603,12 @@ private fun AmdPocSignalCard(
                 initialSl,
                 targetLevels?.t1,
                 dir,
-                liveLtp
+                liveLtp,
+                item.armedAtMillis
             ) {
                 val t1 = targetLevels?.t1
                 if (entryPrice != null && initialSl != null && t1 != null && dir != null) {
+                    val nowEvalMs = System.currentTimeMillis()
                     SignalStopManager.evaluateMonotonic(
                         key = "amd:${a.symbol}_${item.timeframe.name}_${dir.name}",
                         entry = entryPrice,
@@ -534,7 +616,14 @@ private fun AmdPocSignalCard(
                         initialStop = initialSl,
                         target1 = t1,
                         isLong = isLong,
-                        livePrice = liveLtp
+                        livePrice = liveLtp,
+                        nowMillis = nowEvalMs,
+                        armedAtMillis = item.armedAtMillis,
+                        canTrigger = com.example.domain.engine.MarketClock.isExchangeOpenForSignals(
+                            segment = a.segment,
+                            nowMillis = nowEvalMs,
+                            instrumentType = a.instrumentType
+                        )
                     )
                 } else {
                     null

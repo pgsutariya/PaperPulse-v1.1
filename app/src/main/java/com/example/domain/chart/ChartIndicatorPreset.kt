@@ -181,6 +181,51 @@ enum class ChartIndicator(
         displayName = "Liquidity Sweep (No 50/50)",
         subtitle = "PDH/PDL/EQH/EQL sweeps blocking mid-range 35%–65% chop",
         category = ChartIndicatorCategory.OVERLAYS
+    ),
+    VOLUME_PROFILE(
+        displayName = "Volume Profile (VP)",
+        subtitle = "Dual-spine horizontal volume histogram with POC & 70% VAH/VAL",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    DELTA_PROFILE(
+        displayName = "Delta Profile (ΔP)",
+        subtitle = "Aggressive buy vs sell delta histogram with Δ POC on every chart",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    VOLUME_HEATMAP(
+        displayName = "Volume Heatmap",
+        subtitle = "HeatCharting-style liquidity walls, volume intensity bands & trade bubbles",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    DELTA_HEATMAP(
+        displayName = "Delta Heatmap",
+        subtitle = "Diverging buy/sell aggressor pressure heatmap & absorption markers",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    LIQUIDITY_6_TYPES(
+        displayName = "6-Type Liquidity Map",
+        subtitle = "BSL, SSL, EQH, EQL, Internal & External dealing-range liquidity",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    SMC_PLAYBOOK(
+        displayName = "SMC Playbook & Confluences",
+        subtitle = "3+ confluences, Channels, Wedges (5+), Breakers, IDM/OF, FVG→OB, 1st Close",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    MULTI_TF_VP(
+        displayName = "Multi-TF Volume Profile",
+        subtitle = "Higher-timeframe VP overlay with HTF POC & 70% Value Area",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    DOUBLE_POC(
+        displayName = "Double POC Balance",
+        subtitle = "Flags TPO POC ≈ Volume POC balance zone (sweep/breakout alert)",
+        category = ChartIndicatorCategory.OVERLAYS
+    ),
+    CVD_VWAP_TRAP(
+        displayName = "CVD + VWAP Trap Check",
+        subtitle = "Flags price-vs-CVD bounce traps, dip absorption & VWAP rejects",
+        category = ChartIndicatorCategory.OVERLAYS
     )
 }
 

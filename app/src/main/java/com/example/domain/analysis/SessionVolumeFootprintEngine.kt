@@ -62,7 +62,7 @@ object SessionVolumeProfileEngine {
     private val IST = ZoneId.of("Asia/Kolkata")
     private val UTC = ZoneId.of("UTC")
     private val NY = ZoneId.of("America/New_York")
-    private val DATE_FMT = DateTimeFormatter.ofPattern("dd MMM")
+    private val DATE_FMT = DateTimeFormatter.ofPattern("dd MMM yyyy", java.util.Locale.ENGLISH)
 
     fun compute(
         candles: List<Candle>,

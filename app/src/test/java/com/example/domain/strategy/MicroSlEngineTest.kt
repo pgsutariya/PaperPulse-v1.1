@@ -137,7 +137,7 @@ class MicroSlEngineTest {
         assertEquals(MicroSlSetup.MAX_PAIN_REVERSAL, detC?.setup)
         assertEquals(-1, detC?.direction)
 
-        // D: Heatmap Divergence (NIFTY only)
+        // D: Heatmap Divergence (supported indices with heavyweight baskets)
         val detD = MicroSlEngine.detectSetup(
             LocalTime.of(11, 0), "NIFTY",
             base.copy(score = 10.0, heatmapOk = true, heatmapModelMove = 45.0, move15m = 10.0, resistance = 24_700.0),
@@ -146,13 +146,21 @@ class MicroSlEngineTest {
         assertEquals(MicroSlSetup.HEATMAP_DIVERGENCE, detD?.setup)
         assertEquals(1, detD?.direction)
 
-        // SENSEX must NOT trigger Heatmap Divergence
+        // SENSEX now supports Heatmap Divergence via its constituent heavyweight basket
         val sensexD = MicroSlEngine.detectSetup(
             LocalTime.of(11, 0), "SENSEX",
             base.copy(symbol = "SENSEX", score = 10.0, heatmapOk = true, heatmapModelMove = 45.0, move15m = 10.0, resistance = 24_700.0),
             volUnit = 30.0
         )
-        assertNull(sensexD)
+        assertEquals(MicroSlSetup.HEATMAP_DIVERGENCE, sensexD?.setup)
+
+        // Single stocks have no constituent basket -> must NOT trigger Heatmap Divergence
+        val stockD = MicroSlEngine.detectSetup(
+            LocalTime.of(11, 0), "RELIANCE",
+            base.copy(symbol = "RELIANCE", score = 10.0, heatmapOk = true, heatmapModelMove = 45.0, move15m = 10.0, resistance = 24_700.0),
+            volUnit = 30.0
+        )
+        assertNull(stockD)
     }
 
     @Test
@@ -182,10 +190,10 @@ class MicroSlEngineTest {
         assertEquals(36.0, t0.t1Pts, 0.05)
         assertEquals(81.0, t0.initT2Pts, 0.05) // 4.5 * 18
 
-        // Stage 1: +1.2R = +21.6 -> 24522
+        // Stage 1: +1.2R = +21.6 -> 24522 locks fee-aware BE (+0.15R = +2.7 -> 24502.7)
         val r1 = MicroSlEngine.sync(r0.trades, entryInput.copy(spot = 24_522.0, barHigh = 24_522.0, barLow = 24_510.0), atIst(10, 5))
         assertEquals(1, r1.trades.first().highestStage)
-        assertEquals(24_500.0, r1.trades.first().activeSl, 0.05)
+        assertEquals(24_502.7, r1.trades.first().activeSl, 0.05)
 
         // Stage 2: T1 (+2.0R = +36) -> 24538 books 50% and locks +1.0R (24518)
         val r2 = MicroSlEngine.sync(r1.trades, entryInput.copy(spot = 24_538.0, barHigh = 24_538.0, barLow = 24_525.0), atIst(10, 10))

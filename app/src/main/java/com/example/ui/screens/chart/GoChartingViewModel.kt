@@ -462,9 +462,13 @@ class GoChartingViewModel @Inject constructor(
     private fun loadCandles(symbol: String, tf: Timeframe) {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            // Paint immediate fallback candles if current candles are empty so GoCharting never appears blank
             val currentInst = _uiState.value.instruments.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) }
-            if (_uiState.value.candles.isEmpty()) {
+            val isLiveIndian = currentInst?.segment == MarketSegment.NSE ||
+                currentInst?.segment == MarketSegment.BSE ||
+                currentInst?.segment == MarketSegment.MCX
+            // Clear stale previous symbol/timeframe candles immediately while loading.
+            _uiState.update { it.copy(candles = emptyList(), isLoading = true) }
+            if (!isLiveIndian) {
                 val immediate = FallbackCandleSynthesizer.synthesize(symbol, tf, currentInst)
                 val immediateLipi = withContext(Dispatchers.Default) {
                     LipiScriptEngine.execute(studioStore.activeLipiSource.value, immediate)
@@ -475,6 +479,7 @@ class GoChartingViewModel @Inject constructor(
             }
 
             runCatching { signalRepository.loadHistory(symbol, tf) }
+            runCatching { signalRepository.backfillGaps(symbol, tf) }
             val mem = signalRepository.getRecentCandles(symbol, tf)
             val fromDbOrMem = if (mem.isNotEmpty()) {
                 mem
@@ -483,7 +488,7 @@ class GoChartingViewModel @Inject constructor(
                     candleDao.getRecent(symbol, tf, limit = 240).reversed().map { it.toDomain() }
                 }
             }
-            val finalCandles = if (fromDbOrMem.isNotEmpty()) {
+            val finalCandles = if (fromDbOrMem.isNotEmpty() || isLiveIndian) {
                 fromDbOrMem
             } else {
                 val inst = _uiState.value.instruments.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) }

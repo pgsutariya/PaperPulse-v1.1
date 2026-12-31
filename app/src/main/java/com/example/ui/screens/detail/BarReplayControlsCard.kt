@@ -54,7 +54,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private val REPLAY_IST_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("dd MMM yyyy • HH:mm 'IST'").withZone(ZoneId.of("Asia/Kolkata"))
+    DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm:ss 'IST'", java.util.Locale.ENGLISH).withZone(ZoneId.of("Asia/Kolkata"))
 
 /**
  * Bar Replay control panel rendered strictly BELOW [com.example.ui.screens.chart.LightweightChartWebView]

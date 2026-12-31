@@ -14,7 +14,8 @@ enum class TvSuiteCategory(val label: String) {
     ALL("All"),
     TOP_5("Top 5"),
     SHORTS_4("4 Shorts"),
-    ORDERFLOW("Footprint & VP")
+    ORDERFLOW("Footprint & VP"),
+    PLAYBOOK("Playbook")
 }
 
 /**
@@ -92,6 +93,30 @@ enum class TvSuiteSource(
         "Session Volume Profile",
         TvSuiteCategory.ORDERFLOW,
         "Value Area breakout / POC reclaim"
+    ),
+    SMC_PLAYBOOK(
+        "Playbook",
+        "SMC Playbook (3+ Conf)",
+        TvSuiteCategory.PLAYBOOK,
+        "3+ confluences, Breakers, Wedge (5+), FVG→OB, Fakeout S/D"
+    ),
+    FIRST_CONFIRM_CLOSE(
+        "1st Close",
+        "First Confirmation Close",
+        TvSuiteCategory.PLAYBOOK,
+        "Sweep + FVG/BOS + confirming close gate"
+    ),
+    LIQUIDITY_6_TYPE(
+        "6-Type Liq",
+        "6-Type Liquidity Sweep",
+        TvSuiteCategory.PLAYBOOK,
+        "BSL, SSL, EQH, EQL, Internal & External sweeps"
+    ),
+    CVD_VWAP_TRAP(
+        "CVD Trap",
+        "CVD + VWAP Trap Check",
+        TvSuiteCategory.ORDERFLOW,
+        "Price-vs-CVD bounce traps & dip absorption"
     )
 }
 
@@ -452,6 +477,87 @@ object TvSuiteSignalScanner {
                     dataTag = if (s.hasVolumeFeed) "VOL" else "TPO"
                 )
             }
+        }
+
+        // 4. 6-Type Liquidity, SMC Playbook (incl. 1st Confirmation Close), and CVD + VWAP Trap
+        val smcSnap = SmcAnalyzer.analyze(candles, timeframe, instrument.segment)
+        val sixLiq = SmcPlaybookConfluenceEngine.computeSixLiquidity(candles, smcSnap)
+        val playbook = SmcPlaybookConfluenceEngine.computePlaybook(candles, smcSnap, shorts, sixLiq)
+        val doublePoc = SmcPlaybookConfluenceEngine.computeDoublePoc(candles, fp)
+
+        playbook.signals.firstOrNull { it.kind == PlaybookSetupKind.FIRST_CONFIRM_CLOSE }?.let { s ->
+            val t2 = s.target2.takeIf { it.isFinite() }
+            addItem(
+                source = TvSuiteSource.FIRST_CONFIRM_CLOSE,
+                sigIdx = s.index,
+                isLong = s.isLong,
+                grade = s.grade,
+                score = s.score,
+                entry = s.entryPrice,
+                sl = s.stopLoss,
+                t1 = s.target1,
+                t2 = t2,
+                badgeLine = "${s.confluenceCount} Conf · ${s.kind.shortLabel}",
+                summaryLine = s.reasons
+            )
+        }
+        playbook.signals.firstOrNull { it.kind != PlaybookSetupKind.FIRST_CONFIRM_CLOSE }?.let { s ->
+            val balNote = if (doublePoc.isDoublePoc) " · 2×POC" else ""
+            addItem(
+                source = TvSuiteSource.SMC_PLAYBOOK,
+                sigIdx = s.index,
+                isLong = s.isLong,
+                grade = s.grade,
+                score = s.score,
+                entry = s.entryPrice,
+                sl = s.stopLoss,
+                t1 = s.target1,
+                t2 = s.target2.takeIf { it.isFinite() },
+                badgeLine = "${s.kind.shortLabel} · ${s.confluenceCount} Conf$balNote",
+                summaryLine = s.reasons
+            )
+        }
+        sixLiq.latestSweep?.let { sw ->
+            val sIdx = sw.sweepIndex ?: lastIdx
+            val isLong = !sw.isAboveRangeOrPrice
+            val entry = candles[sIdx].close
+            val sl = if (isLong) minOf(candles[sIdx].low, sw.price) - tick * 8.0 else maxOf(candles[sIdx].high, sw.price) + tick * 8.0
+            val risk = max(abs(entry - sl), tick * 4.0)
+            val t1 = if (isLong) entry + risk * 2.0 else entry - risk * 2.0
+            val t2 = if (isLong) entry + risk * 3.0 else entry - risk * 3.0
+            addItem(
+                source = TvSuiteSource.LIQUIDITY_6_TYPE,
+                sigIdx = sIdx,
+                isLong = isLong,
+                grade = if (sw.kind == SixLiquidityKind.EQH || sw.kind == SixLiquidityKind.EQL || sw.kind == SixLiquidityKind.EXTERNAL) "A" else "B",
+                score = if (sw.kind == SixLiquidityKind.EQH || sw.kind == SixLiquidityKind.EQL) 78 else 70,
+                entry = entry,
+                sl = sl,
+                t1 = t1,
+                t2 = t2,
+                badgeLine = "${sw.kind.shortLabel} Swept · ×${sw.touchCount}",
+                summaryLine = "${sw.kind.label} liquidity grab reclaimed"
+            )
+        }
+
+        val cumDelta = AdvancedIndicators.cumulativeDelta(candles, instrument.segment, resetEachSession = timeframe.isIntraday)
+        val vwapPts = AdvancedIndicators.vwapWithBands(candles, instrument.segment, resetEachSession = timeframe.isIntraday)
+        val traps = SmcPlaybookConfluenceEngine.computeCvdVwapTraps(candles, cumDelta, vwapPts, fp)
+        traps.latest?.let { tr ->
+            val srcTag = if (tr.isEstimated) "EST" else "LIVE Δ"
+            addItem(
+                source = TvSuiteSource.CVD_VWAP_TRAP,
+                sigIdx = tr.index,
+                isLong = tr.kind.isBullish,
+                grade = if (tr.isEstimated) "B" else "A",
+                score = if (tr.isEstimated) 68 else 79,
+                entry = tr.price,
+                sl = tr.stopLoss,
+                t1 = tr.target1,
+                badgeLine = "${tr.kind.shortLabel} · $srcTag",
+                summaryLine = tr.summary,
+                dataTag = srcTag
+            )
         }
 
         return out

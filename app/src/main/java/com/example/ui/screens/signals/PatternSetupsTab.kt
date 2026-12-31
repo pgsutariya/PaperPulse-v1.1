@@ -45,10 +45,13 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.example.ui.components.SignalSubTabBar
+import com.example.ui.components.SignalSubTabItem
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -107,15 +110,47 @@ fun PatternSetupsTab(
     headerContent: LazyListScope.() -> Unit = {}
 ) {
     val tradingColors = LocalTradingColors.current
+    var activeSubTab by remember { mutableStateOf(trackerState.selectedSubTab) }
+    LaunchedEffect(trackerState.selectedSubTab) { activeSubTab = trackerState.selectedSubTab }
+    val subTabItems = remember(setups.size, trackerState.open.size, trackerState.journal.size) {
+        PatternSetupsSubTab.entries.map { subTab ->
+            val count = when (subTab) {
+                PatternSetupsSubTab.SIGNALS -> setups.size
+                PatternSetupsSubTab.OPEN -> trackerState.open.size
+                PatternSetupsSubTab.TIERS -> null
+                PatternSetupsSubTab.JOURNAL -> trackerState.journal.size
+                PatternSetupsSubTab.PERFORMANCE -> null
+            }
+            SignalSubTabItem(
+                key = subTab.name,
+                label = subTab.label,
+                count = count,
+                testTag = "pattern_subtab_${subTab.name.lowercase(Locale.US)}"
+            )
+        }
+    }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("pattern_setups_list"),
-        contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        headerContent()
+    Column(modifier = modifier.fillMaxSize()) {
+        SignalSubTabBar(
+            items = subTabItems,
+            selectedIndex = activeSubTab.ordinal,
+            onSelect = { idx ->
+                val target = PatternSetupsSubTab.entries[idx]
+                activeSubTab = target
+                onSelectSubTab(target)
+            },
+            modifier = Modifier.testTag("pattern_setups_subtabs")
+        )
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("pattern_setups_list"),
+            contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            headerContent()
 
         // Advisory-only notice + manual closed-bar scan trigger
         item(key = "pattern_setups_advisory") {
@@ -224,44 +259,7 @@ fun PatternSetupsTab(
             }
         }
 
-        // Inner Sub-Tabs: Signals | Open | Tiers | Journal | Performance
-        item(key = "pattern_setups_subtabs_row") {
-            ScrollableTabRow(
-                selectedTabIndex = trackerState.selectedSubTab.ordinal,
-                edgePadding = 4.dp,
-                containerColor = MaterialTheme.colorScheme.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("pattern_setups_subtabs")
-            ) {
-                PatternSetupsSubTab.entries.forEach { subTab ->
-                    val count = when (subTab) {
-                        PatternSetupsSubTab.SIGNALS -> setups.size
-                        PatternSetupsSubTab.OPEN -> trackerState.open.size
-                        PatternSetupsSubTab.TIERS -> null
-                        PatternSetupsSubTab.JOURNAL -> trackerState.journal.size
-                        PatternSetupsSubTab.PERFORMANCE -> null
-                    }
-                    val title = if (count != null && count > 0) "${subTab.label} ($count)" else subTab.label
-                    Tab(
-                        selected = trackerState.selectedSubTab == subTab,
-                        onClick = { onSelectSubTab(subTab) },
-                        text = {
-                            Text(
-                                text = title,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (trackerState.selectedSubTab == subTab) FontWeight.Bold else FontWeight.Medium
-                            )
-                        },
-                        modifier = Modifier.testTag("pattern_subtab_${subTab.name.lowercase(Locale.US)}")
-                    )
-                }
-            }
-        }
-
-        when (trackerState.selectedSubTab) {
+        when (activeSubTab) {
             PatternSetupsSubTab.SIGNALS -> {
                 // Pattern Filter dropdown (ALL / KL_STRATEGY / CZC / BLOCK_STRATEGIES)
                 item(key = "pattern_filter_dropdown_item") {
@@ -347,6 +345,7 @@ fun PatternSetupsTab(
                 tierRows = trackerState.tierRows
             )
         }
+    }
     }
 }
 
@@ -580,7 +579,8 @@ private fun PatternSetupCard(
     val sideColor = if (isLong) tradingColors.bullish else tradingColors.bearish
     val liveLtp = liveInstrument?.ltp?.toDouble()
     val referencePrice = liveLtp ?: setup.entryPrice
-    val stopState = remember(setup.id, setup.entryPrice, setup.stopLoss, setup.target1, isLong, liveLtp) {
+    val stopState = remember(setup.id, setup.entryPrice, setup.stopLoss, setup.target1, isLong, liveLtp, setup.signalTimestampMillis) {
+        val nowEvalMs = System.currentTimeMillis()
         SignalStopManager.evaluateMonotonic(
             key = "pattern:${setup.id}",
             entry = setup.entryPrice,
@@ -588,7 +588,14 @@ private fun PatternSetupCard(
             initialStop = setup.stopLoss,
             target1 = setup.target1,
             isLong = isLong,
-            livePrice = liveLtp
+            livePrice = liveLtp,
+            nowMillis = nowEvalMs,
+            armedAtMillis = setup.signalTimestampMillis,
+            canTrigger = com.example.domain.engine.MarketClock.isExchangeOpenForSignals(
+                segment = setup.segment,
+                nowMillis = nowEvalMs,
+                instrumentType = liveInstrument?.type ?: com.example.domain.model.InstrumentType.STOCK
+            )
         )
     }
 

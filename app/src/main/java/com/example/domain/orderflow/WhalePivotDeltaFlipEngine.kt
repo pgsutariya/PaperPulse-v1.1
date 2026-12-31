@@ -1072,9 +1072,7 @@ object WhalePivotDeltaFlipEngine {
         return "$sign${formatCompact(abs(v))}"
     }
 
-    private fun formatPrice(v: Double): String = when {
-        abs(v) >= 100.0 -> String.format(Locale.US, "%,.2f", v)
-        abs(v) >= 1.0 -> String.format(Locale.US, "%.3f", v)
-        else -> String.format(Locale.US, "%.4f", v)
-    }
+    private fun formatPrice(v: Double): String =
+        if (abs(v) >= 1000.0) String.format(Locale.US, "%,.2f", v)
+        else String.format(Locale.US, "%.2f", v)
 }

@@ -146,6 +146,7 @@ enum class SignalsTab(val label: String) {
     SETUPS("Setups"),
     VWAP_PRO("VWAP Pro"),
     TV_SUITE("TV Suite"),
+    CPR_MOMENTUM("CPR + ATR"),
     LIQ_DELTA_HTF("Liq Delta HTF"),
     WHALE_FOOTPRINT("Whale / Delta"),
     OPTION_SCALPER("Option Scalper"),
@@ -153,7 +154,9 @@ enum class SignalsTab(val label: String) {
     SAVED("Saved"),
     HISTORY("Performance"),
     VOLATILITY("Volatility"),
-    ASTRO_EVENTS("Astro Alerts")
+    ASTRO_EVENTS("Astro Alerts"),
+    LION_STOCKS("Lion Stocks"),
+    SWING_SCANNERS("Swing Setups")
 }
 
 enum class HistorySubTab(val label: String) {
@@ -278,6 +281,10 @@ class SignalsViewModel @Inject constructor(
     private val _tvSuiteTab = MutableStateFlow(TvSuiteSignalsTabState())
     val tvSuiteTab: StateFlow<TvSuiteSignalsTabState> = _tvSuiteTab.asStateFlow()
     private var tvSuiteScanJob: kotlinx.coroutines.Job? = null
+
+    private val _cprTab = MutableStateFlow(CprMomentumTabState())
+    val cprTab: StateFlow<CprMomentumTabState> = _cprTab.asStateFlow()
+    private var cprScanJob: kotlinx.coroutines.Job? = null
 
     private val _filters = MutableStateFlow(SignalsFilterState())
     private val _historySubTab = MutableStateFlow(HistorySubTab.BACKTESTER)
@@ -960,7 +967,7 @@ class SignalsViewModel @Inject constructor(
             SignalsTab.ACTIVE -> active
             SignalsTab.QUANT_GROWTHVISTA -> quantGrowthvistaItems
             SignalsTab.SAVED -> saved
-            SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.OPTION_SCALPER, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS -> emptyList()
+            SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.OPTION_SCALPER, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS, SignalsTab.LION_STOCKS, SignalsTab.SWING_SCANNERS -> emptyList()
         }
         val preRsiSignals = source.filter { item ->
             val sig = item.signal
@@ -1381,6 +1388,9 @@ class SignalsViewModel @Inject constructor(
             SignalsTab.TV_SUITE -> {
                 if (_tvSuiteTab.value.items.isEmpty()) scanTvSuiteSetups()
             }
+            SignalsTab.CPR_MOMENTUM -> {
+                if (_cprTab.value.items.isEmpty()) scanCprMomentumSetups()
+            }
             SignalsTab.LIQ_DELTA_HTF -> {
                 syncTrackerThrottled()
                 if (uiState.value.liqDeltaTab.setups.isEmpty()) scanLiqDeltaSetups()
@@ -1401,12 +1411,10 @@ class SignalsViewModel @Inject constructor(
 
     fun setPatternSetupsSubTab(subTab: PatternSetupsSubTab) {
         _patternSubTab.value = subTab
-        syncTrackerThrottled()
     }
 
     fun setLiqDeltaSubTab(subTab: PatternSetupsSubTab) {
         _liqDeltaSubTab.value = subTab
-        syncTrackerThrottled()
     }
 
     fun setLiqDeltaMarketFilter(market: LiquidityProfilerMarket) {
@@ -1419,7 +1427,6 @@ class SignalsViewModel @Inject constructor(
 
     fun setWhaleFootprintSubTab(subTab: PatternSetupsSubTab) {
         _whaleSubTab.value = subTab
-        syncTrackerThrottled()
     }
 
     fun setWhaleFootprintFilter(filter: WhaleFootprintFilter) {
@@ -1428,7 +1435,6 @@ class SignalsViewModel @Inject constructor(
 
     fun setOptionScalperSubTab(subTab: PatternSetupsSubTab) {
         _optionScalperSubTab.value = subTab
-        syncTrackerThrottled()
     }
 
     fun setOptionScalperFilter(filter: OptionScalperFilter) {
@@ -1499,14 +1505,19 @@ class SignalsViewModel @Inject constructor(
                 "RELIANCE", "HDFCBANK", "TCS", "TATAMOTORS", "ICICIBANK", "INFY", "SBIN"
             )
             val priorityIndex = prioritySymbols.withIndex().associate { it.value to it.index }
+            val nowMs = System.currentTimeMillis()
+            val prevItemsByKey = _amdPocItems.value.associateBy { item ->
+                "${item.analysis.symbol}_${item.timeframe.name}_${item.analysis.direction?.name ?: "NONE"}"
+            }
             val eligible = allInstruments
                 .filter { inst ->
-                    AmdFrvpDeltaEngine.evaluateCompatibility(
-                        symbol = inst.symbol,
-                        segment = inst.segment,
-                        instrumentType = inst.type,
-                        availableInstruments = allInstruments
-                    ).directChartingWorks
+                    MarketClock.isExchangeOpenForSignals(inst.segment, nowMs, inst.type) &&
+                        AmdFrvpDeltaEngine.evaluateCompatibility(
+                            symbol = inst.symbol,
+                            segment = inst.segment,
+                            instrumentType = inst.type,
+                            availableInstruments = allInstruments
+                        ).directChartingWorks
                 }
                 .sortedWith(
                     compareBy<com.example.domain.model.Instrument> {
@@ -1515,21 +1526,23 @@ class SignalsViewModel @Inject constructor(
                 )
                 .take(24)
 
-            val prevArmedByKey = _amdPocItems.value.associate { item ->
-                "${item.analysis.symbol}_${item.timeframe.name}_${item.analysis.direction?.name ?: "NONE"}" to item.armedAtMillis
-            }
-            val nowMs = System.currentTimeMillis()
+            val prevArmedByKey = prevItemsByKey.mapValues { (_, item) -> item.armedAtMillis }
+            val openSymbols = eligible.map { it.symbol.uppercase(Locale.US) }.toSet()
             val scanned = withContext(Dispatchers.Default) {
-                eligible.mapNotNull { inst ->
+                val newlyScanned = eligible.mapNotNull { inst ->
                     if (forceHistoryFetch) {
                         runCatching { signalRepository.loadHistory(inst.symbol, tf, force = false) }
                     }
                     val fetched = signalRepository.getRecentCandles(inst.symbol, tf)
-                    val candles = if (fetched.size >= 24) {
+                    val isLiveIndian = inst.segment == MarketSegment.NSE ||
+                        inst.segment == MarketSegment.BSE ||
+                        inst.segment == MarketSegment.MCX
+                    val candles = if (fetched.size >= 24 || isLiveIndian) {
                         fetched
                     } else {
                         FallbackCandleSynthesizer.synthesize(inst.symbol, tf, inst, count = 90)
                     }
+                    if (candles.size < 24) return@mapNotNull null
                     val liveTrades = orderflowTapeRepository.tradesFor(inst.symbol).value
                     val analysis = AmdFrvpDeltaEngine.analyze(
                         symbol = inst.symbol,
@@ -1551,14 +1564,24 @@ class SignalsViewModel @Inject constructor(
                             armedAtMillis = prevArmedByKey[key] ?: nowMs
                         )
                     }
-                }.sortedWith(
+                }
+                // Preserve only previously armed items whose original arm time was inside a valid session.
+                val preservedClosed = _amdPocItems.value.filter { prev ->
+                    prev.timeframe == tf &&
+                        prev.analysis.symbol.uppercase(Locale.US) !in openSymbols &&
+                        !MarketClock.isExchangeOpenForSignals(prev.analysis.segment, nowMs, prev.analysis.instrumentType) &&
+                        MarketClock.isExchangeOpenForSignals(prev.analysis.segment, prev.armedAtMillis, prev.analysis.instrumentType)
+                }
+                (newlyScanned + preservedClosed).sortedWith(
                     compareBy<AmdPocSignalScanItem> { stageSortOrder(it.analysis.stage) }
                         .thenByDescending { it.analysis.convictionScore }
                         .thenBy { priorityIndex[it.analysis.symbol.uppercase()] ?: Int.MAX_VALUE }
                 )
             }
             _amdPocItems.value = scanned
-            _amdPocLastScannedLabel.value = "${MarketClock.formatIstShortTime(System.currentTimeMillis())} IST"
+            if (eligible.isNotEmpty()) {
+                _amdPocLastScannedLabel.value = "${MarketClock.formatIstShortTime(System.currentTimeMillis())} IST"
+            }
         } finally {
             _isScanningAmdPoc.value = false
         }
@@ -1800,7 +1823,10 @@ class SignalsViewModel @Inject constructor(
                 val rows = withContext(Dispatchers.Default) {
                     universe.map { inst ->
                         val rawCandles = signalRepository.getRecentCandles(inst.symbol, tf)
-                        val candles = if (rawCandles.size >= 24) rawCandles
+                        val isLiveIndian = inst.segment == MarketSegment.NSE ||
+                            inst.segment == MarketSegment.BSE ||
+                            inst.segment == MarketSegment.MCX
+                        val candles = if (rawCandles.size >= 24 || isLiveIndian) rawCandles
                         else FallbackCandleSynthesizer.synthesize(inst.symbol, tf, inst, count = 64)
                         val chain = chainsBySymbol[inst.symbol.uppercase(java.util.Locale.US)]
                         VrpVolatilityEngine.evaluateSymbolForScanner(
@@ -2024,8 +2050,7 @@ class SignalsViewModel @Inject constructor(
                 val nowMs = System.currentTimeMillis()
                 val allInstruments = signalRepository.instrumentsFlow.first()
                 val openTargets = allInstruments
-                    .filter { MarketClock.isExchangeOpenForSignals(it.segment, nowMs) }
-                    .ifEmpty { allInstruments }
+                    .filter { MarketClock.isExchangeOpenForSignals(it.segment, nowMs, it.type) }
                     .take(30)
                 val scanTimeframes = listOf(
                     Timeframe.M5,
@@ -2045,7 +2070,8 @@ class SignalsViewModel @Inject constructor(
                                     symbol = inst.symbol,
                                     segment = inst.segment,
                                     timeframe = tf,
-                                    nowMillis = nowMs
+                                    nowMillis = nowMs,
+                                    instrumentType = inst.type
                                 )
                             }
                         }
@@ -2075,8 +2101,7 @@ class SignalsViewModel @Inject constructor(
                 )
                 val priorityIdx = prioritySymbols.withIndex().associate { it.value to it.index }
                 val openTargets = allInstruments
-                    .filter { MarketClock.isExchangeOpenForSignals(it.segment, nowMs) }
-                    .ifEmpty { allInstruments }
+                    .filter { MarketClock.isExchangeOpenForSignals(it.segment, nowMs, it.type) }
                     .sortedWith(
                         compareBy<Instrument> { priorityIdx[it.symbol.uppercase(java.util.Locale.US)] ?: Int.MAX_VALUE }
                             .thenBy { it.symbol }
@@ -2101,14 +2126,17 @@ class SignalsViewModel @Inject constructor(
                                     symbol = inst.symbol,
                                     segment = inst.segment,
                                     timeframe = tf,
-                                    nowMillis = nowMs
+                                    nowMillis = nowMs,
+                                    instrumentType = inst.type
                                 )
                             }
                         }
                     }
                     runCatching { scheduledScanRunner.syncLiveTrackerNow(System.currentTimeMillis()) }
                 }
-                _liqDeltaLastScannedLabel.value = "${MarketClock.formatIstShortTime(System.currentTimeMillis())} IST"
+                if (openTargets.isNotEmpty()) {
+                    _liqDeltaLastScannedLabel.value = "${MarketClock.formatIstShortTime(System.currentTimeMillis())} IST"
+                }
             } finally {
                 _isScanningLiqDelta.value = false
             }
@@ -2132,8 +2160,7 @@ class SignalsViewModel @Inject constructor(
                 )
                 val priorityIdx = prioritySymbols.withIndex().associate { it.value to it.index }
                 val openTargets = allInstruments
-                    .filter { MarketClock.isExchangeOpenForSignals(it.segment, nowMs) }
-                    .ifEmpty { allInstruments }
+                    .filter { MarketClock.isExchangeOpenForSignals(it.segment, nowMs, it.type) }
                     .sortedWith(
                         compareBy<Instrument> { priorityIdx[it.symbol.uppercase(java.util.Locale.US)] ?: Int.MAX_VALUE }
                             .thenBy { it.symbol }
@@ -2158,14 +2185,17 @@ class SignalsViewModel @Inject constructor(
                                     symbol = inst.symbol,
                                     segment = inst.segment,
                                     timeframe = tf,
-                                    nowMillis = nowMs
+                                    nowMillis = nowMs,
+                                    instrumentType = inst.type
                                 )
                             }
                         }
                     }
                     runCatching { scheduledScanRunner.syncLiveTrackerNow(System.currentTimeMillis()) }
                 }
-                _whaleLastScannedLabel.value = "${MarketClock.formatIstShortTime(System.currentTimeMillis())} IST"
+                if (openTargets.isNotEmpty()) {
+                    _whaleLastScannedLabel.value = "${MarketClock.formatIstShortTime(System.currentTimeMillis())} IST"
+                }
             } finally {
                 _isScanningWhale.value = false
             }
@@ -2188,8 +2218,7 @@ class SignalsViewModel @Inject constructor(
                 )
                 val priorityIdx = prioritySymbols.withIndex().associate { it.value to it.index }
                 val openTargets = allInstruments
-                    .filter { MarketClock.isExchangeOpenForSignals(it.segment, nowMs) }
-                    .ifEmpty { allInstruments }
+                    .filter { MarketClock.isExchangeOpenForSignals(it.segment, nowMs, it.type) }
                     .sortedWith(
                         compareBy<Instrument> { priorityIdx[it.symbol.uppercase(java.util.Locale.US)] ?: Int.MAX_VALUE }
                             .thenBy { it.symbol }
@@ -2211,14 +2240,17 @@ class SignalsViewModel @Inject constructor(
                                     symbol = inst.symbol,
                                     segment = inst.segment,
                                     timeframe = tf,
-                                    nowMillis = nowMs
+                                    nowMillis = nowMs,
+                                    instrumentType = inst.type
                                 )
                             }
                         }
                     }
                     runCatching { scheduledScanRunner.syncLiveTrackerNow(System.currentTimeMillis()) }
                 }
-                _optionScalperLastScannedLabel.value = "${MarketClock.formatIstShortTime(System.currentTimeMillis())} IST"
+                if (openTargets.isNotEmpty()) {
+                    _optionScalperLastScannedLabel.value = "${MarketClock.formatIstShortTime(System.currentTimeMillis())} IST"
+                }
             } finally {
                 _isScanningOptionScalper.value = false
             }
@@ -2352,6 +2384,10 @@ class SignalsViewModel @Inject constructor(
         targetBars: Int
     ): List<com.example.domain.signal.Candle> {
         if (base.size >= targetBars) return base.takeLast(targetBars)
+        val isLiveIndian = instrument?.segment == MarketSegment.NSE ||
+            instrument?.segment == MarketSegment.BSE ||
+            instrument?.segment == MarketSegment.MCX
+        if (isLiveIndian) return base
         if (base.isEmpty()) {
             return FallbackCandleSynthesizer.synthesize(symbol, timeframe, instrument, count = targetBars)
         }
@@ -2683,9 +2719,13 @@ class SignalsViewModel @Inject constructor(
                 .getOrNull()
                 ?: com.example.domain.analysis.VwapBandsPreferences.DEFAULT
             val cfg = prefs.toEngineConfig()
+            val nowMs = System.currentTimeMillis()
             val allInstruments = runCatching { signalRepository.instrumentsFlow.first() }.getOrNull().orEmpty()
-            val (rows, candleSignals) = withContext(Dispatchers.Default) {
-                val byGroup = allInstruments.groupBy { VwapAssetGroup.fromSegment(it.segment, it.symbol) }
+            val (rows, candleSignals, scannedOpenCount) = withContext(Dispatchers.Default) {
+                val openInstruments = allInstruments.filter {
+                    MarketClock.isExchangeOpenForSignals(it.segment, nowMs, it.type)
+                }
+                val byGroup = openInstruments.groupBy { VwapAssetGroup.fromSegment(it.segment, it.symbol) }
                 val candidates = VwapAssetGroup.entries.flatMap { group ->
                     byGroup[group].orEmpty().take(15)
                 }.distinctBy { it.symbol.uppercase(Locale.US) }
@@ -2734,7 +2774,7 @@ class SignalsViewModel @Inject constructor(
                     }.thenByDescending { kotlin.math.abs(it.zScore) }
                         .thenBy { it.symbol }
                 )
-                sorted to candleMap.toMap()
+                Triple(sorted, candleMap.toMap(), candidates.size)
             }
             _vwapProTab.update {
                 it.copy(
@@ -2743,7 +2783,7 @@ class SignalsViewModel @Inject constructor(
                     candleSignalsBySymbol = candleSignals,
                     config = cfg,
                     showConfirmedCandles = prefs.showConfirmedCandles,
-                    lastScannedAtMillis = System.currentTimeMillis()
+                    lastScannedAtMillis = if (scannedOpenCount > 0) nowMs else it.lastScannedAtMillis
                 )
             }
         }
@@ -2761,7 +2801,7 @@ class SignalsViewModel @Inject constructor(
         val snapEntry = MultiAssetVwapBandsEngine.roundToTick(entry, tickSize)
         val snapSl = MultiAssetVwapBandsEngine.roundToTick(stopLoss, tickSize)
         val snapTarget = MultiAssetVwapBandsEngine.roundToTick(target, tickSize)
-        fun fmtPrice(v: Double): String = BigDecimal.valueOf(v).stripTrailingZeros().toPlainString()
+        fun fmtPrice(v: Double): String = String.format(Locale.US, "%.2f", v)
         return InstrumentDetailRoute(
             symbol = symbol,
             prefillSide = if (isLong) OrderSide.BUY.name else OrderSide.SELL.name,
@@ -2809,9 +2849,13 @@ class SignalsViewModel @Inject constructor(
         val tf = _tvSuiteTab.value.timeframe
         _tvSuiteTab.update { it.copy(isScanning = true) }
         tvSuiteScanJob = viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
             val allInstruments = runCatching { signalRepository.instrumentsFlow.first() }.getOrNull().orEmpty()
             val (scannedCount, sortedItems) = withContext(Dispatchers.Default) {
-                val byGroup = allInstruments.groupBy { VwapAssetGroup.fromSegment(it.segment, it.symbol) }
+                val openInstruments = allInstruments.filter {
+                    MarketClock.isExchangeOpenForSignals(it.segment, nowMs, it.type)
+                }
+                val byGroup = openInstruments.groupBy { VwapAssetGroup.fromSegment(it.segment, it.symbol) }
                 val candidates = VwapAssetGroup.entries.flatMap { group ->
                     byGroup[group].orEmpty().take(12)
                 }.distinctBy { it.symbol.uppercase(Locale.US) }
@@ -2835,7 +2879,7 @@ class SignalsViewModel @Inject constructor(
                     isScanning = false,
                     scannedInstrumentsCount = scannedCount,
                     items = sortedItems,
-                    lastScannedAtMillis = System.currentTimeMillis()
+                    lastScannedAtMillis = if (scannedCount > 0) nowMs else it.lastScannedAtMillis
                 )
             }
         }
@@ -2845,7 +2889,7 @@ class SignalsViewModel @Inject constructor(
         val snapEntry = MultiAssetVwapBandsEngine.roundToTick(item.entryPrice, item.tickSize)
         val snapSl = MultiAssetVwapBandsEngine.roundToTick(item.stopLoss, item.tickSize)
         val snapTarget = MultiAssetVwapBandsEngine.roundToTick(item.target1, item.tickSize)
-        fun fmtPrice(v: Double): String = BigDecimal.valueOf(v).stripTrailingZeros().toPlainString()
+        fun fmtPrice(v: Double): String = String.format(Locale.US, "%.2f", v)
         return InstrumentDetailRoute(
             symbol = item.symbol,
             prefillSide = if (item.isLong) OrderSide.BUY.name else OrderSide.SELL.name,
@@ -2855,6 +2899,100 @@ class SignalsViewModel @Inject constructor(
             prefillProduct = ProductType.INTRADAY.name,
             prefillValidity = ValidityType.DAY.name,
             prefillStrategyTag = "${item.source.shortLabel} (${item.grade})"
+        )
+    }
+
+    fun setCprTimeframe(timeframe: Timeframe) {
+        if (_cprTab.value.timeframe == timeframe) return
+        _cprTab.update { it.copy(timeframe = timeframe) }
+        scanCprMomentumSetups()
+    }
+
+    fun toggleCprOnlyNarrow() {
+        _cprTab.update { it.copy(config = it.config.copy(onlyNarrowCpr = !it.config.onlyNarrowCpr)) }
+        scanCprMomentumSetups()
+    }
+
+    fun toggleCprUseVwap() {
+        _cprTab.update { it.copy(config = it.config.copy(useVwapFilter = !it.config.useVwapFilter)) }
+        scanCprMomentumSetups()
+    }
+
+    fun toggleCprMoveBeTp1() {
+        _cprTab.update { it.copy(config = it.config.copy(moveBeAfterTp1 = !it.config.moveBeAfterTp1)) }
+        scanCprMomentumSetups()
+    }
+
+    fun toggleCprActiveOnly() {
+        _cprTab.update { it.copy(activeOnly = !it.activeOnly) }
+    }
+
+    fun setCprGroup(group: VwapAssetGroup?) {
+        _cprTab.update { it.copy(selectedGroup = group) }
+    }
+
+    fun scanCprMomentumSetups() {
+        cprScanJob?.cancel()
+        val snap = _cprTab.value
+        _cprTab.update { it.copy(isScanning = true) }
+        cprScanJob = viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val allInstruments = runCatching { signalRepository.instrumentsFlow.first() }.getOrNull().orEmpty()
+            val (scannedCount, sortedItems) = withContext(Dispatchers.Default) {
+                val openInstruments = allInstruments.filter {
+                    MarketClock.isExchangeOpenForSignals(it.segment, nowMs, it.type)
+                }
+                val byGroup = openInstruments.groupBy { VwapAssetGroup.fromSegment(it.segment, it.symbol) }
+                val candidates = VwapAssetGroup.entries.flatMap { group ->
+                    byGroup[group].orEmpty().take(12)
+                }.distinctBy { it.symbol.uppercase(Locale.US) }
+
+                val collected = mutableListOf<com.example.domain.analysis.CprScanItem>()
+                var scanned = 0
+                for (inst in candidates) {
+                    val bars = runCatching { signalRepository.getRecentCandles(inst.symbol, snap.timeframe) }
+                        .getOrNull().orEmpty()
+                    if (bars.size < 32) continue
+                    scanned++
+                    val item = runCatching {
+                        com.example.domain.analysis.CprMomentumAtrEngine.evaluateInstrument(
+                            instrument = inst,
+                            candles = bars,
+                            timeframe = snap.timeframe,
+                            baseConfig = snap.config,
+                            nowMs = nowMs
+                        )
+                    }.getOrNull()
+                    if (item != null) collected.add(item)
+                }
+                scanned to com.example.domain.analysis.CprMomentumAtrEngine.sortItems(collected)
+            }
+            _cprTab.update {
+                it.copy(
+                    isScanning = false,
+                    scannedInstrumentsCount = scannedCount,
+                    items = sortedItems,
+                    lastScannedAtMillis = if (scannedCount > 0) nowMs else it.lastScannedAtMillis
+                )
+            }
+        }
+    }
+
+    fun buildPrefilledOrderRouteForCpr(item: com.example.domain.analysis.CprScanItem): InstrumentDetailRoute {
+        val snapEntry = MultiAssetVwapBandsEngine.roundToTick(item.entryPrice, item.tickSize)
+        val snapSl = MultiAssetVwapBandsEngine.roundToTick(item.activeSl, item.tickSize)
+        val snapTarget = MultiAssetVwapBandsEngine.roundToTick(item.tp1, item.tickSize)
+        val isLong = item.activeDirection?.isLong ?: (item.spotPrice >= item.cpr.pivot)
+        fun fmtPrice(v: Double): String = String.format(Locale.US, "%.2f", v)
+        return InstrumentDetailRoute(
+            symbol = item.symbol,
+            prefillSide = if (isLong) OrderSide.BUY.name else OrderSide.SELL.name,
+            prefillEntry = fmtPrice(snapEntry),
+            prefillSl = fmtPrice(snapSl),
+            prefillTarget = fmtPrice(snapTarget),
+            prefillProduct = ProductType.INTRADAY.name,
+            prefillValidity = ValidityType.DAY.name,
+            prefillStrategyTag = "CPR + ATR (${if (isLong) "CE" else "PE"})"
         )
     }
 

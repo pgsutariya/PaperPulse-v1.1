@@ -16,6 +16,7 @@ import com.example.domain.engine.MarketClock
 import com.example.domain.engine.RiskMath
 import com.example.domain.model.CustomSquareOffConfig
 import com.example.domain.model.ExitReason
+import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.OrderSide
 import com.example.domain.model.OrderStatus
@@ -201,14 +202,23 @@ class ExecutionEngine private constructor(
             }
         }
 
-        // Tick-driven evaluation (O(1) fast-path skip for symbols with no pending orders or open positions)
+        // Tick-driven evaluation on unthrottled rawTicks (O(1) fast-path skip for symbols with no pending orders or open positions)
         appScope.launch(Dispatchers.IO) {
-            marketDataRepository.ticks.collect { tick ->
+            marketDataRepository.rawTicks.collect { tick ->
                 if (!database.isOpen) return@collect
                 if (ordersCacheReady && positionsCacheReady &&
                     tick.symbol !in activeOrderSymbols && tick.symbol !in openPositionSymbols
                 ) {
                     return@collect
+                }
+                val inst = instrumentDao.getBySymbol(tick.symbol)
+                val seg = inst?.segment
+                val type = inst?.type ?: InstrumentType.STOCK
+                if (seg != null) {
+                    val evalNow = if (tick.receiveTimeMillis > 0L) tick.receiveTimeMillis else tick.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    if (!marketDataRepository.getPriceFreshness(tick.symbol, seg, type, evalNow).isActionable) {
+                        return@collect
+                    }
                 }
                 try {
                     evaluateTick(tick.symbol, tick.ltp, tick.timestampMillis)
@@ -551,6 +561,7 @@ class ExecutionEngine private constructor(
             val remainingOpen = positionDao.getAllOnce()
             for (pos in remainingOpen) {
                 if (pos.segment !in tradeableSegments) continue
+                if (!marketDataRepository.getPriceFreshness(pos.symbol, pos.segment, pos.instrumentType, nowMillis).isActionable) continue
                 val instrument = instrumentDao.getBySymbol(pos.symbol) ?: continue
                 if (instrument.ltp <= BigDecimal.ZERO) continue
                 evaluatePositionRisk(pos, instrument, instrument.ltp, config, nowMillis)
@@ -560,6 +571,7 @@ class ExecutionEngine private constructor(
                 .filter { it.legRole == null || it.legRole == "ENTRY" }
             for (order in remainingPendingEntries) {
                 if (order.segment !in tradeableSegments) continue
+                if (!marketDataRepository.getPriceFreshness(order.symbol, order.segment, order.instrumentType, nowMillis).isActionable) continue
                 val instrument = instrumentDao.getBySymbol(order.symbol) ?: continue
                 if (instrument.ltp <= BigDecimal.ZERO) continue
                 tryFillPendingEntry(order, instrument, instrument.ltp, config, nowMillis)

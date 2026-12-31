@@ -1,13 +1,19 @@
 package com.example.data.signal
 
+import android.util.Log
 import com.example.data.local.CandleDao
 import com.example.data.local.toDomain
 import com.example.data.local.toEntity
 import com.example.domain.analysis.SessionCalendar
 import com.example.domain.model.Instrument
+import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.PriceTick
 import com.example.domain.signal.Candle
+import com.example.domain.signal.CandleValidation
+import com.example.domain.signal.MissingCandleRange
+import com.example.domain.signal.TickRejectionReason
+import com.example.domain.signal.TickValidationResult
 import com.example.domain.signal.Timeframe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,9 +24,11 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -63,9 +71,16 @@ class CandleAggregator @Inject constructor(
     private val lastCumVolume = ConcurrentHashMap<String, Long>()
     private val symbolLocks = ConcurrentHashMap<String, Any>()
     private val symbolSegments = ConcurrentHashMap<String, MarketSegment>()
+    private val symbolInstrumentTypes = ConcurrentHashMap<String, InstrumentType>()
+    private val symbolExchangeTokens = ConcurrentHashMap<String, String>()
+    private val rejectionCounter = AtomicLong(0L)
+    private val recentRejections = ConcurrentLinkedQueue<String>()
 
     private val _completedCandles = MutableSharedFlow<CompletedCandleEvent>(extraBufferCapacity = 256)
     val completedCandles: SharedFlow<CompletedCandleEvent> = _completedCandles.asSharedFlow()
+
+    val rejectedTickCount: Long get() = rejectionCounter.get()
+    fun recentRejectionLogs(): List<String> = recentRejections.toList()
 
     private data class PersistItem(
         val symbol: String,
@@ -84,14 +99,42 @@ class CandleAggregator @Inject constructor(
         symbolSegments[symbol] = segment
     }
 
+    /** Registers the instrument type so F&O/cash session cutoffs (e.g. closing auction 15:30-15:40) apply accurately. */
+    fun registerInstrumentType(symbol: String, type: InstrumentType) {
+        symbolInstrumentTypes[symbol] = type
+    }
+
+    /** Binds a symbol to a single canonical `(exchange, token)` source to prevent cross-token merges. */
+    fun registerExchangeToken(symbol: String, exchange: String, token: String) {
+        if (exchange.isNotBlank() && token.isNotBlank()) {
+            symbolExchangeTokens[symbol] = "${exchange.trim().uppercase(Locale.US)}:${token.trim()}"
+        }
+    }
+
     fun segmentOf(symbol: String): MarketSegment? = symbolSegments[symbol]
+
+    private fun recordRejection(reason: TickRejectionReason, detail: String) {
+        rejectionCounter.incrementAndGet()
+        val entry = "[$reason] $detail"
+        recentRejections.offer(entry)
+        while (recentRejections.size > MAX_REJECTION_LOGS) {
+            recentRejections.poll()
+        }
+        runCatching { Log.w(TAG, "Rejected tick $entry") }
+    }
 
     fun onTick(tick: PriceTick): List<CompletedCandleEvent> {
         val price = tick.ltp.toDouble()
-        if (price <= 0.0) return emptyList()
-        val ts = tick.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val ts = tick.timestampMillis
+        val actualExchTok = if (!tick.exchange.isNullOrBlank() && !tick.token.isNullOrBlank()) {
+            "${tick.exchange.trim().uppercase(Locale.US)}:${tick.token.trim()}"
+        } else {
+            null
+        }
+        val nowMillis = if (tick.receiveTimeMillis > 0L) tick.receiveTimeMillis else 0L
         val qty = tick.tradeQuantity
-        val volume = if (qty != null && qty >= 0.0) qty else computeVolumeDelta(tick.symbol, tick.volume)
+        val volumeKey = actualExchTok ?: tick.symbol
+        val volume = if (qty != null && qty >= 0.0) qty else computeVolumeDelta(volumeKey, tick.volume)
         val side = tick.buyerInitiated
         val signed = if (qty != null && side != null) (if (side) qty else -qty) else null
         return onTick(
@@ -99,7 +142,9 @@ class CandleAggregator @Inject constructor(
             price = price,
             volume = volume,
             timestampMillis = ts,
-            signedVolume = signed
+            signedVolume = signed,
+            actualExchangeToken = actualExchTok,
+            nowMillis = nowMillis
         )
     }
 
@@ -108,13 +153,34 @@ class CandleAggregator @Inject constructor(
         price: Double,
         volume: Double,
         timestampMillis: Long,
-        signedVolume: Double? = null
+        signedVolume: Double? = null,
+        actualExchangeToken: String? = null,
+        nowMillis: Long = 0L
     ): List<CompletedCandleEvent> {
-        if (price <= 0.0) return emptyList()
+        val segment = symbolSegments[symbol]
+        val instType = symbolInstrumentTypes[symbol] ?: InstrumentType.STOCK
+        val expectedExchTok = symbolExchangeTokens[symbol]
+        when (
+            val check = CandleValidation.validateTick(
+                symbol = symbol,
+                price = price,
+                exchangeTimestampMillis = timestampMillis,
+                segment = segment,
+                instrumentType = instType,
+                nowMillis = nowMillis,
+                expectedExchangeToken = expectedExchTok,
+                actualExchangeToken = actualExchangeToken
+            )
+        ) {
+            is TickValidationResult.Rejected -> {
+                recordRejection(check.reason, check.detail)
+                return emptyList()
+            }
+            TickValidationResult.Valid -> Unit
+        }
         val lock = symbolLocks.computeIfAbsent(symbol) { Any() }
         val completedEvents = mutableListOf<CompletedCandleEvent>()
-        val segment = symbolSegments[symbol]
-        val vol = volume.coerceAtLeast(0.0)
+        val vol = if (volume.isFinite()) volume.coerceAtLeast(0.0) else 0.0
 
         synchronized(lock) {
             val tfHistory = closedHistory.getOrPut(symbol) { mutableMapOf() }
@@ -178,7 +244,11 @@ class CandleAggregator @Inject constructor(
                         }
                     }
                     else -> {
-                        // Out-of-order stale tick; ignore safely
+                        // Out-of-order stale tick; ignore and log safely
+                        recordRejection(
+                            TickRejectionReason.OUT_OF_ORDER_TICK,
+                            "symbol=$symbol tf=$tf incomingBucket=$bucketStart < activeBucket=${existing.bucketStartMillis}"
+                        )
                     }
                 }
             }
@@ -240,38 +310,54 @@ class CandleAggregator @Inject constructor(
     }
 
     /**
-     * Replaces the closed history of one timeframe with real exchange candles (Binance klines /
-     * Angel One getCandleData). The bar that is still forming is kept out of the closed history.
+     * Merges real exchange candles (Binance klines / Angel One getCandleData) into the closed
+     * history without deleting previously stored valid candles. Deduplicates by aligned bucket
+     * timestamp, sorts ascending, and upserts only.
      */
     fun seedHistory(symbol: String, tf: Timeframe, candles: List<Candle>, nowMillis: Long = System.currentTimeMillis()) {
         if (candles.isEmpty()) return
         val lock = symbolLocks.computeIfAbsent(symbol) { Any() }
         val segment = symbolSegments[symbol]
         val currentBucket = SessionCalendar.bucketStart(tf, nowMillis, segment)
-        val sorted = candles
-            .filter { it.close > 0.0 && it.high >= it.low }
-            .sortedBy { it.timestamp.toEpochMilli() }
-            .distinctBy { it.timestamp.toEpochMilli() }
-        val closed = sorted.filter { it.timestamp.toEpochMilli() < currentBucket }.takeLast(MAX_BARS_PER_TF)
-        val forming = sorted.lastOrNull()?.takeIf { it.timestamp.toEpochMilli() >= currentBucket }
+        val valid = candles.mapNotNull { CandleValidation.normalizeCandle(it) }
+        val incomingClosed = valid.filter { SessionCalendar.bucketStart(tf, it.timestamp.toEpochMilli(), segment) < currentBucket }
+        val forming = valid
+            .filter { SessionCalendar.bucketStart(tf, it.timestamp.toEpochMilli(), segment) >= currentBucket }
+            .maxByOrNull { it.timestamp.toEpochMilli() }
+
+        val mergedClosed: List<Candle>
         synchronized(lock) {
             val tfHistory = closedHistory.getOrPut(symbol) { mutableMapOf() }
-            val queue = ArrayDeque<Candle>()
-            closed.forEach { queue.addLast(it) }
+            val existingClosed = tfHistory[tf]?.toList().orEmpty()
+            mergedClosed = CandleValidation.mergeCandlesPreservingValid(
+                existing = existingClosed,
+                incoming = incomingClosed,
+                tf = tf,
+                segment = segment,
+                maxBars = MAX_BARS_PER_TF,
+                preferIncoming = true
+            )
+            val queue = ArrayDeque<Candle>(mergedClosed.size)
+            mergedClosed.forEach { queue.addLast(it) }
             tfHistory[tf] = queue
             if (forming != null) {
+                val formingBucket = SessionCalendar.bucketStart(tf, forming.timestamp.toEpochMilli(), segment)
                 val tfActive = currentBars.getOrPut(symbol) { mutableMapOf() }
                 val active = tfActive[tf]
-                if (active == null || active.bucketStartMillis <= forming.timestamp.toEpochMilli()) {
+                if (active == null || active.bucketStartMillis < formingBucket) {
                     tfActive[tf] = MutableCandle(
-                        bucketStartMillis = forming.timestamp.toEpochMilli(),
+                        bucketStartMillis = formingBucket,
                         open = forming.open,
-                        high = max(forming.high, active?.high ?: forming.high),
-                        low = min(forming.low, active?.low ?: forming.low),
-                        close = active?.close ?: forming.close,
+                        high = forming.high,
+                        low = forming.low,
+                        close = forming.close,
                         volume = forming.volume,
                         delta = forming.delta
                     )
+                } else if (active.bucketStartMillis == formingBucket) {
+                    active.high = max(forming.high, active.high)
+                    active.low = min(forming.low, active.low)
+                    active.volume = max(forming.volume, active.volume)
                 }
             }
         }
@@ -279,10 +365,37 @@ class CandleAggregator @Inject constructor(
         val scope = appScope ?: return
         scope.launch(Dispatchers.IO) {
             runCatching {
-                dao.deleteFor(symbol, tf)
-                dao.upsertAll(closed.map { it.toEntity(symbol, tf) })
+                dao.upsertAll(mergedClosed.map { it.toEntity(symbol, tf) })
             }
         }
+    }
+
+    /** Merges backfilled historical candles into an existing series without deleting valid bars. */
+    fun mergeBackfilledCandles(
+        symbol: String,
+        tf: Timeframe,
+        candles: List<Candle>,
+        nowMillis: Long = System.currentTimeMillis()
+    ) = seedHistory(symbol, tf, candles, nowMillis)
+
+    /** Detects contiguous missing session-open buckets inside `[fromMillis, toMillis]`. */
+    fun detectMissingRanges(
+        symbol: String,
+        tf: Timeframe,
+        fromMillis: Long,
+        toMillis: Long
+    ): List<MissingCandleRange> {
+        val segment = symbolSegments[symbol]
+        val instType = symbolInstrumentTypes[symbol] ?: InstrumentType.STOCK
+        val existing = getCandles(symbol, includeInProgress = true)[tf].orEmpty()
+        return CandleValidation.detectMissingRanges(
+            existing = existing,
+            tf = tf,
+            segment = segment,
+            fromMillis = fromMillis,
+            toMillis = toMillis,
+            instrumentType = instType
+        )
     }
 
     fun hasRealHistory(symbol: String, tf: Timeframe): Boolean = realHistoryKeys.contains("$symbol|${tf.name}")
@@ -295,10 +408,12 @@ class CandleAggregator @Inject constructor(
 
     suspend fun warmUpFromDatabaseOrSeed(
         instruments: List<Instrument>,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        allowSyntheticForLiveSegments: Boolean = false
     ) {
         instruments.forEach { inst ->
             registerSegment(inst.symbol, inst.segment)
+            registerInstrumentType(inst.symbol, inst.type)
             val lock = symbolLocks.computeIfAbsent(inst.symbol) { Any() }
             val toPersist = mutableListOf<com.example.data.local.CandleEntity>()
             val dbLoaded = mutableMapOf<Timeframe, List<Candle>>()
@@ -308,10 +423,19 @@ class CandleAggregator @Inject constructor(
                 Timeframe.entries.forEach { tf ->
                     val rows = runCatching { dao.getRecent(inst.symbol, tf, MAX_BARS_PER_TF) }.getOrDefault(emptyList())
                     if (rows.isNotEmpty()) {
-                        dbLoaded[tf] = rows.sortedBy { it.timestampMillis }.map { it.toDomain() }
+                        dbLoaded[tf] = rows
+                            .map { it.toDomain() }
+                            .mapNotNull { CandleValidation.normalizeCandle(it) }
+                            .sortedBy { it.timestamp.toEpochMilli() }
+                            .distinctBy { it.timestamp.toEpochMilli() }
                     }
                 }
             }
+
+            val isLiveIndian = inst.segment == MarketSegment.NSE ||
+                inst.segment == MarketSegment.BSE ||
+                inst.segment == MarketSegment.MCX
+            val mayBootstrapSynthetic = allowSyntheticForLiveSegments || !isLiveIndian
 
             synchronized(lock) {
                 val tfHistory = closedHistory.getOrPut(inst.symbol) { mutableMapOf() }
@@ -321,7 +445,8 @@ class CandleAggregator @Inject constructor(
                     if (existingQueue.isEmpty() && fromDb.isNotEmpty()) {
                         fromDb.takeLast(MAX_BARS_PER_TF).forEach { existingQueue.addLast(it) }
                     }
-                    if (existingQueue.size < WARMUP_MIN_BARS) {
+                    // Never invent fake candles where no trade happened for live Indian segments.
+                    if (mayBootstrapSynthetic && existingQueue.size < WARMUP_MIN_BARS) {
                         val bootstrap = generateBootstrapCandles(inst, tf, nowMillis)
                         existingQueue.clear()
                         bootstrap.forEach { candle ->
@@ -479,6 +604,8 @@ class CandleAggregator @Inject constructor(
     }
 
     companion object {
+        private const val TAG = "CandleAggregator"
+        private const val MAX_REJECTION_LOGS = 64
         const val MAX_BARS_PER_TF = 500
         const val WARMUP_MIN_BARS = 60
         const val BOOTSTRAP_BARS = 260

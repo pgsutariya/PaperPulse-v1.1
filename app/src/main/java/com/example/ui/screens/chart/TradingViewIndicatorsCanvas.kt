@@ -804,7 +804,7 @@ private fun DrawScope.drawTvPill(
     drawText(m, topLeft = Offset(px + 4f, py + 2f), color = fgColor)
 }
 
-private fun DrawScope.drawTvLabel(
+internal fun DrawScope.drawTvLabel(
     tm: TextMeasurer,
     text: String,
     x: Float,

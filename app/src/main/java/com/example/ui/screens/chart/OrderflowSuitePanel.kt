@@ -82,7 +82,7 @@ enum class OrderflowTab(val label: String, val icon: ImageVector, val tag: Strin
 }
 
 private val IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
-private val BAR_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+private val BAR_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH)
 
 /**
  * Dedicated Orderflow Suite rendered strictly BELOW the chart surface (never as an overlay).

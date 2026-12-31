@@ -75,8 +75,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val AXIS_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
-private val AXIS_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM", Locale.US)
+private val AXIS_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH)
+private val AXIS_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
 
 private fun parseHexColorOr(hex: String?, fallback: Color): Color {
     if (hex.isNullOrBlank()) return fallback
@@ -85,12 +85,7 @@ private fun parseHexColorOr(hex: String?, fallback: Color): Color {
     }.getOrDefault(fallback)
 }
 
-private fun formatAxisPrice(price: Double): String = when {
-    abs(price) >= 10_000.0 -> String.format(Locale.US, "%.1f", price)
-    abs(price) >= 100.0 -> String.format(Locale.US, "%.2f", price)
-    abs(price) >= 1.0 -> String.format(Locale.US, "%.2f", price)
-    else -> String.format(Locale.US, "%.4f", price)
-}
+private fun formatAxisPrice(price: Double): String = String.format(Locale.US, "%.2f", price)
 
 private fun toHeikinAshi(src: List<Candle>): List<Candle> {
     if (src.isEmpty()) return src

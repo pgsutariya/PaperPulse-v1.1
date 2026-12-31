@@ -93,7 +93,7 @@ data class VolatilityDashboardUiState(
 )
 
 private val VOL_TIMEFRAMES = listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1, Timeframe.D1)
-private val VOL_TIME_FMT = DateTimeFormatter.ofPattern("dd MMM HH:mm").withZone(ZoneId.of("Asia/Kolkata"))
+private val VOL_TIME_FMT = DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm:ss", Locale.ENGLISH).withZone(ZoneId.of("Asia/Kolkata"))
 
 @Composable
 fun VolatilityDashboardTab(
@@ -944,8 +944,4 @@ private fun VolLegendDot(color: Color, label: String) {
     }
 }
 
-private fun fmtPrice(v: Double): String = when {
-    abs(v) >= 100.0 -> String.format(Locale.US, "%.1f", v)
-    abs(v) >= 1.0 -> String.format(Locale.US, "%.2f", v)
-    else -> String.format(Locale.US, "%.4f", v)
-}
+private fun fmtPrice(v: Double): String = String.format(Locale.US, "%.2f", v)

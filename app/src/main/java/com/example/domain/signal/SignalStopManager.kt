@@ -48,13 +48,14 @@ object SignalStopManager {
     private const val EPS = 1e-6
 
     private val IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
-    private val IST_TIME_SEC_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
-    private val IST_DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.US)
+    private val IST_TIME_SEC_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH)
+    private val IST_DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm:ss", Locale.ENGLISH)
 
     private data class MonotonicEntry(
         val entry: Double,
         val initialStop: Double,
         val isLong: Boolean,
+        val armedAtMillis: Long,
         val progress: SignalStopProgress
     )
 
@@ -101,15 +102,23 @@ object SignalStopManager {
         prevTriggeredAtMillis: Long? = null,
         prevBreakEvenAtMillis: Long? = null,
         prevT1ReachedAtMillis: Long? = null,
-        prevBestPrice: Double? = null
+        prevBestPrice: Double? = null,
+        armedAtMillis: Long = 0L,
+        minArmToTriggerGapMillis: Long = SignalTimingConfig.minArmToTriggerGapMillis,
+        canTrigger: Boolean = true
     ): SignalStopProgress {
         val baseStop = if (initialStop > 0.0) initialStop else currentStop
+        val sanitizedPrevTriggered = sanitizeTriggeredAt(prevTriggeredAtMillis, armedAtMillis)
         var result: SignalStopProgress? = null
         monotonicCache.compute(key) { _, existing ->
             val reusable = existing?.takeIf {
                 it.isLong == isLong &&
                     abs(it.entry - entry) <= EPS &&
-                    abs(it.initialStop - baseStop) <= EPS
+                    abs(it.initialStop - baseStop) <= EPS &&
+                    // Do not carry trigger/progress state across a re-arm with a new armed timestamp.
+                    (armedAtMillis <= 0L || it.armedAtMillis <= 0L || it.armedAtMillis == armedAtMillis) &&
+                    // Never reuse a cached trigger timestamp that is at or before the current arm time.
+                    (armedAtMillis <= 0L || it.progress.triggeredAtMillis == null || it.progress.triggeredAtMillis > armedAtMillis)
             }?.progress
 
             val mergedStop = if (reusable != null) {
@@ -123,7 +132,8 @@ object SignalStopManager {
                 isLong -> maxOf(prevBestPrice, reusable.bestPrice)
                 else -> minOf(prevBestPrice, reusable.bestPrice)
             }
-            val mergedTriggeredAt = earliestNonNull(prevTriggeredAtMillis, reusable?.triggeredAtMillis)
+            val cachedTriggered = sanitizeTriggeredAt(reusable?.triggeredAtMillis, armedAtMillis)
+            val mergedTriggeredAt = earliestNonNull(sanitizedPrevTriggered, cachedTriggered)
             val mergedBreakEvenAt = earliestNonNull(prevBreakEvenAtMillis, reusable?.breakEvenAtMillis)
             val mergedT1At = earliestNonNull(prevT1ReachedAtMillis, reusable?.t1ReachedAtMillis)
 
@@ -138,13 +148,17 @@ object SignalStopManager {
                 prevTriggeredAtMillis = mergedTriggeredAt,
                 prevBreakEvenAtMillis = mergedBreakEvenAt,
                 prevT1ReachedAtMillis = mergedT1At,
-                prevBestPrice = mergedBest
+                prevBestPrice = mergedBest,
+                armedAtMillis = armedAtMillis,
+                minArmToTriggerGapMillis = minArmToTriggerGapMillis,
+                canTrigger = canTrigger
             )
             result = computed
             MonotonicEntry(
                 entry = entry,
                 initialStop = baseStop,
                 isLong = isLong,
+                armedAtMillis = armedAtMillis,
                 progress = computed
             )
         }
@@ -159,11 +173,21 @@ object SignalStopManager {
             isLong = isLong,
             livePrice = livePrice,
             nowMillis = nowMillis,
-            prevTriggeredAtMillis = prevTriggeredAtMillis,
+            prevTriggeredAtMillis = sanitizedPrevTriggered,
             prevBreakEvenAtMillis = prevBreakEvenAtMillis,
             prevT1ReachedAtMillis = prevT1ReachedAtMillis,
-            prevBestPrice = prevBestPrice
+            prevBestPrice = prevBestPrice,
+            armedAtMillis = armedAtMillis,
+            minArmToTriggerGapMillis = minArmToTriggerGapMillis,
+            canTrigger = canTrigger
         )
+    }
+
+    /** Drops any persisted or cached trigger timestamp that is not strictly after [armedAtMillis]. */
+    private fun sanitizeTriggeredAt(triggeredAtMillis: Long?, armedAtMillis: Long): Long? {
+        if (triggeredAtMillis == null) return null
+        if (armedAtMillis > 0L && triggeredAtMillis <= armedAtMillis) return null
+        return triggeredAtMillis
     }
 
     private fun earliestNonNull(a: Long?, b: Long?): Long? = when {
@@ -175,6 +199,12 @@ object SignalStopManager {
     /**
      * Evaluates a live price update against a directional signal and returns the ratcheted stop
      * state (never loosening an already-improved stop).
+     *
+     * When [armedAtMillis] > 0:
+     * - Pre-arm or equal-to-arm ticks (`nowMillis <= armedAtMillis`) are ignored completely.
+     * - Any existing [prevTriggeredAtMillis] `<= armedAtMillis` is rejected as invalid/stale.
+     * - Price touches during the configurable minimum arm-to-trigger gap (default 30s, allowed
+     *   30–60s) are ignored; a fresh tick after the gap that still meets the condition triggers.
      */
     fun evaluateTick(
         entry: Double,
@@ -187,27 +217,37 @@ object SignalStopManager {
         prevTriggeredAtMillis: Long? = null,
         prevBreakEvenAtMillis: Long? = null,
         prevT1ReachedAtMillis: Long? = null,
-        prevBestPrice: Double? = null
+        prevBestPrice: Double? = null,
+        armedAtMillis: Long = 0L,
+        minArmToTriggerGapMillis: Long = SignalTimingConfig.minArmToTriggerGapMillis,
+        canTrigger: Boolean = true
     ): SignalStopProgress {
         val dir = if (isLong) 1.0 else -1.0
         val baseStop = if (initialStop > 0.0) initialStop else currentStop
         val risk = abs(entry - baseStop)
         val reward = dir * (target1 - entry)
 
-        var triggeredAt = prevTriggeredAtMillis
+        var triggeredAt = sanitizeTriggeredAt(prevTriggeredAtMillis, armedAtMillis)
         var breakEvenAt = prevBreakEvenAtMillis
         var t1ReachedAt = prevT1ReachedAtMillis
         var best = prevBestPrice
         var stop = currentStop
 
-        if (livePrice != null && livePrice > 0.0) {
+        val preArmTick = armedAtMillis > 0L && nowMillis <= armedAtMillis
+        val gapElapsed = SignalTimingConfig.isArmToTriggerGapElapsed(
+            armedAtMillis = armedAtMillis,
+            nowMillis = nowMillis,
+            gapMillis = minArmToTriggerGapMillis
+        )
+
+        if (!preArmTick && livePrice != null && livePrice > 0.0) {
             // Trigger as soon as price reaches or crosses entry (or starts within 0.25% of entry).
             val nearOrPastEntry = if (isLong) {
                 livePrice >= entry * (1.0 - 0.0025)
             } else {
                 livePrice <= entry * (1.0 + 0.0025)
             }
-            if (triggeredAt == null && nearOrPastEntry) {
+            if (triggeredAt == null && canTrigger && gapElapsed && nearOrPastEntry) {
                 triggeredAt = nowMillis
             }
 

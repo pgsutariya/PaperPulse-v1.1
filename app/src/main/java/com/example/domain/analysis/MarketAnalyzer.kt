@@ -76,7 +76,12 @@ data class ChartAnalysis(
     val tvTop5: TradingViewTop5Snapshot = TradingViewTop5Snapshot(),
     val sessionVp: SessionVolumeProfileSnapshot = SessionVolumeProfileSnapshot(),
     val tvFootprint: TradingViewFootprintSnapshot = TradingViewFootprintSnapshot(),
-    val refinedShorts: RefinedShortsSnapshot = RefinedShortsSnapshot()
+    val refinedShorts: RefinedShortsSnapshot = RefinedShortsSnapshot(),
+    val sixLiquidity: SixLiquidityMap = SixLiquidityMap(),
+    val smcPlaybook: SmcPlaybookSnapshot = SmcPlaybookSnapshot(),
+    val doublePoc: DoublePocBalanceSnapshot = DoublePocBalanceSnapshot(),
+    val multiTfVp: MultiTfProfileSnapshot = MultiTfProfileSnapshot(),
+    val cvdVwapTrap: CvdVwapTrapSnapshot = CvdVwapTrapSnapshot()
 ) {
     val lastClose: Double get() = candles.lastOrNull()?.close ?: 0.0
     val volumeAboveMa: Boolean
@@ -201,6 +206,14 @@ object MarketAnalyzer {
             segment = segment
         )
 
+        val smcSnapshot = SmcAnalyzer.analyze(candles, timeframe, segment)
+        val vwapSeries = AdvancedIndicators.vwapWithBands(candles, segment, resetEachSession = intraday)
+        val sixLiquidity = SmcPlaybookConfluenceEngine.computeSixLiquidity(candles, smcSnapshot)
+        val smcPlaybook = SmcPlaybookConfluenceEngine.computePlaybook(candles, smcSnapshot, refinedShorts, sixLiquidity)
+        val doublePoc = SmcPlaybookConfluenceEngine.computeDoublePoc(candles, tvFootprint)
+        val multiTfVp = SmcPlaybookConfluenceEngine.computeMultiTfProfile(candles, htfCandles, htf, timeframe)
+        val cvdVwapTrap = SmcPlaybookConfluenceEngine.computeCvdVwapTraps(candles, sessionCum, vwapSeries, tvFootprint)
+
         return ChartAnalysis(
             candles = candles,
             timeframe = timeframe,
@@ -210,7 +223,7 @@ object MarketAnalyzer {
             ema21 = ema21Series,
             ema50 = ema50Series,
             ema200 = TechnicalIndicators.ema(closes, 200),
-            vwap = AdvancedIndicators.vwapWithBands(candles, segment, resetEachSession = intraday),
+            vwap = vwapSeries,
             volumeMa20 = volMa,
             rsi14 = TechnicalIndicators.rsi(closes, 14),
             atr7 = TechnicalIndicators.atr(candles, 7),
@@ -224,7 +237,7 @@ object MarketAnalyzer {
             divergences = divergences.filter { it.toIndex >= candles.size - 150 },
             higherTimeframe = htf,
             htfCandles = htfCandles,
-            smc = SmcAnalyzer.analyze(candles, timeframe, segment),
+            smc = smcSnapshot,
             setups = setups,
             quant = QuantSnapshot(
                 zScore = z,
@@ -257,7 +270,12 @@ object MarketAnalyzer {
             tvTop5 = tvTop5,
             sessionVp = sessionVp,
             tvFootprint = tvFootprint,
-            refinedShorts = refinedShorts
+            refinedShorts = refinedShorts,
+            sixLiquidity = sixLiquidity,
+            smcPlaybook = smcPlaybook,
+            doublePoc = doublePoc,
+            multiTfVp = multiTfVp,
+            cvdVwapTrap = cvdVwapTrap
         )
     }
 

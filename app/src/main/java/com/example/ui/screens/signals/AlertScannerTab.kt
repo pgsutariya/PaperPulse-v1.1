@@ -64,7 +64,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val SCANNER_IST: ZoneId = ZoneId.of("Asia/Kolkata")
-private val ALERT_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM HH:mm:ss", Locale.US)
+private val ALERT_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm:ss", Locale.ENGLISH)
 
 private enum class ScannerSubView(val label: String) {
     SCANNER("Scanner & Rules"),

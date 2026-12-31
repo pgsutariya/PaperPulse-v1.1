@@ -76,12 +76,8 @@ private val UniBrightGreen = Color(0xFF00E676)
 private val UniBrightRed = Color(0xFFFF1744)
 
 private fun fmtUniPrice(v: Double?): String = v?.let {
-    when {
-        abs(it) >= 1000.0 -> String.format(Locale.US, "%,.2f", it)
-        abs(it) >= 1.0 -> String.format(Locale.US, "%.2f", it)
-        abs(it) >= 0.01 -> String.format(Locale.US, "%.4f", it)
-        else -> String.format(Locale.US, "%.5f", it)
-    }
+    if (abs(it) >= 1000.0) String.format(Locale.US, "%,.2f", it)
+    else String.format(Locale.US, "%.2f", it)
 } ?: "--"
 
 private fun fmtUniCurrency(sym: String, amount: Double): String =

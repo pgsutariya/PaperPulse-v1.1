@@ -1,6 +1,7 @@
 package com.example.domain.score
 
 import com.example.domain.analysis.SessionCalendar
+import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import java.time.LocalTime
 
@@ -167,6 +168,27 @@ data class SessionTimes(
 
         fun forSegment(segment: MarketSegment?): SessionTimes {
             val close = SessionCalendar.sessionClose(segment)
+            return SessionTimes(
+                close = close,
+                squareOff = close.minusMinutes(SQUARE_OFF_LEAD_MINUTES),
+                entryCutoffOnExpiry = close.minusMinutes(EXPIRY_ENTRY_LEAD_MINUTES)
+            )
+        }
+
+        /**
+         * Instrument-aware session deadlines derived from the central [SessionCalendar] signal
+         * close rules (NSE/BSE cash 15:30, equity F&O 15:45, expiring index deriv 15:30).
+         */
+        fun forInstrument(
+            segment: MarketSegment?,
+            instrumentType: InstrumentType = InstrumentType.STOCK,
+            isExpiringIndexDerivative: Boolean = false
+        ): SessionTimes {
+            val close = SessionCalendar.signalSessionClose(
+                segment = segment,
+                instrumentType = instrumentType,
+                isExpiringIndexDerivative = isExpiringIndexDerivative
+            )
             return SessionTimes(
                 close = close,
                 squareOff = close.minusMinutes(SQUARE_OFF_LEAD_MINUTES),

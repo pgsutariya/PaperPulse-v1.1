@@ -77,6 +77,8 @@ import com.example.ui.components.SignalLifecycleMath
 import com.example.ui.components.SignalLifecycleStatusPill
 import com.example.ui.components.SignalLifecycleTimingRow
 import com.example.ui.components.SignalProgressMath
+import com.example.ui.components.SignalSubTabBar
+import com.example.ui.components.SignalSubTabItem
 import com.example.ui.components.StopEntryTargetProgressSection
 import com.example.ui.screens.strategy.MicroSlViewModel
 import com.example.ui.theme.LocalTradingColors
@@ -128,63 +130,74 @@ fun MicroSlSignalsTab(
 
     val openTrades = remember(state.trades) { state.trades.filter { it.status == MicroSlTradeStatus.OPEN } }
     val closedTrades = remember(state.trades) { state.trades.filter { it.status == MicroSlTradeStatus.CLOSED } }
-
-    LazyColumn(
-        modifier = modifier.testTag("signals_micro_sl_tab"),
-        contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        headerContent()
-
-        // 5-section sub-navigation: Signals | Open | Tiers | Journal | Performance
-        item(key = "msl_sig_sections") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(sectionScroll),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MicroSlSignalsSection.entries.forEach { sec ->
-                    val badge = when (sec) {
-                        MicroSlSignalsSection.SIGNALS -> "4"
-                        MicroSlSignalsSection.OPEN -> "${openTrades.size}"
-                        MicroSlSignalsSection.TIERS -> "${MicroSlSetup.entries.size}"
-                        MicroSlSignalsSection.JOURNAL -> "${state.trades.size}"
-                        MicroSlSignalsSection.PERFORMANCE -> "${closedTrades.size}"
-                    }
-                    FilterChip(
-                        selected = section == sec,
-                        onClick = { section = sec },
-                        label = { Text("${sec.label} ($badge)", maxLines = 1) },
-                        modifier = Modifier.testTag("micro_sl_sig_sec_${sec.name.lowercase(Locale.US)}")
-                    )
-                }
+    val subTabItems = remember(openTrades.size, state.trades.size, closedTrades.size) {
+        MicroSlSignalsSection.entries.map { sec ->
+            val badge = when (sec) {
+                MicroSlSignalsSection.SIGNALS -> 4
+                MicroSlSignalsSection.OPEN -> openTrades.size
+                MicroSlSignalsSection.TIERS -> MicroSlSetup.entries.size
+                MicroSlSignalsSection.JOURNAL -> state.trades.size
+                MicroSlSignalsSection.PERFORMANCE -> closedTrades.size
             }
+            SignalSubTabItem(
+                key = sec.name,
+                label = sec.label,
+                count = badge,
+                testTag = "micro_sl_sig_sec_${sec.name.lowercase(Locale.US)}"
+            )
         }
+    }
 
-        // Shared quick sync bar across sections
-        item(key = "msl_sig_sync_bar") {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, colors.border)
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("NIFTY", "SENSEX").forEach { sym ->
-                                FilterChip(
-                                    selected = state.selectedSymbol == sym,
-                                    onClick = { viewModel.selectSymbol(sym) },
-                                    label = { Text(sym, fontWeight = FontWeight.SemiBold) }
-                                )
+    Column(modifier = modifier.fillMaxSize().testTag("signals_micro_sl_tab")) {
+        SignalSubTabBar(
+            items = subTabItems,
+            selectedIndex = section.ordinal,
+            onSelect = { idx -> section = MicroSlSignalsSection.entries[idx] },
+            modifier = Modifier.testTag("micro_sl_subtabs_bar")
+        )
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            headerContent()
+
+            // Shared quick sync bar across sections
+            item(key = "msl_sig_sync_bar") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, colors.border)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("NIFTY", "SENSEX", "BANKNIFTY", "RELIANCE", "CRUDEOIL", "GOLD", "USDINR", "BTCUSDT", "ETHUSDT").forEach { sym ->
+                                    val isShadow = sym != "NIFTY" && sym != "SENSEX"
+                                    FilterChip(
+                                        selected = state.selectedSymbol == sym,
+                                        onClick = { viewModel.selectSymbol(sym) },
+                                        label = {
+                                            Text(
+                                                if (isShadow) "$sym (S)" else sym,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("micro_sl_sym_${sym.lowercase(Locale.US)}")
+                                    )
+                                }
                             }
-                        }
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = MaterialTheme.colorScheme.primaryContainer
@@ -394,6 +407,7 @@ fun MicroSlSignalsTab(
                 }
             }
         }
+    }
     }
 }
 

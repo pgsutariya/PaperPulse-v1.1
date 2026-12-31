@@ -450,6 +450,7 @@ fun TradeOnChartDock(
     pendingOrders: List<Order> = emptyList(),
     onCancelPendingOrder: ((String) -> Unit)? = null,
     onToggleDirectTapTrade: (() -> Unit)? = null,
+    priceFreshness: com.example.data.cache.PriceFreshness = com.example.data.cache.PriceFreshness.LIVE,
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
@@ -756,7 +757,32 @@ fun TradeOnChartDock(
                 )
             }
 
-            // Row 3: 1-Tap BUY / SELL execution buttons
+            // Row 3: 1-Tap BUY / SELL execution buttons (with STALE/CLOSED indicator when non-live)
+            if (priceFreshness != com.example.data.cache.PriceFreshness.LIVE) {
+                val badgeColor = if (priceFreshness == com.example.data.cache.PriceFreshness.STALE) {
+                    tradingColors.amber
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = badgeColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("trade_on_chart_freshness_badge")
+                ) {
+                    Text(
+                        text = if (priceFreshness == com.example.data.cache.PriceFreshness.STALE) {
+                            "STALE PRICE — Waiting for live tick (orders/triggers paused)"
+                        } else {
+                            "MARKET CLOSED — Showing last traded price"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = badgeColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
             val priceTag = when {
                 state.orderType == OrderType.LIMIT && state.draftLimitPrice != null ->
                     "@ ${String.format(Locale.US, "%.2f", state.draftLimitPrice)}"

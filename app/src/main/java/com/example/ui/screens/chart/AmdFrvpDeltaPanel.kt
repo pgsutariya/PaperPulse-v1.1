@@ -63,11 +63,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private fun fmtAmdPrice(v: Double?): String = v?.let {
-    when {
-        abs(it) >= 1000 -> String.format(Locale.US, "%,.2f", it)
-        abs(it) >= 1 -> String.format(Locale.US, "%.2f", it)
-        else -> String.format(Locale.US, "%.4f", it)
-    }
+    if (abs(it) >= 1000) String.format(Locale.US, "%,.2f", it)
+    else String.format(Locale.US, "%.2f", it)
 } ?: "--"
 
 private fun fmtAmdVol(v: Double): String = when {

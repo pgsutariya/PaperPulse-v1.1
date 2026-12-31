@@ -112,7 +112,7 @@ object HeroZeroPlanner {
     const val T1_FRACTION = 0.45
     const val T2_FRACTION = 0.75
 
-    private val TIME_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+    private val TIME_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH)
 
     /** Determines the active expiry-day time window for [segment] at [nowMillis]. */
     fun windowFor(

@@ -168,15 +168,18 @@ import com.example.domain.hub.ToolDestination
 import com.example.ui.navigation.BrokerRouterRoute
 import com.example.ui.navigation.NseEodDeskRoute
 import com.example.ui.navigation.OptionsClubRoute
+import com.example.ui.navigation.ResearchScreenerRoute
 import com.example.ui.navigation.StudyHubRoute
 import com.example.ui.navigation.ToolHubRoute
 import com.example.ui.screens.hub.OptionsClubScreen
 import com.example.ui.screens.hub.StudyHubScreen
 import com.example.ui.screens.hub.ToolHubScreen
 import com.example.ui.screens.market.NseEodDeskScreen
+import com.example.ui.screens.screener.ResearchScreenerScreen
 import com.example.ui.screens.settings.BrokerRouterScreen
 import androidx.navigation.toRoute
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.School
 import com.example.ui.navigation.WatchlistRoute
 import com.example.ui.screens.chart.ChartScreen
@@ -1244,6 +1247,11 @@ fun PaperPulseApp(
                             }
                         )
                     }
+                    composable<ResearchScreenerRoute> {
+                        ResearchScreenerScreen(
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
                     composable<GlobalInstrumentDetailRoute> {
                         GlobalInstrumentDetailScreen(
                             onBack = { navController.popBackStack() },
@@ -1401,6 +1409,9 @@ fun PaperPulseApp(
                             },
                             onOpenFeedSettings = {
                                 navController.navigate(FeedSettingsRoute)
+                            },
+                            onOpenResearchScreener = {
+                                navController.navigate(ResearchScreenerRoute)
                             },
                             onShowMessage = { msg ->
                                 coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
@@ -1649,6 +1660,10 @@ fun PaperPulseApp(
                     showTopOverflowSheet = false
                     navController.navigate(MarketPulseRoute(initialTab = 0))
                 },
+                onOpenResearchScreener = {
+                    showTopOverflowSheet = false
+                    navController.navigate(ResearchScreenerRoute)
+                },
                 onOpenQuantDesk = {
                     showTopOverflowSheet = false
                     navController.navigate(QuantDeskRoute(initialTab = 0, symbol = activeSymbol))
@@ -1745,6 +1760,7 @@ private fun CategorizedToolsOverflowSheet(
     onOpenDataDash: () -> Unit,
     onOpenOptionChain: () -> Unit,
     onOpenMarketPulse: () -> Unit,
+    onOpenResearchScreener: () -> Unit,
     onOpenQuantDesk: () -> Unit,
     onOpenStrategyWorkbench: () -> Unit,
     onOpenCoaches: () -> Unit,
@@ -1833,6 +1849,13 @@ private fun CategorizedToolsOverflowSheet(
                 subtitle = "Global indices, FII/DII institutional flow & breadth",
                 icon = Icons.Rounded.Insights,
                 onClick = onOpenMarketPulse
+            )
+            OverflowToolRow(
+                title = "Screener (Research Only)",
+                subtitle = "AMFI cap-tier fundamentals, safe/strict dividend presets & CSV import",
+                icon = Icons.Rounded.FilterList,
+                onClick = onOpenResearchScreener,
+                testTag = "menu_research_screener"
             )
 
             HorizontalDivider()

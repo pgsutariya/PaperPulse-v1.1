@@ -188,7 +188,7 @@ fun computeInstrumentJournalPerformance(
     )
 }
 
-private val PERF_IST_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM • hh:mm a", Locale.US)
+private val PERF_IST_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm:ss", Locale.ENGLISH)
 
 private fun fmtCurrency(amount: BigDecimal, isUsd: Boolean, signed: Boolean = false): String {
     val sym = if (isUsd) "$" else "₹"

@@ -709,8 +709,8 @@ class JournalViewModel @Inject constructor(
     )
 
     companion object {
-        private val shortDayFormatter = DateTimeFormatter.ofPattern("dd MMM", Locale.US)
-        private val fullDayFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.US)
+        private val shortDayFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
+        private val fullDayFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
         private val monthYearFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
 
         fun buildMonthlyCalendarHeatmap(

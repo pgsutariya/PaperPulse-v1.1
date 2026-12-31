@@ -1,12 +1,14 @@
 package com.example.domain.analysis
 
+import com.example.domain.model.InstrumentType
 import com.example.domain.model.MarketSegment
 import com.example.domain.signal.Candle
 import com.example.domain.signal.Timeframe
 import java.time.DayOfWeek
-import java.time.Instant
-import java.time.LocalTime
 import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.temporal.TemporalAdjusters
@@ -75,9 +77,45 @@ object SessionCalendar {
         else -> IST
     }
 
+    /**
+     * Single source of truth for NSE/BSE exchange holidays (2026–2027).
+     * Shared with [com.example.domain.options.IndexContractRegistry].
+     */
+    val NSE_BSE_HOLIDAYS_2026_2027: Set<LocalDate> = setOf(
+        LocalDate.of(2026, 1, 26),
+        LocalDate.of(2026, 3, 3),
+        LocalDate.of(2026, 3, 26),
+        LocalDate.of(2026, 3, 31),
+        LocalDate.of(2026, 4, 3),
+        LocalDate.of(2026, 4, 14),
+        LocalDate.of(2026, 5, 1),
+        LocalDate.of(2026, 5, 28),
+        LocalDate.of(2026, 6, 26),
+        LocalDate.of(2026, 9, 14),
+        LocalDate.of(2026, 10, 2),
+        LocalDate.of(2026, 10, 20),
+        LocalDate.of(2026, 11, 10),
+        LocalDate.of(2026, 11, 24),
+        LocalDate.of(2026, 12, 25),
+        LocalDate.of(2027, 1, 26)
+    )
+
+    /**
+     * Single central config for NSE/BSE continuous signal-session hours effective 7 Dec 2026
+     * (per SEBI / NSE / BSE circulars). MCX and all other markets remain unchanged.
+     */
+    val INDIA_SIGNAL_OPEN: LocalTime = LocalTime.of(9, 15)
+    val INDIA_CASH_SIGNAL_CLOSE: LocalTime = LocalTime.of(15, 30)
+    val INDIA_EQUITY_FO_SIGNAL_CLOSE: LocalTime = LocalTime.of(15, 45)
+    val INDIA_EXPIRING_INDEX_DERIV_CLOSE: LocalTime = LocalTime.of(15, 30)
+    val INDIA_CAS_START: LocalTime = LocalTime.of(15, 30)
+    val INDIA_CAS_END: LocalTime = LocalTime.of(15, 40)
+    val INDIA_POST_CLOSE_SESSION_START: LocalTime = LocalTime.of(15, 50)
+    val INDIA_POST_CLOSE_SESSION_END: LocalTime = LocalTime.of(16, 0)
+
     /** Session open, expressed in [zoneFor] of the same segment. */
     fun sessionOpen(segment: MarketSegment?): LocalTime = when (segment) {
-        MarketSegment.NSE, MarketSegment.BSE -> LocalTime.of(9, 15)
+        MarketSegment.NSE, MarketSegment.BSE -> INDIA_SIGNAL_OPEN
         MarketSegment.MCX -> LocalTime.of(9, 0)
         MarketSegment.US_STOCK -> LocalTime.of(9, 30)
         else -> LocalTime.MIDNIGHT
@@ -85,10 +123,121 @@ object SessionCalendar {
 
     /** Session close, expressed in [zoneFor] of the same segment. */
     fun sessionClose(segment: MarketSegment?): LocalTime = when (segment) {
-        MarketSegment.NSE, MarketSegment.BSE -> LocalTime.of(15, 30)
+        MarketSegment.NSE, MarketSegment.BSE -> INDIA_CASH_SIGNAL_CLOSE
         MarketSegment.MCX -> LocalTime.of(23, 30)
         MarketSegment.US_STOCK -> LocalTime.of(16, 0)
         else -> LocalTime.of(23, 59, 59)
+    }
+
+    /**
+     * True if [date] is a weekday trading day (and not in [NSE_BSE_HOLIDAYS_2026_2027] for NSE/BSE).
+     */
+    fun isTradingDay(
+        date: LocalDate,
+        segment: MarketSegment?,
+        holidays: Set<LocalDate> = NSE_BSE_HOLIDAYS_2026_2027
+    ): Boolean {
+        if (segment == null || segment == MarketSegment.CRYPTO) return true
+        val dow = date.dayOfWeek
+        if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) return false
+        return if (segment == MarketSegment.NSE || segment == MarketSegment.BSE) {
+            date !in holidays
+        } else {
+            true
+        }
+    }
+
+    /**
+     * Exclusive signal-session close time for [segment] / [instrumentType].
+     *
+     * Effective 7 Dec 2026 on NSE/BSE:
+     * - Cash / index spot (`STOCK`): 15:30 IST (excludes CAS 15:30–15:40 and post-close 15:50–16:00).
+     * - Equity F&O (`FUTURES` / `OPTIONS`, non-expiring index derivative): 15:45 IST.
+     * - Expiring index derivatives (`isExpiringIndexDerivative = true`): 15:30 IST.
+     *
+     * MCX, US_STOCK, FOREX, and CRYPTO are unchanged.
+     */
+    fun signalSessionClose(
+        segment: MarketSegment?,
+        instrumentType: InstrumentType = InstrumentType.STOCK,
+        isExpiringIndexDerivative: Boolean = false
+    ): LocalTime = when (segment) {
+        MarketSegment.NSE, MarketSegment.BSE -> when {
+            isExpiringIndexDerivative -> INDIA_EXPIRING_INDEX_DERIV_CLOSE
+            instrumentType == InstrumentType.FUTURES || instrumentType == InstrumentType.OPTIONS ->
+                INDIA_EQUITY_FO_SIGNAL_CLOSE
+            else -> INDIA_CASH_SIGNAL_CLOSE
+        }
+        else -> sessionClose(segment)
+    }
+
+    /** True during NSE/BSE Closing Auction Session (15:30–15:40 IST) on trading days. */
+    fun isClosingAuctionWindow(
+        timestampMillis: Long,
+        segment: MarketSegment?
+    ): Boolean {
+        if (segment != MarketSegment.NSE && segment != MarketSegment.BSE) return false
+        val ist = Instant.ofEpochMilli(timestampMillis).atZone(IST)
+        if (!isTradingDay(ist.toLocalDate(), segment)) return false
+        val t = ist.toLocalTime()
+        return !t.isBefore(INDIA_CAS_START) && t.isBefore(INDIA_CAS_END)
+    }
+
+    /**
+     * Single gate for whether a signal may be armed or triggered at market-data timestamp
+     * [timestampMillis].
+     *
+     * - NSE / BSE: weekdays, non-holidays only.
+     *   - Cash (`STOCK` / spot): 09:15 <= t < 15:30 IST (CAS 15:30–15:40 & post-close 15:50–16:00 blocked).
+     *   - Equity F&O (`FUTURES` / `OPTIONS`, not expiring index deriv): 09:15 <= t < 15:45 IST.
+     *   - Expiring index derivative: 09:15 <= t < 15:30 IST.
+     * - MCX: unchanged (weekdays 09:00–23:30 IST inclusive).
+     * - US_STOCK: unchanged (weekdays 09:30–16:00 ET inclusive).
+     * - FOREX: unchanged (Sun 17:00 ET – Fri 17:00 ET).
+     * - CRYPTO: unchanged (24/7).
+     */
+    fun isOpenForSignals(
+        segment: MarketSegment?,
+        timestampMillis: Long,
+        instrumentType: InstrumentType = InstrumentType.STOCK,
+        isExpiringIndexDerivative: Boolean = false
+    ): Boolean {
+        if (segment == null || segment == MarketSegment.CRYPTO) return true
+        return when (segment) {
+            MarketSegment.NSE, MarketSegment.BSE -> {
+                val ist = Instant.ofEpochMilli(timestampMillis).atZone(IST)
+                if (!isTradingDay(ist.toLocalDate(), segment)) return false
+                val t = ist.toLocalTime()
+                val close = signalSessionClose(segment, instrumentType, isExpiringIndexDerivative)
+                !t.isBefore(INDIA_SIGNAL_OPEN) && t.isBefore(close)
+            }
+            MarketSegment.MCX -> {
+                val ist = Instant.ofEpochMilli(timestampMillis).atZone(IST)
+                val t = ist.toLocalTime()
+                isTradingDay(ist.toLocalDate(), segment) &&
+                    !t.isBefore(sessionOpen(segment)) &&
+                    !t.isAfter(sessionClose(segment))
+            }
+            MarketSegment.US_STOCK -> {
+                val ny = Instant.ofEpochMilli(timestampMillis).atZone(NEW_YORK)
+                val t = ny.toLocalTime()
+                isTradingDay(ny.toLocalDate(), segment) &&
+                    !t.isBefore(sessionOpen(segment)) &&
+                    !t.isAfter(sessionClose(segment))
+            }
+            MarketSegment.FOREX -> {
+                val ny = Instant.ofEpochMilli(timestampMillis).atZone(NEW_YORK)
+                val t = ny.toLocalTime()
+                val fxBoundary = LocalTime.of(17, 0)
+                when (ny.dayOfWeek) {
+                    DayOfWeek.SATURDAY -> false
+                    DayOfWeek.SUNDAY -> !t.isBefore(fxBoundary)
+                    DayOfWeek.FRIDAY -> t.isBefore(fxBoundary)
+                    else -> true
+                }
+            }
+            MarketSegment.CRYPTO -> true
+        }
     }
 
     /**
