@@ -147,6 +147,7 @@ enum class SignalsTab(val label: String) {
     VWAP_PRO("VWAP Pro"),
     TV_SUITE("TV Suite"),
     CPR_MOMENTUM("CPR + ATR"),
+    MMC("MMC"),
     LIQ_DELTA_HTF("Liq Delta HTF"),
     WHALE_FOOTPRINT("Whale / Delta"),
     OPTION_SCALPER("Option Scalper"),
@@ -161,6 +162,7 @@ enum class SignalsTab(val label: String) {
 
 enum class HistorySubTab(val label: String) {
     BACKTESTER("Backtester"),
+    OPEN_TIER_JOURNAL("Open · Tiers · Journal"),
     BY_INSTRUMENT("By Instrument"),
     SIGNAL_LOG("Signal Log")
 }
@@ -189,6 +191,7 @@ data class SignalsUiState(
     val rsiFilterConfig: RsiScannerFilterConfig = RsiScannerFilterConfig(),
     val rsiFilteredOutCount: Int = 0,
     val items: List<SignalUiItem> = emptyList(),
+    val openJournalSignals: List<SignalUiItem> = emptyList(),
     val historyRecords: List<SignalRecord> = emptyList(),
     val instrumentPerformance: List<InstrumentSignalPerformance> = emptyList(),
     val accuracyStats: SignalAccuracyStats = SignalAccuracyStats(),
@@ -285,6 +288,10 @@ class SignalsViewModel @Inject constructor(
     private val _cprTab = MutableStateFlow(CprMomentumTabState())
     val cprTab: StateFlow<CprMomentumTabState> = _cprTab.asStateFlow()
     private var cprScanJob: kotlinx.coroutines.Job? = null
+
+    private val _mmcTab = MutableStateFlow(MmcTabState())
+    val mmcTab: StateFlow<MmcTabState> = _mmcTab.asStateFlow()
+    private var mmcScanJob: kotlinx.coroutines.Job? = null
 
     private val _filters = MutableStateFlow(SignalsFilterState())
     private val _historySubTab = MutableStateFlow(HistorySubTab.BACKTESTER)
@@ -967,7 +974,7 @@ class SignalsViewModel @Inject constructor(
             SignalsTab.ACTIVE -> active
             SignalsTab.QUANT_GROWTHVISTA -> quantGrowthvistaItems
             SignalsTab.SAVED -> saved
-            SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.OPTION_SCALPER, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS, SignalsTab.LION_STOCKS, SignalsTab.SWING_SCANNERS -> emptyList()
+            SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.MMC, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.OPTION_SCALPER, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS, SignalsTab.LION_STOCKS, SignalsTab.SWING_SCANNERS -> emptyList()
         }
         val preRsiSignals = source.filter { item ->
             val sig = item.signal
@@ -1309,6 +1316,7 @@ class SignalsViewModel @Inject constructor(
             rsiFilterConfig = rsiCfg,
             rsiFilteredOutCount = rsiFilteredOutCount,
             items = filteredSignals,
+            openJournalSignals = if (isHistoryTab) active else emptyList(),
             historyRecords = filteredRecords,
             instrumentPerformance = instPerf,
             accuracyStats = filteredAccuracy,
@@ -1390,6 +1398,9 @@ class SignalsViewModel @Inject constructor(
             }
             SignalsTab.CPR_MOMENTUM -> {
                 if (_cprTab.value.items.isEmpty()) scanCprMomentumSetups()
+            }
+            SignalsTab.MMC -> {
+                if (_mmcTab.value.items.isEmpty()) scanMmcSetups()
             }
             SignalsTab.LIQ_DELTA_HTF -> {
                 syncTrackerThrottled()
@@ -2993,6 +3004,101 @@ class SignalsViewModel @Inject constructor(
             prefillProduct = ProductType.INTRADAY.name,
             prefillValidity = ValidityType.DAY.name,
             prefillStrategyTag = "CPR + ATR (${if (isLong) "CE" else "PE"})"
+        )
+    }
+
+    fun setMmcMode(mode: com.example.domain.analysis.MmcTradingMode) {
+        if (_mmcTab.value.mode == mode) return
+        _mmcTab.update { it.copy(mode = mode) }
+        scanMmcSetups()
+    }
+
+    fun setMmcGroup(group: VwapAssetGroup?) {
+        _mmcTab.update { it.copy(selectedGroup = group) }
+    }
+
+    fun toggleMmcTriggeredOnly() {
+        _mmcTab.update { it.copy(triggeredOnly = !it.triggeredOnly) }
+    }
+
+    fun toggleMmcGapismOnly() {
+        _mmcTab.update { it.copy(gapismOnly = !it.gapismOnly) }
+    }
+
+    fun toggleMmcActiveWindowOnly() {
+        _mmcTab.update { it.copy(activeWindowOnly = !it.activeWindowOnly) }
+    }
+
+    fun scanMmcSetups() {
+        mmcScanJob?.cancel()
+        val snap = _mmcTab.value
+        _mmcTab.update { it.copy(isScanning = true) }
+        mmcScanJob = viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val allInstruments = runCatching { signalRepository.instrumentsFlow.first() }.getOrNull().orEmpty()
+            val (scannedCount, sortedItems) = withContext(Dispatchers.Default) {
+                val openInstruments = allInstruments.filter {
+                    MarketClock.isExchangeOpenForSignals(it.segment, nowMs, it.type)
+                }
+                val byGroup = openInstruments.groupBy { VwapAssetGroup.fromSegment(it.segment, it.symbol) }
+                val candidates = VwapAssetGroup.entries.flatMap { group ->
+                    byGroup[group].orEmpty().take(12)
+                }.distinctBy { it.symbol.uppercase(Locale.US) }
+
+                val tf = snap.mode.defaultTimeframe
+                val collected = mutableListOf<com.example.domain.analysis.MmcScanItem>()
+                var scanned = 0
+                for (inst in candidates) {
+                    val bars = runCatching { signalRepository.getRecentCandles(inst.symbol, tf) }
+                        .getOrNull().orEmpty()
+                    if (bars.size < 25) continue
+                    scanned++
+                    val item = runCatching {
+                        com.example.domain.analysis.MmcFrameworkEngine.evaluateInstrument(
+                            instrument = inst,
+                            candles = bars,
+                            timeframe = tf,
+                            mode = snap.mode,
+                            nowMs = nowMs
+                        )
+                    }.getOrNull()
+                    if (item != null) collected.add(item)
+                }
+                scanned to com.example.domain.analysis.MmcFrameworkEngine.sortItems(collected)
+            }
+            _mmcTab.update {
+                it.copy(
+                    isScanning = false,
+                    scannedInstrumentsCount = scannedCount,
+                    items = sortedItems,
+                    lastScannedAtMillis = if (scannedCount > 0) nowMs else it.lastScannedAtMillis
+                )
+            }
+            if (sortedItems.isNotEmpty()) {
+                runCatching { autoPaperTradeCoordinator.autoExecuteMmcItems(sortedItems, nowMs) }
+            }
+        }
+    }
+
+    fun buildPrefilledOrderRouteForMmc(item: com.example.domain.analysis.MmcScanItem): InstrumentDetailRoute {
+        val snapEntry = MultiAssetVwapBandsEngine.roundToTick(item.entryPrice, item.tickSize)
+        val snapSl = MultiAssetVwapBandsEngine.roundToTick(item.hardSl, item.tickSize)
+        val snapTarget = MultiAssetVwapBandsEngine.roundToTick(item.targetPrice, item.tickSize)
+        val isLong = item.activeDirection?.isLong ?: (item.entryPrice >= item.hardSl)
+        fun fmtPrice(v: Double): String = String.format(Locale.US, "%.2f", v)
+        return InstrumentDetailRoute(
+            symbol = item.symbol,
+            prefillSide = if (isLong) OrderSide.BUY.name else OrderSide.SELL.name,
+            prefillEntry = fmtPrice(snapEntry),
+            prefillSl = fmtPrice(snapSl),
+            prefillTarget = fmtPrice(snapTarget),
+            prefillProduct = if (item.mode == com.example.domain.analysis.MmcTradingMode.SCALP_5M) {
+                ProductType.INTRADAY.name
+            } else {
+                ProductType.CARRY_FORWARD.name
+            },
+            prefillValidity = ValidityType.DAY.name,
+            prefillStrategyTag = "MMC ${item.mode.shortLabel} (${item.confluenceScore})"
         )
     }
 

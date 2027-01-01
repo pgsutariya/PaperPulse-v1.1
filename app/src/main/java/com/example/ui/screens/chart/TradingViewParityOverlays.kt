@@ -533,6 +533,38 @@ object TradingViewParityOverlays {
             }
         }
 
+        // 17. MMC Suite (11 concepts + Trade SL & Targets T1–T3)
+        if (overlays.mmcConcepts && analysis.mmcConcepts.hasData) {
+            val mmc = analysis.mmcConcepts
+            mmc.qflLevel?.let {
+                priceLines += ChartPriceLineSpec("mmc_qfl", it, "#00E5FF", "QFL", LINE_STYLE_SOLID, 2)
+            }
+            mmc.wickLine50?.let {
+                priceLines += ChartPriceLineSpec("mmc_w50", it, "#E2E8F0", "Wick 50%", LINE_STYLE_DASHED, 1)
+            }
+            mmc.tradePlan?.let { tp ->
+                priceLines += ChartPriceLineSpec("mmc_entry", tp.entryPrice, "#60A5FA", "MMC Entry", LINE_STYLE_SOLID, 2)
+                priceLines += ChartPriceLineSpec("mmc_sl", tp.origSl, "#EF4444", "MMC SL", LINE_STYLE_DASHED, 2)
+                if (kotlin.math.abs(tp.trailSl - tp.origSl) > 1e-6) {
+                    priceLines += ChartPriceLineSpec("mmc_trail", tp.trailSl, "#FBBF24", tp.trailLabel, LINE_STYLE_SOLID, 2)
+                }
+                priceLines += ChartPriceLineSpec("mmc_t1", tp.t1, "#22C55E", "MMC T1", LINE_STYLE_DASHED, 1)
+                priceLines += ChartPriceLineSpec("mmc_t2", tp.t2, "#22C55E", "MMC T2", LINE_STYLE_DASHED, 1)
+                priceLines += ChartPriceLineSpec("mmc_t3", tp.t3, "#22C55E", "MMC T3", LINE_STYLE_SOLID, 2)
+            }
+            mmc.markers.forEach { m ->
+                timeAt(m.index)?.let { t ->
+                    markers += ChartMarkerSpec(
+                        timeSec = t,
+                        colorHex = if (m.isBullish) "#00E676" else "#FF5252",
+                        shape = if (m.isBullish) "arrowUp" else "arrowDown",
+                        position = if (m.isBullish) "belowBar" else "aboveBar",
+                        text = m.label
+                    )
+                }
+            }
+        }
+
         return ParityOverlayBundle(
             priceLines = priceLines,
             zoneBoxes = zoneBoxes,

@@ -558,6 +558,36 @@ class AutoPaperTradeCoordinator @Inject constructor(
     }
 
     /**
+     * Auto-executes triggered MMC (Mirror Market Concept) setups when the MMC auto-trade toggle is enabled.
+     */
+    suspend fun autoExecuteMmcItems(
+        items: List<com.example.domain.analysis.MmcScanItem>,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        val config = prefsRepository.getAutoPaperTradeConfig().sanitized()
+        if (!config.isTabEnabled("MMC") || items.isEmpty()) return
+        for (item in items) {
+            val dir = item.activeDirection ?: continue
+            if (item.tradePlan.status.isClosed) continue
+            if (item.confluenceScore < config.minConfidenceScore) continue
+            executeGenericCandidate(
+                candidateId = "mmc_${item.symbol}_${item.mode.name}_${item.tradePlan.entryIndex}",
+                symbol = item.symbol,
+                segment = item.segment,
+                isLong = dir.isLong,
+                entryPrice = item.tradePlan.entryPrice,
+                stopLoss = item.tradePlan.origSl,
+                target1 = item.tradePlan.t1,
+                confidenceScore = item.confluenceScore,
+                isSwing = item.mode == com.example.domain.analysis.MmcTradingMode.SWING_H1_D1,
+                strategyTag = "AUTO_MMC_${item.mode.shortLabel.replace(" ", "_")}",
+                tabKey = "MMC",
+                nowMillis = nowMillis
+            )
+        }
+    }
+
+    /**
      * Auto-executes Scanner alert rule triggers using a volatility-bounded 1.0% SL / 2.0% target bracket.
      */
     suspend fun autoExecuteAlertEvents(

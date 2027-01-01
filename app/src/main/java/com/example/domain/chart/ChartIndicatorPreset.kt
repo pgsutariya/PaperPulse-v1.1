@@ -226,6 +226,11 @@ enum class ChartIndicator(
         displayName = "CVD + VWAP Trap Check",
         subtitle = "Flags price-vs-CVD bounce traps, dip absorption & VWAP rejects",
         category = ChartIndicatorCategory.OVERLAYS
+    ),
+    MMC_CONCEPTS(
+        displayName = "MMC Suite (11 Concepts + Trade)",
+        subtitle = "Mirror, QFL, ROS, Gapism, Inv Gap, Wick 50%, FM·BMS, Trap+CCP, Range/Time, Insider S/D, VSA + SL/T1–T3",
+        category = ChartIndicatorCategory.OVERLAYS
     )
 }
 

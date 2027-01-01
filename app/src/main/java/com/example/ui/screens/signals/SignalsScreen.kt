@@ -129,6 +129,7 @@ fun SignalsScreen(
     val vwapProState by viewModel.vwapProTab.collectAsStateWithLifecycle()
     val tvSuiteState by viewModel.tvSuiteTab.collectAsStateWithLifecycle()
     val cprState by viewModel.cprTab.collectAsStateWithLifecycle()
+    val mmcState by viewModel.mmcTab.collectAsStateWithLifecycle()
     val tradingColors = LocalTradingColors.current
 
     androidx.compose.runtime.LaunchedEffect(viewModel) {
@@ -152,6 +153,9 @@ fun SignalsScreen(
     var setupsHubMode by rememberSaveable { mutableStateOf(0) } // 0 = Pattern & OTE Setups, 1 = F&O Data Dash
     var signalsTableMode by rememberSaveable { mutableStateOf(false) }
     var activeSignalsSubTab by rememberSaveable { mutableStateOf(PatternSetupsSubTab.SIGNALS) }
+    var historySearchQuery by rememberSaveable { mutableStateOf("") }
+    var historyTierFilter by rememberSaveable { mutableStateOf<SignalConfidence?>(null) }
+    var historyOutcomeFilter by rememberSaveable { mutableStateOf<SignalOutcome?>(null) }
 
     val mainTabScrollState = rememberScrollState()
     val assetCategoryScrollState = rememberScrollState()
@@ -199,6 +203,10 @@ fun SignalsScreen(
             }
             SignalsTab.CPR_MOMENTUM -> {
                 val c = cprState.activeSignalsCount
+                if (c > 0) "${tab.label} ($c)" else tab.label
+            }
+            SignalsTab.MMC -> {
+                val c = mmcState.activeSignalsCount
                 if (c > 0) "${tab.label} ($c)" else tab.label
             }
             SignalsTab.LIQ_DELTA_HTF -> "${tab.label} (${state.liqDeltaTab.setups.size})"
@@ -410,6 +418,16 @@ fun SignalsScreen(
                         )
                     )
                     FilterChip(
+                        selected = state.historySubTab == HistorySubTab.OPEN_TIER_JOURNAL,
+                        onClick = { viewModel.setHistorySubTab(HistorySubTab.OPEN_TIER_JOURNAL) },
+                        label = { Text("Open · Tiers · Journal") },
+                        modifier = Modifier.testTag("signals_perf_otj_tab"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = tradingColors.violetContainer,
+                            selectedLabelColor = tradingColors.violet
+                        )
+                    )
+                    FilterChip(
                         selected = state.historySubTab == HistorySubTab.BY_INSTRUMENT,
                         onClick = { viewModel.setHistorySubTab(HistorySubTab.BY_INSTRUMENT) },
                         label = { Text("By Instrument (${state.instrumentPerformance.size})") },
@@ -567,13 +585,13 @@ fun SignalsScreen(
                             selectedContainerColor = when (tab) {
                                 SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.QUANT_GROWTHVISTA, SignalsTab.WHALE_FOOTPRINT, SignalsTab.LION_STOCKS -> tradingColors.bullishContainer
                                 SignalsTab.AMD_POC, SignalsTab.OPTION_SCALPER, SignalsTab.ASTRO_EVENTS -> tradingColors.amberContainer
-                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.SWING_SCANNERS -> tradingColors.violetContainer
+                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.MMC, SignalsTab.SWING_SCANNERS -> tradingColors.violetContainer
                                 else -> MaterialTheme.colorScheme.primaryContainer
                             },
                             selectedLabelColor = when (tab) {
                                 SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.QUANT_GROWTHVISTA, SignalsTab.WHALE_FOOTPRINT, SignalsTab.LION_STOCKS -> tradingColors.bullish
                                 SignalsTab.AMD_POC, SignalsTab.OPTION_SCALPER, SignalsTab.ASTRO_EVENTS -> tradingColors.amber
-                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.SWING_SCANNERS -> tradingColors.violet
+                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.MMC, SignalsTab.SWING_SCANNERS -> tradingColors.violet
                                 else -> MaterialTheme.colorScheme.primary
                             }
                         )
@@ -612,7 +630,7 @@ fun SignalsScreen(
                     val tabKey = selectedTab.name
                     val hasOwnKey = tabKey in setOf(
                         "ACTIVE", "MICRO_SL", "GAMMA_BLAST", "AMD_POC", "QUANT_GROWTHVISTA",
-                        "LIQ_DELTA_HTF", "WHALE_FOOTPRINT", "OPTION_SCALPER", "SCANNER"
+                        "LIQ_DELTA_HTF", "WHALE_FOOTPRINT", "OPTION_SCALPER", "SCANNER", "MMC"
                     )
                     val isAutoOn = if (hasOwnKey) autoCfg.isTabEnabled(tabKey) else autoCfg.enabled
                     FilterChip(
@@ -983,11 +1001,38 @@ fun SignalsScreen(
                     )
                 }
 
+                selectedTab == SignalsTab.MMC -> {
+                    MmcSignalsTab(
+                        state = mmcState,
+                        onSelectMode = viewModel::setMmcMode,
+                        onSelectGroup = viewModel::setMmcGroup,
+                        onToggleTriggeredOnly = viewModel::toggleMmcTriggeredOnly,
+                        onToggleGapismOnly = viewModel::toggleMmcGapismOnly,
+                        onToggleActiveWindowOnly = viewModel::toggleMmcActiveWindowOnly,
+                        onScanNow = viewModel::scanMmcSetups,
+                        onOpenChart = onOpenChart,
+                        onTradeSignal = { item -> onCreateOrderFromSignal(viewModel.buildPrefilledOrderRouteForMmc(item)) },
+                        contentPadding = signalsContentPadding,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
                 selectedTab == SignalsTab.SWING_SCANNERS -> {
                     SwingScannersSignalsTab(
                         contentPadding = signalsContentPadding,
                         onOpenResearchScreener = onOpenResearchScreener,
                         quotesBySymbol = state.quotesBySymbol,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                selectedTab == SignalsTab.HISTORY && state.historySubTab == HistorySubTab.OPEN_TIER_JOURNAL -> {
+                    OpenTierJournalSection(
+                        openItems = state.openJournalSignals,
+                        historyRecords = state.historyRecords,
+                        contentPadding = signalsContentPadding,
+                        headerContent = mainFiltersHeaderItems,
+                        onOpenChart = onOpenChart,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1277,11 +1322,44 @@ fun SignalsScreen(
                                     )
                                 }
                             } else if (state.historySubTab == HistorySubTab.BY_INSTRUMENT) {
-                                items(state.instrumentPerformance, key = { it.symbol }) { perf ->
+                                item(key = "perf_inst_toolbar") {
+                                    SignalsFilterSearchToolbar(
+                                        searchQuery = historySearchQuery,
+                                        onSearchChange = { historySearchQuery = it },
+                                        selectedTier = historyTierFilter,
+                                        onSelectTier = { historyTierFilter = it },
+                                        selectedOutcome = historyOutcomeFilter,
+                                        onSelectOutcome = { historyOutcomeFilter = it }
+                                    )
+                                }
+                                val filteredPerf = state.instrumentPerformance.filter {
+                                    historySearchQuery.isBlank() ||
+                                        it.symbol.contains(historySearchQuery.trim(), ignoreCase = true)
+                                }
+                                items(filteredPerf, key = { it.symbol }) { perf ->
                                     InstrumentSignalPerformanceCard(perf = perf)
                                 }
                             } else {
-                                items(state.historyRecords, key = { it.id }) { rec ->
+                                item(key = "perf_log_toolbar") {
+                                    SignalsFilterSearchToolbar(
+                                        searchQuery = historySearchQuery,
+                                        onSearchChange = { historySearchQuery = it },
+                                        selectedTier = historyTierFilter,
+                                        onSelectTier = { historyTierFilter = it },
+                                        selectedOutcome = historyOutcomeFilter,
+                                        onSelectOutcome = { historyOutcomeFilter = it }
+                                    )
+                                }
+                                val q = historySearchQuery.trim().lowercase(Locale.ENGLISH)
+                                val filteredLog = state.historyRecords.filter { rec ->
+                                    (historyTierFilter == null || rec.confidence == historyTierFilter) &&
+                                        (historyOutcomeFilter == null || rec.outcome == historyOutcomeFilter) &&
+                                        (q.isEmpty() ||
+                                            rec.symbol.lowercase(Locale.ENGLISH).contains(q) ||
+                                            rec.strategy.label.lowercase(Locale.ENGLISH).contains(q) ||
+                                            rec.outcome.name.lowercase(Locale.ENGLISH).contains(q))
+                                }
+                                items(filteredLog, key = { it.id }) { rec ->
                                     SignalRecordCard(record = rec)
                                 }
                             }

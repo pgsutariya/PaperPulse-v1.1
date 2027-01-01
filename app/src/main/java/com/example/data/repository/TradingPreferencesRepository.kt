@@ -557,6 +557,7 @@ class TradingPreferencesRepository @Inject constructor(
             "VWAP_PRO",
             "TV_SUITE",
             "CPR_MOMENTUM",
+            "MMC",
             "LION_STOCKS",
             "SWING_SCANNERS",
             "SAVED",

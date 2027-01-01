@@ -81,7 +81,8 @@ data class ChartAnalysis(
     val smcPlaybook: SmcPlaybookSnapshot = SmcPlaybookSnapshot(),
     val doublePoc: DoublePocBalanceSnapshot = DoublePocBalanceSnapshot(),
     val multiTfVp: MultiTfProfileSnapshot = MultiTfProfileSnapshot(),
-    val cvdVwapTrap: CvdVwapTrapSnapshot = CvdVwapTrapSnapshot()
+    val cvdVwapTrap: CvdVwapTrapSnapshot = CvdVwapTrapSnapshot(),
+    val mmcConcepts: MmcChartOverlaySnapshot = MmcChartOverlaySnapshot()
 ) {
     val lastClose: Double get() = candles.lastOrNull()?.close ?: 0.0
     val volumeAboveMa: Boolean
@@ -213,6 +214,7 @@ object MarketAnalyzer {
         val doublePoc = SmcPlaybookConfluenceEngine.computeDoublePoc(candles, tvFootprint)
         val multiTfVp = SmcPlaybookConfluenceEngine.computeMultiTfProfile(candles, htfCandles, htf, timeframe)
         val cvdVwapTrap = SmcPlaybookConfluenceEngine.computeCvdVwapTraps(candles, sessionCum, vwapSeries, tvFootprint)
+        val mmcConcepts = MmcFrameworkEngine.analyzeForChart(candles, segment, timeframe, symbol)
 
         return ChartAnalysis(
             candles = candles,
@@ -275,7 +277,8 @@ object MarketAnalyzer {
             smcPlaybook = smcPlaybook,
             doublePoc = doublePoc,
             multiTfVp = multiTfVp,
-            cvdVwapTrap = cvdVwapTrap
+            cvdVwapTrap = cvdVwapTrap,
+            mmcConcepts = mmcConcepts
         )
     }
 

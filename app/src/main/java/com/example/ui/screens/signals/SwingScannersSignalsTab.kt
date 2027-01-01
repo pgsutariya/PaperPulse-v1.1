@@ -1,5 +1,7 @@
 package com.example.ui.screens.signals
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.Card
@@ -46,6 +49,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -377,16 +381,41 @@ internal fun SwingScannersSignalsTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     item(key = "swing_header") {
+                        var filtersExpanded by rememberSaveable { mutableStateOf(false) }
+                        val chevronRotation by animateFloatAsState(
+                            targetValue = if (filtersExpanded) 180f else 0f,
+                            label = "swing_accordion_chevron"
+                        )
+                        val activeSummary = remember(
+                            selectedCapTier,
+                            liquidOnly,
+                            minRsRating,
+                            state.swingSelectedHorizon,
+                            selectedSetup,
+                            matchFilter
+                        ) {
+                            buildList {
+                                add(selectedCapTier?.label ?: "All Caps")
+                                if (liquidOnly) add("Liquid")
+                                if (minRsRating > 0) add("RS≥$minRsRating")
+                                add(state.swingSelectedHorizon.shortLabel)
+                                add(selectedSetup?.shortLabel ?: matchFilter.label)
+                            }.joinToString(" · ")
+                        }
+
                         Card(
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                         ) {
                             Column(
-                                modifier = Modifier.padding(14.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { filtersExpanded = !filtersExpanded }
+                                        .testTag("swing_filters_accordion_toggle"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
@@ -400,11 +429,24 @@ internal fun SwingScannersSignalsTab(
                                             contentDescription = "Read-only swing signals",
                                             tint = MaterialTheme.colorScheme.primary
                                         )
-                                        Text(
-                                            "Swing Setups (Read-Only)",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "Swing Setups (Read-Only)",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (!filtersExpanded) {
+                                                Text(
+                                                    text = activeSummary,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
                                     IconButton(
                                         onClick = { screenerViewModel.reloadAll() },
@@ -412,166 +454,181 @@ internal fun SwingScannersSignalsTab(
                                     ) {
                                         Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Swing Setups")
                                     }
-                                }
-                                Text(
-                                    "${state.feedModeLabel} • ${if (state.hasBenchmarkRs) "RS vs Nifty 50" else "RS pending / offline"} • Isolated watch (no auto-orders).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-
-                                // Cap Tier filter
-                                Row(
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .testTag("swing_cap_tier_filter_row"),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    FilterChip(
-                                        selected = selectedCapTier == null,
-                                        onClick = { selectedCapTier = null },
-                                        label = { Text("All Caps (${state.fundamentalResults.size})") }
-                                    )
-                                    CapTier.entries.forEach { tier ->
-                                        FilterChip(
-                                            selected = selectedCapTier == tier,
-                                            onClick = { selectedCapTier = if (selectedCapTier == tier) null else tier },
-                                            label = { Text("${tier.label} (${tierCounts[tier] ?: 0})") }
-                                        )
-                                    }
-                                }
-
-                                // RS Rating + Liquid only filters
-                                Row(
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .testTag("swing_rs_liquid_filter_row"),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    FilterChip(
-                                        selected = liquidOnly,
-                                        onClick = { liquidOnly = !liquidOnly },
-                                        label = { Text("Liquid ≥ ₹1 Cr") },
-                                        modifier = Modifier.testTag("swing_liquid_filter")
-                                    )
-                                    listOf(0 to "RS: Any", 70 to "RS ≥ 70", 80 to "RS ≥ 80", 85 to "RS ≥ 85", 90 to "RS ≥ 90").forEach { (valRs, lbl) ->
-                                        FilterChip(
-                                            selected = minRsRating == valRs,
-                                            onClick = { minRsRating = valRs },
-                                            label = { Text(lbl) },
-                                            modifier = Modifier.testTag("swing_rs_min_$valRs")
-                                        )
-                                    }
-                                }
-
-                                // Mode / Horizon filter
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "Mode / Horizon",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        "${state.swingSelectedHorizon.fullLabel} • ${state.swingSelectedHorizon.bucket.label}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .testTag("swing_horizon_filter_row"),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    InvestmentHorizon.entries.forEach { horizon ->
-                                        FilterChip(
-                                            selected = state.swingSelectedHorizon == horizon,
-                                            onClick = { screenerViewModel.selectSwingHorizon(horizon) },
-                                            label = { Text(horizon.shortLabel) }
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    SwingMatchFilter.entries.forEach { f ->
-                                        FilterChip(
-                                            selected = matchFilter == f && selectedSetup == null,
-                                            onClick = {
-                                                matchFilter = f
-                                                selectedSetup = null
-                                            },
-                                            label = { Text(f.label) }
-                                        )
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            val tvList = rows.joinToString(",") { "NSE:${it.symbol.uppercase(Locale.ENGLISH)}" }
-                                            if (tvList.isNotEmpty()) {
-                                                clipboardManager.setText(AnnotatedString(tvList))
-                                                copiedMsg = "Copied ${rows.size} symbols for TradingView"
-                                            } else {
-                                                copiedMsg = "No symbols to copy"
-                                            }
-                                        },
-                                        modifier = Modifier.testTag("swing_copy_tv_button")
+                                    IconButton(
+                                        onClick = { filtersExpanded = !filtersExpanded },
+                                        modifier = Modifier.testTag("swing_filters_accordion_chevron")
                                     ) {
-                                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy to TradingView", modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("TradingView")
-                                    }
-                                    OutlinedButton(
-                                        onClick = onOpenResearchScreener,
-                                        modifier = Modifier.testTag("swing_open_screener_button")
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = "Open Screener")
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Open Screener")
-                                    }
-                                }
-
-                                Text(
-                                    "${SwingSetupTag.entries.size} Swing Scanners",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .testTag("swing_tab_scanner_filter_row"),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    FilterChip(
-                                        selected = selectedSetup == null,
-                                        onClick = { selectedSetup = null },
-                                        label = { Text("All Setups") }
-                                    )
-                                    SwingSetupTag.entries.forEach { tag ->
-                                        val count = setupCounts[tag] ?: 0
-                                        FilterChip(
-                                            selected = selectedSetup == tag,
-                                            onClick = { selectedSetup = if (selectedSetup == tag) null else tag },
-                                            label = { Text("${tag.shortLabel} ($count)") },
-                                            modifier = Modifier.testTag("swing_tab_setup_${tag.name.lowercase(Locale.ENGLISH)}")
+                                        Icon(
+                                            imageVector = Icons.Rounded.ExpandMore,
+                                            contentDescription = if (filtersExpanded) "Collapse filters" else "Expand filters",
+                                            modifier = Modifier.rotate(chevronRotation)
                                         )
                                     }
                                 }
-                                selectedSetup?.let { activeTag ->
-                                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface) {
+
+                                AnimatedVisibility(visible = filtersExpanded) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(
-                                            "${activeTag.label}: ${activeTag.description}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            "${state.feedModeLabel} • ${if (state.hasBenchmarkRs) "RS vs Nifty 50" else "RS pending / offline"} • Isolated watch (no auto-orders).",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+
+                                        // Cap Tier filter
+                                        Row(
+                                            modifier = Modifier
+                                                .horizontalScroll(rememberScrollState())
+                                                .testTag("swing_cap_tier_filter_row"),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            FilterChip(
+                                                selected = selectedCapTier == null,
+                                                onClick = { selectedCapTier = null },
+                                                label = { Text("All Caps (${state.fundamentalResults.size})") }
+                                            )
+                                            CapTier.entries.forEach { tier ->
+                                                FilterChip(
+                                                    selected = selectedCapTier == tier,
+                                                    onClick = { selectedCapTier = if (selectedCapTier == tier) null else tier },
+                                                    label = { Text("${tier.label} (${tierCounts[tier] ?: 0})") }
+                                                )
+                                            }
+                                        }
+
+                                        // RS Rating + Liquid only filters
+                                        Row(
+                                            modifier = Modifier
+                                                .horizontalScroll(rememberScrollState())
+                                                .testTag("swing_rs_liquid_filter_row"),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            FilterChip(
+                                                selected = liquidOnly,
+                                                onClick = { liquidOnly = !liquidOnly },
+                                                label = { Text("Liquid ≥ ₹1 Cr") },
+                                                modifier = Modifier.testTag("swing_liquid_filter")
+                                            )
+                                            listOf(0 to "RS: Any", 70 to "RS ≥ 70", 80 to "RS ≥ 80", 85 to "RS ≥ 85", 90 to "RS ≥ 90").forEach { (valRs, lbl) ->
+                                                FilterChip(
+                                                    selected = minRsRating == valRs,
+                                                    onClick = { minRsRating = valRs },
+                                                    label = { Text(lbl) },
+                                                    modifier = Modifier.testTag("swing_rs_min_$valRs")
+                                                )
+                                            }
+                                        }
+
+                                        // Mode / Horizon filter
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "Mode / Horizon",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                "${state.swingSelectedHorizon.fullLabel} • ${state.swingSelectedHorizon.bucket.label}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .horizontalScroll(rememberScrollState())
+                                                .testTag("swing_horizon_filter_row"),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            InvestmentHorizon.entries.forEach { horizon ->
+                                                FilterChip(
+                                                    selected = state.swingSelectedHorizon == horizon,
+                                                    onClick = { screenerViewModel.selectSwingHorizon(horizon) },
+                                                    label = { Text(horizon.shortLabel) }
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            SwingMatchFilter.entries.forEach { f ->
+                                                FilterChip(
+                                                    selected = matchFilter == f && selectedSetup == null,
+                                                    onClick = {
+                                                        matchFilter = f
+                                                        selectedSetup = null
+                                                    },
+                                                    label = { Text(f.label) }
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val tvList = rows.joinToString(",") { "NSE:${it.symbol.uppercase(Locale.ENGLISH)}" }
+                                                    if (tvList.isNotEmpty()) {
+                                                        clipboardManager.setText(AnnotatedString(tvList))
+                                                        copiedMsg = "Copied ${rows.size} symbols for TradingView"
+                                                    } else {
+                                                        copiedMsg = "No symbols to copy"
+                                                    }
+                                                },
+                                                modifier = Modifier.testTag("swing_copy_tv_button")
+                                            ) {
+                                                Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy to TradingView", modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("TradingView")
+                                            }
+                                            OutlinedButton(
+                                                onClick = onOpenResearchScreener,
+                                                modifier = Modifier.testTag("swing_open_screener_button")
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = "Open Screener")
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Open Screener")
+                                            }
+                                        }
+
+                                        Text(
+                                            "${SwingSetupTag.entries.size} Swing Scanners",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .horizontalScroll(rememberScrollState())
+                                                .testTag("swing_tab_scanner_filter_row"),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            FilterChip(
+                                                selected = selectedSetup == null,
+                                                onClick = { selectedSetup = null },
+                                                label = { Text("All Setups") }
+                                            )
+                                            SwingSetupTag.entries.forEach { tag ->
+                                                val count = setupCounts[tag] ?: 0
+                                                FilterChip(
+                                                    selected = selectedSetup == tag,
+                                                    onClick = { selectedSetup = if (selectedSetup == tag) null else tag },
+                                                    label = { Text("${tag.shortLabel} ($count)") },
+                                                    modifier = Modifier.testTag("swing_tab_setup_${tag.name.lowercase(Locale.ENGLISH)}")
+                                                )
+                                            }
+                                        }
+                                        selectedSetup?.let { activeTag ->
+                                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface) {
+                                                Text(
+                                                    "${activeTag.label}: ${activeTag.description}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

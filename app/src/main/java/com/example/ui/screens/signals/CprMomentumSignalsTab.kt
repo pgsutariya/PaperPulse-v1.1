@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -42,7 +43,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -63,8 +66,14 @@ import com.example.domain.signal.Timeframe
 import com.example.ui.components.SignalSubTabBar
 import com.example.ui.components.SignalSubTabItem
 import com.example.ui.theme.LocalTradingColors
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
+
+private val CPR_IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
+private val CPR_IST_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss 'IST'", Locale.US)
 
 private val CPR_TIMEFRAMES = listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1)
 
@@ -362,67 +371,235 @@ private fun CprSetupCard(
 ) {
     val colors = LocalTradingColors.current
     val dir = item.activeDirection
+    val isShort = dir == CprSignalDirection.SHORT
+    val curr = item.group.currencySymbol
     val (dirBg, dirFg, dirText) = when (dir) {
-        CprSignalDirection.LONG -> Triple(colors.bullishContainer, colors.bullish, if (item.freshTrigger) "BUY CE ★" else "BUY CE")
-        CprSignalDirection.SHORT -> Triple(colors.bearishContainer, colors.bearish, if (item.freshTrigger) "BUY PE ★" else "BUY PE")
-        null -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, "Watching")
+        CprSignalDirection.LONG -> Triple(
+            colors.bullishContainer,
+            colors.bullish,
+            if (item.tp1Hit) "LIVE · BE" else if (item.freshTrigger) "BUY CE ★" else "BUY CE"
+        )
+        CprSignalDirection.SHORT -> Triple(
+            colors.bearishContainer,
+            colors.bearish,
+            if (item.tp1Hit) "LIVE · BE" else if (item.freshTrigger) "BUY PE ★" else "BUY PE"
+        )
+        null -> Triple(
+            MaterialTheme.colorScheme.surfaceContainerHigh,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            "WATCHING"
+        )
     }
+
+    val riskDist = abs(item.entryPrice - item.stopLoss).takeIf { it > 0.0 }
+        ?: item.atr.takeIf { it > 0.0 } ?: 1.0
+    val rewardDist = abs(item.tp1 - item.entryPrice).takeIf { it > 0.0 } ?: riskDist
+    val rrRatio = rewardDist / riskDist
+    val moveFromEntry = if (dir != null) {
+        if (isShort) item.entryPrice - item.spotPrice else item.spotPrice - item.entryPrice
+    } else {
+        0.0
+    }
+    val currentReturnPct = if (dir != null && item.entryPrice > 0.0) {
+        (moveFromEntry / item.entryPrice) * 100.0
+    } else {
+        0.0
+    }
+    val progressPct = if (dir != null) {
+        (moveFromEntry / rewardDist) * 100.0
+    } else {
+        0.0
+    }
+    val isPos = currentReturnPct >= 0.0
+    val retColor = when {
+        dir == null -> MaterialTheme.colorScheme.onSurfaceVariant
+        isPos -> colors.bullish
+        else -> colors.bearish
+    }
+    val retBg = when {
+        dir == null -> MaterialTheme.colorScheme.surfaceContainerHigh
+        isPos -> colors.bullishContainer
+        else -> colors.bearishContainer
+    }
+    val evalIst = remember(item.evaluatedAtMillis) {
+        CPR_IST_FMT.format(Instant.ofEpochMilli(item.evaluatedAtMillis).atZone(CPR_IST_ZONE))
+    }
+
     Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         border = BorderStroke(
-            1.dp,
-            if (item.freshTrigger) dirFg else MaterialTheme.colorScheme.outlineVariant
+            width = 1.dp,
+            color = when {
+                item.freshTrigger -> dirFg
+                dir != null -> retColor.copy(alpha = 0.45f)
+                else -> MaterialTheme.colorScheme.outlineVariant
+            }
         )
     ) {
-        Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            // Header: Symbol + Market/TF + CPR badge + Direction pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            item.symbol,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (item.cpr.isNarrow) colors.bullishContainer else colors.amberContainer
-                        ) {
-                            Text(
-                                "${if (item.cpr.isNarrow) "NARROW" else "WIDE"} ${f2(item.cpr.cprWidthPct)}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                color = if (item.cpr.isNarrow) colors.bullish else colors.amber,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Text(
-                        "${item.segment.name} • ${item.timeframe.label} • Spot ${f2(item.spotPrice)} • ATR ${f2(item.atr)}",
-                        style = MaterialTheme.typography.labelSmall,
+                        item.symbol,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            "${item.segment.name} · ${item.timeframe.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (item.cpr.isNarrow) colors.bullishContainer else colors.amberContainer
+                    ) {
+                        Text(
+                            "${if (item.cpr.isNarrow) "NARROW" else "WIDE"} ${f2(item.cpr.cprWidthPct)}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = if (item.cpr.isNarrow) colors.bullish else colors.amber,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "Spot $curr${f2(item.spotPrice)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // MMC-matched Row 1: +XX.XX% Current return   [XXX% Progress]
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = String.format(Locale.US, "%+.2f%%", currentReturnPct),
+                        style = MaterialTheme.typography.titleSmall,
                         fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = retColor
+                    )
+                    Text(
+                        text = if (dir != null) "Current return" else "Awaiting trigger",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Surface(shape = RoundedCornerShape(6.dp), color = dirBg) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = retBg
+                ) {
                     Text(
-                        dirText,
+                        text = if (dir != null) {
+                            String.format(Locale.US, "%.0f%% Progress", progressPct.coerceIn(-150.0, 999.0))
+                        } else {
+                            "0% Progress"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = dirFg,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        color = retColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                     )
                 }
             }
 
-            // Layer 1: CPR & Pivot levels
+            // MMC-matched Row 2: Visual SL ↔ Entry ↔ Target bar with center Entry tick & pointer triangle
+            CprProgressBar(
+                progressPct = progressPct,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(18.dp)
+            )
+
+            // MMC-matched Row 3: Trail SL / Hard SL | Entry | Target (TP1)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(horizontalAlignment = Alignment.Start) {
+                    Text(
+                        text = if (item.tp1Hit) "Trail SL (BE)" else "Hard SL",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "$curr${f2(item.activeSl)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Entry",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "$curr${f2(item.entryPrice)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "Target (TP1)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.bullish
+                    )
+                    Text(
+                        text = "$curr${f2(item.tp1)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.bullish
+                    )
+                }
+            }
+
+            // MMC-matched Row 4: T2 · T3 · R:R · Orig SL · ATR metadata line
+            Text(
+                text = "T2 $curr${f2(item.tp2)} · T3 $curr${f2(item.tp3)} · R:R 1:${String.format(Locale.US, "%.1f", rrRatio)} · Orig SL $curr${f2(item.stopLoss)} · ATR ${f2(item.atr)}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            // Layer 1: Compact CPR & Pivot levels strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -441,47 +618,137 @@ private fun CprSetupCard(
 
             // Layer 2: Momentum strip
             Text(
-                "EMA9 ${f2(item.emaFast)} • EMA21 ${f2(item.emaSlow)} • VWAP ${f2(item.vwap)} • RSI ${String.format(Locale.US, "%.1f", item.rsi)}",
+                "EMA9 ${f2(item.emaFast)} · EMA21 ${f2(item.emaSlow)} · VWAP ${f2(item.vwap)} · RSI ${String.format(Locale.US, "%.1f", item.rsi)}",
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Layer 3: Multi-Target ATR Ladder
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                MiniLevel("Entry", item.entryPrice, MaterialTheme.colorScheme.onSurface)
-                MiniLevel(if (item.tp1Hit) "SL (BE)" else "SL", item.activeSl, colors.bearish)
-                MiniLevel("TP1 50%", item.tp1, colors.bullish)
-                MiniLevel("TP2 25%", item.tp2, colors.bullish)
-                MiniLevel("TP3 25%", item.tp3, colors.bullish)
-            }
-
+            // MMC-matched Row 6: Clock icon + IST timestamp & Sim stats + Status pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    "Sim: ${item.backtest.totalTrades} trades • WR ${String.format(Locale.US, "%.0f%%", item.backtest.winRatePct)} • ${fmtPct(item.backtest.netReturnPct)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onOpenChart) {
-                        Icon(Icons.Rounded.AutoGraph, contentDescription = "Open chart", modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Chart", style = MaterialTheme.typography.labelSmall)
-                    }
-                    Button(
-                        onClick = onTrade,
-                        modifier = Modifier.testTag("cpr_trade_${item.symbol}")
-                    ) {
-                        Text(if (dir == CprSignalDirection.SHORT) "Sell" else "Trade", style = MaterialTheme.typography.labelSmall)
-                    }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Scanned $evalIst · Sim ${item.backtest.totalTrades}t · WR ${String.format(Locale.US, "%.0f%%", item.backtest.winRatePct)} (${fmtPct(item.backtest.netReturnPct)})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(shape = RoundedCornerShape(8.dp), color = dirBg) {
+                    Text(
+                        dirText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = dirFg,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Actions row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenChart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("cpr_chart_${item.symbol}")
+                ) {
+                    Icon(Icons.Rounded.AutoGraph, contentDescription = "Open chart", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Chart", maxLines = 1)
+                }
+                Button(
+                    onClick = onTrade,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("cpr_trade_${item.symbol}")
+                ) {
+                    Text(if (isShort) "Sell" else "Trade", maxLines = 1)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CprProgressBar(
+    progressPct: Double,
+    modifier: Modifier = Modifier
+) {
+    val tradingColors = LocalTradingColors.current
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val bullColor = tradingColors.bullish
+    val bearColor = tradingColors.bearish
+    val centerTickColor = MaterialTheme.colorScheme.outline
+
+    Canvas(modifier = modifier) {
+        val barH = 6.dp.toPx()
+        val barTop = size.height - barH - 2.dp.toPx()
+        val w = size.width
+        val midX = w * 0.5f
+
+        drawRoundRect(
+            color = trackColor,
+            topLeft = Offset(0f, barTop),
+            size = Size(w, barH),
+            cornerRadius = CornerRadius(barH / 2f, barH / 2f)
+        )
+
+        val norm = (progressPct / 100.0).coerceIn(-1.0, 1.0).toFloat()
+        val markerX = (midX + norm * midX).coerceIn(4f, w - 4f)
+        val activeColor = if (norm >= 0f) bullColor else bearColor
+
+        if (norm >= 0f) {
+            drawRoundRect(
+                color = activeColor,
+                topLeft = Offset(midX, barTop),
+                size = Size((markerX - midX).coerceAtLeast(2f), barH),
+                cornerRadius = CornerRadius(barH / 2f, barH / 2f)
+            )
+        } else {
+            drawRoundRect(
+                color = activeColor,
+                topLeft = Offset(markerX, barTop),
+                size = Size((midX - markerX).coerceAtLeast(2f), barH),
+                cornerRadius = CornerRadius(barH / 2f, barH / 2f)
+            )
+        }
+
+        drawLine(
+            color = centerTickColor,
+            start = Offset(midX, barTop - 3.dp.toPx()),
+            end = Offset(midX, barTop + barH + 2.dp.toPx()),
+            strokeWidth = 1.4.dp.toPx()
+        )
+
+        val triH = 6.dp.toPx()
+        val triHalf = 4.5.dp.toPx()
+        val path = Path().apply {
+            moveTo(markerX, barTop - 1.dp.toPx())
+            lineTo(markerX - triHalf, barTop - 1.dp.toPx() - triH)
+            lineTo(markerX + triHalf, barTop - 1.dp.toPx() - triH)
+            close()
+        }
+        drawPath(path = path, color = activeColor)
     }
 }
 

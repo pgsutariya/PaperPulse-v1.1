@@ -98,7 +98,8 @@ data class AutoPaperTradeConfig(
             "LIQ_DELTA_HTF",
             "WHALE_FOOTPRINT",
             "OPTION_SCALPER",
-            "SCANNER"
+            "SCANNER",
+            "MMC"
         )
         val DEFAULT = AutoPaperTradeConfig()
     }

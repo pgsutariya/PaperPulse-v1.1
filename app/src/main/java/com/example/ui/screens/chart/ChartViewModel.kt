@@ -210,7 +210,8 @@ data class ChartOverlays(
     val smcPlaybook: Boolean = false,
     val multiTfVp: Boolean = false,
     val doublePoc: Boolean = false,
-    val cvdVwapTrap: Boolean = false
+    val cvdVwapTrap: Boolean = false,
+    val mmcConcepts: Boolean = false
 ) {
     companion object {
         fun fromPreset(preset: ChartIndicatorPreset): ChartOverlays = ChartOverlays(
@@ -258,7 +259,8 @@ data class ChartOverlays(
             smcPlaybook = preset.isEnabled(ChartIndicator.SMC_PLAYBOOK),
             multiTfVp = preset.isEnabled(ChartIndicator.MULTI_TF_VP),
             doublePoc = preset.isEnabled(ChartIndicator.DOUBLE_POC),
-            cvdVwapTrap = preset.isEnabled(ChartIndicator.CVD_VWAP_TRAP)
+            cvdVwapTrap = preset.isEnabled(ChartIndicator.CVD_VWAP_TRAP),
+            mmcConcepts = preset.isEnabled(ChartIndicator.MMC_CONCEPTS)
         )
     }
 }
@@ -311,7 +313,8 @@ enum class OverlayKey(val label: String) {
     SMC_PLAYBOOK("SMC Playbook"),
     MULTI_TF_VP("HTF VP"),
     DOUBLE_POC("2×POC"),
-    CVD_VWAP_TRAP("CVD Trap")
+    CVD_VWAP_TRAP("CVD Trap"),
+    MMC_CONCEPTS("MMC")
 }
 
 enum class LowerPane(val label: String) {
@@ -2055,7 +2058,8 @@ class ChartViewModel @Inject constructor(
                 smcPlaybook = ChartIndicator.SMC_PLAYBOOK in indicators,
                 multiTfVp = ChartIndicator.MULTI_TF_VP in indicators,
                 doublePoc = ChartIndicator.DOUBLE_POC in indicators,
-                cvdVwapTrap = ChartIndicator.CVD_VWAP_TRAP in indicators
+                cvdVwapTrap = ChartIndicator.CVD_VWAP_TRAP in indicators,
+                mmcConcepts = ChartIndicator.MMC_CONCEPTS in indicators
             )
         }
         val turnedOn = toggled != null && toggled in indicators
@@ -2299,6 +2303,11 @@ class ChartViewModel @Inject constructor(
                     val next = !o.cvdVwapTrap
                     syncIndicatorFlag(ChartIndicator.CVD_VWAP_TRAP, next)
                     o.copy(cvdVwapTrap = next)
+                }
+                OverlayKey.MMC_CONCEPTS -> {
+                    val next = !o.mmcConcepts
+                    syncIndicatorFlag(ChartIndicator.MMC_CONCEPTS, next)
+                    o.copy(mmcConcepts = next)
                 }
             }
         }

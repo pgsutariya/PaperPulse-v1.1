@@ -968,6 +968,21 @@ fun PriceChartCanvas(
             )
         }
 
+        // MMC Suite: all 11 concepts + drawn Trade box (SL + Targets T1–T3)
+        if (overlays.mmcConcepts && window.end > window.start && analysis.mmcConcepts.hasData) {
+            drawMmcConceptsOverlay(
+                snap = analysis.mmcConcepts,
+                startIdx = window.start,
+                endIdx = window.end,
+                chartW = chartW,
+                topHudH = topHudH,
+                plotBottom = plotBottom,
+                xOf = xOf,
+                yOf = yOf,
+                tm = tm
+            )
+        }
+
         // SMC zones: order blocks, supply/demand bases, FVGs
         if (overlays.smcZones) {
             analysis.smc.zones

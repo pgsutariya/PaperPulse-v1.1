@@ -1071,6 +1071,12 @@ fun ChartScreen(
                     label = { Text("CVD Trap") },
                     modifier = Modifier.testTag("chart_quick_toggle_cvd_trap")
                 )
+                FilterChip(
+                    selected = state.overlays.mmcConcepts,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.MMC_CONCEPTS) },
+                    label = { Text("MMC") },
+                    modifier = Modifier.testTag("chart_quick_toggle_mmc")
+                )
             }
 
             // One-tap Scalping & Replay Workflow Presets
@@ -1964,6 +1970,7 @@ private fun isOverlayOn(o: ChartOverlays, key: OverlayKey): Boolean = when (key)
     OverlayKey.MULTI_TF_VP -> o.multiTfVp
     OverlayKey.DOUBLE_POC -> o.doublePoc
     OverlayKey.CVD_VWAP_TRAP -> o.cvdVwapTrap
+    OverlayKey.MMC_CONCEPTS -> o.mmcConcepts
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

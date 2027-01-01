@@ -269,7 +269,8 @@ fun AutoPaperTradeSheetContent(
                     "LIQ_DELTA_HTF" to "Liq Delta",
                     "WHALE_FOOTPRINT" to "Whale/Delta",
                     "OPTION_SCALPER" to "Opt Scalper",
-                    "SCANNER" to "Scanner"
+                    "SCANNER" to "Scanner",
+                    "MMC" to "MMC"
                 )
                 tabOptions.forEach { (key, label) ->
                     val active = key in enabledTabs || (key == "PATTERN_OTE" && "SETUPS" in enabledTabs)

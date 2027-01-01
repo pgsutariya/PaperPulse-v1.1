@@ -1,6 +1,9 @@
 package com.example.ui.screens.signals
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,6 +26,7 @@ import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -41,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -260,16 +265,40 @@ internal fun LionStocksSignalsTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     item(key = "lion_header") {
+                        var filtersExpanded by rememberSaveable { mutableStateOf(false) }
+                        val chevronRotation by animateFloatAsState(
+                            targetValue = if (filtersExpanded) 180f else 0f,
+                            label = "lion_accordion_chevron"
+                        )
+                        val activeSummary = remember(
+                            selectedCapTier,
+                            state.selectedHorizon,
+                            state.selectedDividendPreset,
+                            filter,
+                            selectedSetup
+                        ) {
+                            buildList {
+                                add(selectedCapTier?.label ?: "All Caps")
+                                add(state.selectedHorizon.shortLabel)
+                                add(state.selectedDividendPreset.label)
+                                add(filter.label)
+                                selectedSetup?.let { add(it.shortLabel) }
+                            }.joinToString(" · ")
+                        }
+
                         Card(
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                         ) {
                             Column(
-                                modifier = Modifier.padding(14.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { filtersExpanded = !filtersExpanded }
+                                        .testTag("lion_filters_accordion_toggle"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
@@ -283,11 +312,24 @@ internal fun LionStocksSignalsTab(
                                             contentDescription = "Read-only research",
                                             tint = MaterialTheme.colorScheme.primary
                                         )
-                                        Text(
-                                            "Lion Stocks (Read-Only)",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "Lion Stocks (Read-Only)",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (!filtersExpanded) {
+                                                Text(
+                                                    text = activeSummary,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
                                     IconButton(
                                         onClick = { screenerViewModel.reloadAll() },
@@ -295,165 +337,180 @@ internal fun LionStocksSignalsTab(
                                     ) {
                                         Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Lion Stocks")
                                     }
-                                }
-                                Text(
-                                    "${state.feedModeLabel} • Read-only research watch only. Never auto-arms signals, paper trades, or alerts.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-
-                                Text(
-                                    "Cap Tier",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .testTag("lion_cap_tier_filter_row"),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    FilterChip(
-                                        selected = selectedCapTier == null,
-                                        onClick = { selectedCapTier = null },
-                                        label = { Text("All Caps (${state.fundamentalResults.size})") },
-                                        modifier = Modifier.testTag("lion_cap_filter_all")
-                                    )
-                                    CapTier.entries.forEach { tier ->
-                                        val count = tierCounts[tier] ?: 0
-                                        FilterChip(
-                                            selected = selectedCapTier == tier,
-                                            onClick = { selectedCapTier = if (selectedCapTier == tier) null else tier },
-                                            label = { Text("${tier.label} ($count)") },
-                                            modifier = Modifier.testTag("lion_cap_filter_${tier.name.lowercase(Locale.ENGLISH)}")
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "Mode / Horizon",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        "${state.selectedHorizon.fullLabel} • ${state.selectedHorizon.bucket.label}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .testTag("lion_horizon_filter_row"),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    InvestmentHorizon.entries.forEach { horizon ->
-                                        FilterChip(
-                                            selected = state.selectedHorizon == horizon,
-                                            onClick = { screenerViewModel.selectHorizon(horizon) },
-                                            label = { Text(horizon.shortLabel) },
-                                            modifier = Modifier.testTag("lion_horizon_${horizon.name.lowercase(Locale.ENGLISH)}")
-                                        )
-                                    }
-                                }
-                                Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface) {
-                                    Text(
-                                        state.selectedHorizon.bucket.guidance,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    DividendPreset.entries.forEach { preset ->
-                                        FilterChip(
-                                            selected = state.selectedDividendPreset == preset,
-                                            onClick = { screenerViewModel.selectDividendPreset(preset) },
-                                            label = { Text(preset.label) }
-                                        )
-                                    }
-                                    OutlinedButton(
-                                        onClick = onOpenResearchScreener,
-                                        modifier = Modifier.testTag("open_full_screener_button")
+                                    IconButton(
+                                        onClick = { filtersExpanded = !filtersExpanded },
+                                        modifier = Modifier.testTag("lion_filters_accordion_chevron")
                                     ) {
-                                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = "Open Screener")
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Open Screener")
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    LionFilter.entries.forEach { f ->
-                                        FilterChip(
-                                            selected = filter == f,
-                                            onClick = { filter = f },
-                                            label = { Text(f.label) }
+                                        Icon(
+                                            imageVector = Icons.Rounded.ExpandMore,
+                                            contentDescription = if (filtersExpanded) "Collapse filters" else "Expand filters",
+                                            modifier = Modifier.rotate(chevronRotation)
                                         )
                                     }
                                 }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "Swing Scanners (Read-Only)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        if (state.hasBenchmarkRs) "RS vs Nifty 50" else "RS pending / offline",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .testTag("lion_swing_scanner_filter_row"),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    FilterChip(
-                                        selected = selectedSetup == null,
-                                        onClick = { selectedSetup = null },
-                                        label = { Text("All Setups") },
-                                        modifier = Modifier.testTag("lion_setup_all")
-                                    )
-                                    SwingSetupTag.entries.forEach { tag ->
-                                        val count = setupCounts[tag] ?: 0
-                                        FilterChip(
-                                            selected = selectedSetup == tag,
-                                            onClick = { selectedSetup = if (selectedSetup == tag) null else tag },
-                                            label = { Text("${tag.shortLabel} ($count)") },
-                                            modifier = Modifier.testTag("lion_setup_${tag.name.lowercase(Locale.ENGLISH)}")
-                                        )
-                                    }
-                                }
-                                selectedSetup?.let { activeTag ->
-                                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface) {
+                                AnimatedVisibility(visible = filtersExpanded) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(
-                                            "${activeTag.label}: ${activeTag.description}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            "${state.feedModeLabel} • Read-only research watch only. Never auto-arms signals, paper trades, or alerts.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+
+                                        Text(
+                                            "Cap Tier",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .horizontalScroll(rememberScrollState())
+                                                .testTag("lion_cap_tier_filter_row"),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            FilterChip(
+                                                selected = selectedCapTier == null,
+                                                onClick = { selectedCapTier = null },
+                                                label = { Text("All Caps (${state.fundamentalResults.size})") },
+                                                modifier = Modifier.testTag("lion_cap_filter_all")
+                                            )
+                                            CapTier.entries.forEach { tier ->
+                                                val count = tierCounts[tier] ?: 0
+                                                FilterChip(
+                                                    selected = selectedCapTier == tier,
+                                                    onClick = { selectedCapTier = if (selectedCapTier == tier) null else tier },
+                                                    label = { Text("${tier.label} ($count)") },
+                                                    modifier = Modifier.testTag("lion_cap_filter_${tier.name.lowercase(Locale.ENGLISH)}")
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "Mode / Horizon",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                "${state.selectedHorizon.fullLabel} • ${state.selectedHorizon.bucket.label}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .horizontalScroll(rememberScrollState())
+                                                .testTag("lion_horizon_filter_row"),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            InvestmentHorizon.entries.forEach { horizon ->
+                                                FilterChip(
+                                                    selected = state.selectedHorizon == horizon,
+                                                    onClick = { screenerViewModel.selectHorizon(horizon) },
+                                                    label = { Text(horizon.shortLabel) },
+                                                    modifier = Modifier.testTag("lion_horizon_${horizon.name.lowercase(Locale.ENGLISH)}")
+                                                )
+                                            }
+                                        }
+                                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface) {
+                                            Text(
+                                                state.selectedHorizon.bucket.guidance,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            )
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            DividendPreset.entries.forEach { preset ->
+                                                FilterChip(
+                                                    selected = state.selectedDividendPreset == preset,
+                                                    onClick = { screenerViewModel.selectDividendPreset(preset) },
+                                                    label = { Text(preset.label) }
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = onOpenResearchScreener,
+                                                modifier = Modifier.testTag("open_full_screener_button")
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = "Open Screener")
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Open Screener")
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            LionFilter.entries.forEach { f ->
+                                                FilterChip(
+                                                    selected = filter == f,
+                                                    onClick = { filter = f },
+                                                    label = { Text(f.label) }
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "Swing Scanners (Read-Only)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                if (state.hasBenchmarkRs) "RS vs Nifty 50" else "RS pending / offline",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .horizontalScroll(rememberScrollState())
+                                                .testTag("lion_swing_scanner_filter_row"),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            FilterChip(
+                                                selected = selectedSetup == null,
+                                                onClick = { selectedSetup = null },
+                                                label = { Text("All Setups") },
+                                                modifier = Modifier.testTag("lion_setup_all")
+                                            )
+                                            SwingSetupTag.entries.forEach { tag ->
+                                                val count = setupCounts[tag] ?: 0
+                                                FilterChip(
+                                                    selected = selectedSetup == tag,
+                                                    onClick = { selectedSetup = if (selectedSetup == tag) null else tag },
+                                                    label = { Text("${tag.shortLabel} ($count)") },
+                                                    modifier = Modifier.testTag("lion_setup_${tag.name.lowercase(Locale.ENGLISH)}")
+                                                )
+                                            }
+                                        }
+                                        selectedSetup?.let { activeTag ->
+                                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface) {
+                                                Text(
+                                                    "${activeTag.label}: ${activeTag.description}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
