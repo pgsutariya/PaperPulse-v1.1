@@ -211,7 +211,8 @@ data class ChartOverlays(
     val multiTfVp: Boolean = false,
     val doublePoc: Boolean = false,
     val cvdVwapTrap: Boolean = false,
-    val mmcConcepts: Boolean = false
+    val mmcConcepts: Boolean = false,
+    val zonexScanners: Boolean = false
 ) {
     companion object {
         fun fromPreset(preset: ChartIndicatorPreset): ChartOverlays = ChartOverlays(
@@ -260,7 +261,8 @@ data class ChartOverlays(
             multiTfVp = preset.isEnabled(ChartIndicator.MULTI_TF_VP),
             doublePoc = preset.isEnabled(ChartIndicator.DOUBLE_POC),
             cvdVwapTrap = preset.isEnabled(ChartIndicator.CVD_VWAP_TRAP),
-            mmcConcepts = preset.isEnabled(ChartIndicator.MMC_CONCEPTS)
+            mmcConcepts = preset.isEnabled(ChartIndicator.MMC_CONCEPTS),
+            zonexScanners = preset.isEnabled(ChartIndicator.ZONEX_SCANNERS)
         )
     }
 }
@@ -314,7 +316,8 @@ enum class OverlayKey(val label: String) {
     MULTI_TF_VP("HTF VP"),
     DOUBLE_POC("2×POC"),
     CVD_VWAP_TRAP("CVD Trap"),
-    MMC_CONCEPTS("MMC")
+    MMC_CONCEPTS("MMC"),
+    ZONEX_SCANNERS("Zonex")
 }
 
 enum class LowerPane(val label: String) {
@@ -388,6 +391,7 @@ data class ChartUiState(
     val vwapScannerState: VwapScannerUiState = VwapScannerUiState(),
     val selectedPattern: DetectedChartPattern? = null,
     val selectedPatternAiState: AiUiState<AiSignalSecondOpinion> = AiUiState.Idle,
+    val selectedZonexSetup: com.example.domain.zonex.ZonexChartSetup? = null,
     val aiChartState: AiUiState<AiSignalSecondOpinion> = AiUiState.Idle,
     val aiConnectionStatus: AiConnectionStatus = AiConnectionStatus(),
     val orderflow: OrderflowSnapshot = OrderflowSnapshot(),
@@ -768,6 +772,10 @@ class ChartViewModel @Inject constructor(
             computed.analysis?.chartPatterns?.firstOrNull { it.id == id }
         }
         val selectedPatAi = selectedPat?.let { aiTriple.third[it.id] } ?: AiUiState.Idle
+        val selZonexId = status.interactive.selectedZonexSetupId
+        val selectedZonex = selZonexId?.let { id ->
+            computed.analysis?.zonexOverlay?.setups?.firstOrNull { it.id == id }
+        }
         val segment = inst?.segment ?: MarketSegment.NSE
         val depthCap = liveOf.capabilities[segment] ?: marketDepthRepository.capabilityFor(segment)
         val hasTick = orderflowTapeRepository.hasTickFeed(segment)
@@ -864,6 +872,7 @@ class ChartViewModel @Inject constructor(
             vwapScannerState = vwapBundle.scanner,
             selectedPattern = selectedPat,
             selectedPatternAiState = selectedPatAi,
+            selectedZonexSetup = selectedZonex,
             aiChartState = aiTriple.first,
             aiConnectionStatus = aiTriple.second,
             orderflow = orderflowSnapshot,
@@ -2059,7 +2068,8 @@ class ChartViewModel @Inject constructor(
                 multiTfVp = ChartIndicator.MULTI_TF_VP in indicators,
                 doublePoc = ChartIndicator.DOUBLE_POC in indicators,
                 cvdVwapTrap = ChartIndicator.CVD_VWAP_TRAP in indicators,
-                mmcConcepts = ChartIndicator.MMC_CONCEPTS in indicators
+                mmcConcepts = ChartIndicator.MMC_CONCEPTS in indicators,
+                zonexScanners = ChartIndicator.ZONEX_SCANNERS in indicators
             )
         }
         val turnedOn = toggled != null && toggled in indicators
@@ -2309,6 +2319,11 @@ class ChartViewModel @Inject constructor(
                     syncIndicatorFlag(ChartIndicator.MMC_CONCEPTS, next)
                     o.copy(mmcConcepts = next)
                 }
+                OverlayKey.ZONEX_SCANNERS -> {
+                    val next = !o.zonexScanners
+                    syncIndicatorFlag(ChartIndicator.ZONEX_SCANNERS, next)
+                    o.copy(zonexScanners = next)
+                }
             }
         }
     }
@@ -2369,12 +2384,39 @@ class ChartViewModel @Inject constructor(
     fun selectPattern(patternId: String?) {
         _interactive.update { cur ->
             val next = if (cur.selectedPatternId == patternId) null else patternId
-            cur.copy(selectedPatternId = next)
+            cur.copy(selectedPatternId = next, selectedZonexSetupId = null)
         }
     }
 
     fun dismissPatternTooltip() {
         _interactive.update { it.copy(selectedPatternId = null) }
+    }
+
+    fun selectZonexSetup(setupId: String?) {
+        _interactive.update { cur ->
+            val next = if (cur.selectedZonexSetupId == setupId) null else setupId
+            cur.copy(selectedZonexSetupId = next, selectedPatternId = null)
+        }
+    }
+
+    fun dismissZonexTooltip() {
+        _interactive.update { it.copy(selectedZonexSetupId = null) }
+    }
+
+    fun buildZonexOrderRoute(setup: com.example.domain.zonex.ZonexChartSetup): InstrumentDetailRoute {
+        val scale = uiState.value.instrument?.tickSize?.scale()?.coerceAtLeast(2) ?: 2
+        fun fmt(v: Double) = BigDecimal.valueOf(v).setScale(scale, java.math.RoundingMode.HALF_UP).toPlainString()
+        val tp = setup.tradePlan
+        val product = if (uiState.value.timeframe.isIntraday) ProductType.INTRADAY else ProductType.CARRY_FORWARD
+        return InstrumentDetailRoute(
+            symbol = symbol,
+            prefillSide = if (tp.isLong) OrderSide.BUY.name else OrderSide.SELL.name,
+            prefillEntry = fmt(tp.entryPrice),
+            prefillSl = fmt(tp.origSl),
+            prefillTarget = fmt(tp.t1),
+            prefillProduct = product.name,
+            prefillValidity = if (product == ProductType.CARRY_FORWARD) ValidityType.GTT.name else ValidityType.DAY.name
+        )
     }
 
     fun verifyPatternWithAi(pattern: DetectedChartPattern) {
@@ -3420,6 +3462,7 @@ class ChartViewModel @Inject constructor(
         val vwapBandsConfig: VwapBandsConfig = VwapBandsConfig(),
         val footprintConfig: FootprintConfig = FootprintConfig(),
         val selectedPatternId: String? = null,
+        val selectedZonexSetupId: String? = null,
         val amdAnchorMode: AmdRangeAnchorMode = AmdRangeAnchorMode.AUTO_ACCUMULATION,
         val amdRowCount: Int = 28,
         val amdDeltaVetoEnabled: Boolean = true,

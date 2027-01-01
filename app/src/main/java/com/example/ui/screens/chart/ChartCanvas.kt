@@ -234,6 +234,8 @@ fun PriceChartCanvas(
     measureEndIndex: Int? = null,
     selectedPatternId: String? = null,
     onPatternTap: (String) -> Unit = {},
+    selectedZonexSetupId: String? = null,
+    onZonexSetupTap: (String) -> Unit = {},
     onMeasureTap: (Int) -> Unit = {},
     onPinchZoom: (Float) -> Unit = {},
     onPanBars: (Int) -> Unit = {},
@@ -449,15 +451,20 @@ fun PriceChartCanvas(
                 if (measureMode) {
                     onMeasureTap(idx)
                 } else {
+                    val hitZonex = if (overlays.zonexScanners) {
+                        analysis.zonexOverlay.setups.firstOrNull { s ->
+                            idx in (s.startIndex - 2)..(s.endIndex + 3)
+                        }
+                    } else null
                     val hitPattern = if (overlays.chartPatterns) {
                         analysis.chartPatterns.firstOrNull { pat ->
                             idx in (pat.startIndex - 2)..(pat.endIndex + 4)
                         }
                     } else null
-                    if (hitPattern != null) {
-                        onPatternTap(hitPattern.id)
-                    } else {
-                        crosshairIndex = if (crosshairIndex == idx) null else idx
+                    when {
+                        hitZonex != null -> onZonexSetupTap(hitZonex.id)
+                        hitPattern != null -> onPatternTap(hitPattern.id)
+                        else -> crosshairIndex = if (crosshairIndex == idx) null else idx
                     }
                 }
             }
@@ -980,6 +987,22 @@ fun PriceChartCanvas(
                 xOf = xOf,
                 yOf = yOf,
                 tm = tm
+            )
+        }
+
+        // Zonex Multi-Asset Scanners: pattern box + Entry / SL / Trail SL / T1–T3
+        if (overlays.zonexScanners && window.end > window.start && analysis.zonexOverlay.hasData) {
+            drawZonexOverlay(
+                snap = analysis.zonexOverlay,
+                startIdx = window.start,
+                endIdx = window.end,
+                chartW = chartW,
+                topHudH = topHudH,
+                plotBottom = plotBottom,
+                xOf = xOf,
+                yOf = yOf,
+                tm = tm,
+                selectedSetupId = selectedZonexSetupId
             )
         }
 

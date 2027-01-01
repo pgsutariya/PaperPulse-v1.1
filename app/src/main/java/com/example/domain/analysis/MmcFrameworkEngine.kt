@@ -205,7 +205,8 @@ data class MmcTradePlan(
     val armedIst: String,
     val triggeredIst: String?,
     val slToCostIst: String?,
-    val closedIst: String?
+    val closedIst: String?,
+    val validTillIst: String = "—"
 )
 
 data class MmcChartMarker(
@@ -904,8 +905,8 @@ object MmcFrameworkEngine {
         var slToCostIdx: Int? = null
         var closedIdx: Int? = null
 
-        if (hasSignal) {
-            for (i in entryIdx..bars.lastIndex) {
+        if (hasSignal && entryIdx < bars.lastIndex) {
+            for (i in (entryIdx + 1)..bars.lastIndex) {
                 val b = bars[i]
                 if (isLong) {
                     if (!t1Hit && b.low <= origSl) {
@@ -920,8 +921,10 @@ object MmcFrameworkEngine {
                     if (t1Hit && !t2Hit && b.high >= t2) t2Hit = true
                     if (t2Hit && !t3Hit && b.high >= t3) {
                         t3Hit = true
-                        closedIdx = i
-                        break
+                        if (slToCostIdx == null || i > slToCostIdx) {
+                            closedIdx = i
+                            break
+                        }
                     }
                 } else {
                     if (!t1Hit && b.high >= origSl) {
@@ -936,8 +939,10 @@ object MmcFrameworkEngine {
                     if (t1Hit && !t2Hit && b.low <= t2) t2Hit = true
                     if (t2Hit && !t3Hit && b.low <= t3) {
                         t3Hit = true
-                        closedIdx = i
-                        break
+                        if (slToCostIdx == null || i > slToCostIdx) {
+                            closedIdx = i
+                            break
+                        }
                     }
                 }
             }
@@ -947,7 +952,7 @@ object MmcFrameworkEngine {
         val trailSl = when {
             t2Hit -> t1
             t1Hit -> entryPrice
-            else -> origSl + sign * risk * 0.5 * 0.0 // Hard Orig SL until TP1
+            else -> origSl
         }
         val trailLabel = when {
             t2Hit -> "Trail SL (T1)"
@@ -972,6 +977,13 @@ object MmcFrameworkEngine {
         fun fmtIst(idx: Int?): String? =
             idx?.let { bars.getOrNull(it)?.timestamp?.atZone(IST)?.format(IST_TIME_FMT) }
 
+        val validTillIst = if (mode == MmcTradingMode.SCALP_5M) {
+            "15:15 IST (Intraday)"
+        } else {
+            val expDate = last.timestamp.atZone(IST).plusDays(5)
+            String.format(Locale.US, "%02d %s EOD", expDate.dayOfMonth, expDate.month.name.take(3))
+        }
+
         return MmcTradePlan(
             isLong = isLong,
             entryIndex = entryIdx,
@@ -991,7 +1003,8 @@ object MmcFrameworkEngine {
             armedIst = fmtIst(armedIdx) ?: "—",
             triggeredIst = fmtIst(triggeredIdx),
             slToCostIst = fmtIst(slToCostIdx),
-            closedIst = fmtIst(closedIdx)
+            closedIst = fmtIst(closedIdx),
+            validTillIst = validTillIst
         )
     }
 

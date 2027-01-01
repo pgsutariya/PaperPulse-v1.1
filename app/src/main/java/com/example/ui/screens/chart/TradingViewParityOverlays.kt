@@ -565,6 +565,69 @@ object TradingViewParityOverlays {
             }
         }
 
+        // 18. Zonex Multi-Asset Scanners (Pattern boxes + trigger markers + Risk/Reward zones + Entry/SL/T1–T3)
+        if (overlays.zonexScanners && analysis.zonexOverlay.hasData) {
+            val zx = analysis.zonexOverlay
+            val endSec = timeAt(lastIdx) ?: 0L
+            zx.setups.take(5).forEachIndexed { idx, s ->
+                val sStart = timeAt(s.startIndex.coerceIn(0, lastIdx))
+                val sEnd = timeAt(s.endIndex.coerceIn(0, lastIdx))
+                val colorHex = if (s.isBullish) "#06B6D4" else "#F97316"
+                if (sStart != null && sEnd != null && s.patternHigh.isFinite() && s.patternLow.isFinite()) {
+                    zoneBoxes += ChartZoneBoxSpec(
+                        id = "zonex_box_$idx",
+                        high = s.patternHigh,
+                        low = s.patternLow,
+                        startTimeSec = sStart,
+                        endTimeSec = max(sEnd, sStart + 60L),
+                        colorHex = colorHex,
+                        label = "${s.shortBadge} ${s.confidenceScore}%"
+                    )
+                }
+                if (sEnd != null) {
+                    markers += ChartMarkerSpec(
+                        timeSec = sEnd,
+                        colorHex = if (s.isBullish) "#00E5A3" else "#FF5C7C",
+                        shape = if (s.isBullish) "arrowUp" else "arrowDown",
+                        position = if (s.isBullish) "belowBar" else "aboveBar",
+                        text = "${s.shortBadge} ${s.confidenceScore}%"
+                    )
+                }
+            }
+            val primaryPlan = zx.setups.firstOrNull()?.tradePlan ?: zx.tradePlan
+            primaryPlan?.let { tp ->
+                val eStart = timeAt(tp.entryIndex.coerceIn(0, lastIdx))
+                if (eStart != null && endSec >= eStart) {
+                    zoneBoxes += ChartZoneBoxSpec(
+                        id = "zonex_risk_zone",
+                        high = max(tp.entryPrice, tp.origSl),
+                        low = min(tp.entryPrice, tp.origSl),
+                        startTimeSec = eStart,
+                        endTimeSec = endSec,
+                        colorHex = "#EF4444",
+                        label = "ZX Risk"
+                    )
+                    zoneBoxes += ChartZoneBoxSpec(
+                        id = "zonex_reward_zone",
+                        high = max(tp.entryPrice, tp.t3),
+                        low = min(tp.entryPrice, tp.t3),
+                        startTimeSec = eStart,
+                        endTimeSec = endSec,
+                        colorHex = "#22C55E",
+                        label = "ZX Reward"
+                    )
+                }
+                priceLines += ChartPriceLineSpec("zonex_entry", tp.entryPrice, "#38BDF8", "ZX Entry", LINE_STYLE_SOLID, 2)
+                priceLines += ChartPriceLineSpec("zonex_sl", tp.origSl, "#EF4444", "ZX SL", LINE_STYLE_DASHED, 2)
+                if (kotlin.math.abs(tp.trailSl - tp.origSl) > 1e-6) {
+                    priceLines += ChartPriceLineSpec("zonex_trail", tp.trailSl, "#FBBF24", tp.trailLabel, LINE_STYLE_SOLID, 2)
+                }
+                priceLines += ChartPriceLineSpec("zonex_t1", tp.t1, "#22C55E", "ZX T1", LINE_STYLE_DASHED, 1)
+                priceLines += ChartPriceLineSpec("zonex_t2", tp.t2, "#22C55E", "ZX T2", LINE_STYLE_DASHED, 1)
+                priceLines += ChartPriceLineSpec("zonex_t3", tp.t3, "#22C55E", "ZX T3", LINE_STYLE_SOLID, 2)
+            }
+        }
+
         return ParityOverlayBundle(
             priceLines = priceLines,
             zoneBoxes = zoneBoxes,

@@ -1091,9 +1091,16 @@ private fun formatIstShortTime(millis: Long): String =
 
 private fun setupTimingLine(setup: TrackedSetup): String = buildString {
     append("Armed ${formatIstTimestamp(setup.armedAtMillis)}")
-    setup.triggeredAtMillis?.let { append(" · Triggered ${formatIstTimestamp(it)}") }
-    setup.breakEvenAtMillis?.let { append(" · SL to cost ${formatIstTimestamp(it)}") }
-    setup.closedAtMillis?.let { append(" · Closed ${formatIstTimestamp(it)}") }
+    val trigStr = setup.triggeredAtMillis?.let { formatIstTimestamp(it) }
+    val beStr = setup.breakEvenAtMillis?.let { formatIstTimestamp(it) }
+    val closeStr = setup.closedAtMillis?.let { formatIstTimestamp(it) }
+    trigStr?.let { append(" · Triggered $it") }
+    if (beStr != null) {
+        if (beStr == trigStr) append(" · SL to cost (at fill)") else append(" · SL to cost $beStr")
+    }
+    if (closeStr != null) {
+        if (closeStr == trigStr) append(" · Closed same bar") else append(" · Closed $closeStr")
+    }
 }
 
 private fun statusLabel(status: SetupStatus, isStopAtCost: Boolean = false): String = when (status) {

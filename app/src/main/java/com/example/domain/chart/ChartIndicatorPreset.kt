@@ -231,6 +231,11 @@ enum class ChartIndicator(
         displayName = "MMC Suite (11 Concepts + Trade)",
         subtitle = "Mirror, QFL, ROS, Gapism, Inv Gap, Wick 50%, FM·BMS, Trap+CCP, Range/Time, Insider S/D, VSA + SL/T1–T3",
         category = ChartIndicatorCategory.OVERLAYS
+    ),
+    ZONEX_SCANNERS(
+        displayName = "Zonex Scanners (77 + Trade Levels)",
+        subtitle = "Multi-asset patterns & SMC box + Entry, SL, Trail SL & Targets T1–T3 on every chart",
+        category = ChartIndicatorCategory.OVERLAYS
     )
 }
 

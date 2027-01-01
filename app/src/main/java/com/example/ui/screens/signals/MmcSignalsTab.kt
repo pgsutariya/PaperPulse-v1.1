@@ -77,8 +77,56 @@ import kotlin.math.abs
 
 private enum class MmcTabMode(val label: String) {
     SCANNER("Scanner"),
+    OPEN("Open"),
+    TIERS("Tiers"),
+    PERFORMANCE("Performance"),
+    JOURNAL("Journal"),
     RMS_CALC("RMS Sizing"),
     GUIDE("All Concepts")
+}
+
+private fun MmcScanItem.toUnifiedCard(): UnifiedSignalCardData {
+    val tp = tradePlan
+    val passed = checks
+        .filter { it.passed && it.id != MmcConceptId.RMS_CMS && it.id != MmcConceptId.BAR_REPLAY }
+    val tier = when {
+        confluenceScore >= 75 -> "A+ · High Confluence"
+        confluenceScore >= 55 -> "A · Standard Setup"
+        else -> "B · Watchlist"
+    }
+    return UnifiedSignalCardData(
+        id = "mmc_${symbol}_${timeframe.name}_${tp.armedIst}",
+        symbol = symbol,
+        marketBadge = "${group.label} · ${timeframe.label}",
+        isLong = tp.isLong,
+        tierLabel = tier,
+        scoreText = "Score $confluenceScore",
+        currencySymbol = segment.currencySymbol,
+        currentReturnPct = tp.currentReturnPct,
+        progressPct = tp.progressPct,
+        entryPrice = tp.entryPrice,
+        origSl = tp.origSl,
+        trailSl = tp.trailSl,
+        trailLabel = tp.trailLabel,
+        t1 = tp.t1,
+        t2 = tp.t2,
+        t3 = tp.t3,
+        rrRatio = tp.rrRatio,
+        summaryLine = "$headlineSummary — ${passed.size} Conf · ${passed.joinToString(" · ") { it.id.shortLabel }}",
+        badgePills = checks
+            .filter { it.id != MmcConceptId.RMS_CMS && it.id != MmcConceptId.BAR_REPLAY }
+            .map { ((if (it.passed) "✓ " else "· ") + it.id.shortLabel) to it.passed },
+        armedIst = tp.armedIst,
+        triggeredIst = tp.triggeredIst,
+        slToCostIst = tp.slToCostIst,
+        closedIst = tp.closedIst,
+        validTillIst = tp.validTillIst,
+        statusLabel = tp.status.badgeLabel,
+        isTriggered = tp.triggeredIst != null,
+        isTrailOrCost = tp.slMovedToCost,
+        isClosed = tp.status == MmcTradeStatus.CLOSED_SL || tp.status == MmcTradeStatus.CLOSED_T3,
+        screenerKey = passed.joinToString(",") { it.id.shortLabel }
+    )
 }
 
 data class MmcTabState(
@@ -112,6 +160,9 @@ internal fun MmcSignalsTab(
 ) {
     var subMode by rememberSaveable { mutableStateOf(MmcTabMode.SCANNER) }
     var inverseFilterLocal by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var instrumentFilter by rememberSaveable { mutableStateOf("All") }
+    var conceptFilter by rememberSaveable { mutableStateOf("All Concepts") }
 
     var calcCapitalText by rememberSaveable { mutableStateOf("100000") }
     var calcRiskPctText by rememberSaveable { mutableStateOf("1.0") }
@@ -122,30 +173,53 @@ internal fun MmcSignalsTab(
     var calcLotText by rememberSaveable { mutableStateOf("25") }
     var calcLabel by rememberSaveable { mutableStateOf("Example A: Nifty 5m Scalp") }
 
+    val instrumentOptions = remember { listOf("All") + VwapAssetGroup.entries.map { it.label } }
+    val conceptOptions = remember {
+        listOf("All Concepts") + MmcConceptId.entries
+            .filter { it != MmcConceptId.RMS_CMS && it != MmcConceptId.BAR_REPLAY }
+            .map { it.shortLabel }
+    }
+
     val filtered = remember(
         state.items,
         state.selectedGroup,
         state.triggeredOnly,
         state.gapismOnly,
         inverseFilterLocal,
-        state.activeWindowOnly
+        state.activeWindowOnly,
+        searchQuery,
+        instrumentFilter,
+        conceptFilter
     ) {
+        val q = searchQuery.trim()
         state.items.filter { item ->
             (state.selectedGroup == null || item.group == state.selectedGroup) &&
                 (!state.triggeredOnly || item.activeDirection != null) &&
                 (!state.gapismOnly || item.hasGapismSignal) &&
                 (!inverseFilterLocal || item.hasInverseGapism) &&
-                (!state.activeWindowOnly || item.inActiveWindow)
+                (!state.activeWindowOnly || item.inActiveWindow) &&
+                (instrumentFilter == "All" || item.group.label.equals(instrumentFilter, true)) &&
+                (conceptFilter == "All Concepts" || item.checks.any { it.passed && it.id.shortLabel == conceptFilter }) &&
+                (q.isEmpty() || item.symbol.contains(q, true) || item.headlineSummary.contains(q, true) || item.group.label.contains(q, true))
         }
     }
 
-    val subTabs = remember(filtered.size) {
+    val unifiedItems = remember(filtered) { filtered.map { it.toUnifiedCard() } }
+    val openCount = remember(unifiedItems) { unifiedItems.count { !it.isClosed } }
+    val closedCount = remember(unifiedItems) { unifiedItems.count { it.isClosed } }
+    val itemBySymbol = remember(state.items) { state.items.associateBy { it.symbol } }
+
+    val subTabs = remember(filtered.size, openCount, closedCount) {
         MmcTabMode.entries.map { m ->
             SignalSubTabItem(
                 key = m.name,
                 label = m.label,
                 count = when (m) {
                     MmcTabMode.SCANNER -> filtered.size
+                    MmcTabMode.OPEN -> openCount
+                    MmcTabMode.TIERS -> 3
+                    MmcTabMode.PERFORMANCE -> if (closedCount > 0) closedCount else null
+                    MmcTabMode.JOURNAL -> closedCount
                     MmcTabMode.RMS_CALC -> null
                     MmcTabMode.GUIDE -> MmcFrameworkEngine.conceptCatalog.size
                 },
@@ -163,6 +237,22 @@ internal fun MmcSignalsTab(
                 .padding(horizontal = 14.dp, vertical = 4.dp)
                 .testTag("mmc_subtab_bar")
         )
+
+        if (subMode != MmcTabMode.RMS_CALC && subMode != MmcTabMode.GUIDE) {
+            UnifiedFilterSearchBar(
+                searchQuery = searchQuery,
+                onSearchChange = { searchQuery = it },
+                instrumentOptions = instrumentOptions,
+                selectedInstrument = instrumentFilter,
+                onSelectInstrument = { instrumentFilter = it },
+                screenerOptions = conceptOptions,
+                selectedScreener = conceptFilter,
+                onSelectScreener = { conceptFilter = it },
+                searchPlaceholder = "Search MMC symbol, concept…",
+                testTagPrefix = "mmc",
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+            )
+        }
 
         if (state.isScanning) {
             LinearProgressIndicator(
@@ -199,6 +289,44 @@ internal fun MmcSignalsTab(
                     subMode = MmcTabMode.RMS_CALC
                 },
                 contentPadding = contentPadding
+            )
+
+            MmcTabMode.OPEN -> UnifiedTierPerfJournalContent(
+                mode = UnifiedLifecycleView.OPEN,
+                items = unifiedItems,
+                contentPadding = contentPadding,
+                onOpenChart = { card ->
+                    itemBySymbol[card.symbol]?.let { onOpenChart(it.symbol, it.timeframe.label) }
+                },
+                onTrade = { card -> itemBySymbol[card.symbol]?.let(onTradeSignal) }
+            )
+
+            MmcTabMode.TIERS -> UnifiedTierPerfJournalContent(
+                mode = UnifiedLifecycleView.TIERS,
+                items = unifiedItems,
+                contentPadding = contentPadding,
+                onOpenChart = { card ->
+                    itemBySymbol[card.symbol]?.let { onOpenChart(it.symbol, it.timeframe.label) }
+                }
+            )
+
+            MmcTabMode.PERFORMANCE -> UnifiedTierPerfJournalContent(
+                mode = UnifiedLifecycleView.PERFORMANCE,
+                items = unifiedItems,
+                contentPadding = contentPadding,
+                onOpenChart = { card ->
+                    itemBySymbol[card.symbol]?.let { onOpenChart(it.symbol, it.timeframe.label) }
+                }
+            )
+
+            MmcTabMode.JOURNAL -> UnifiedTierPerfJournalContent(
+                mode = UnifiedLifecycleView.JOURNAL,
+                items = unifiedItems,
+                contentPadding = contentPadding,
+                onOpenChart = { card ->
+                    itemBySymbol[card.symbol]?.let { onOpenChart(it.symbol, it.timeframe.label) }
+                },
+                onTrade = { card -> itemBySymbol[card.symbol]?.let(onTradeSignal) }
             )
 
             MmcTabMode.RMS_CALC -> MmcRmsCalculatorContent(
@@ -845,8 +973,17 @@ private fun MmcProgressBar(
 private fun buildTimestampLine(tp: MmcTradePlan): String {
     val parts = mutableListOf("Armed ${tp.armedIst}")
     tp.triggeredIst?.let { parts += "Triggered $it" }
-    tp.slToCostIst?.let { parts += "SL to cost $it" }
-    tp.closedIst?.let { parts += "Closed $it" }
+    tp.slToCostIst?.let {
+        if (it == tp.triggeredIst) parts += "SL to cost (at fill)"
+        else parts += "SL to cost $it"
+    }
+    tp.closedIst?.let {
+        if (it == tp.triggeredIst) parts += "Closed same bar"
+        else parts += "Closed $it"
+    }
+    if (tp.closedIst == null && tp.validTillIst.isNotBlank() && tp.validTillIst != "—") {
+        parts += "Valid till ${tp.validTillIst}"
+    }
     return parts.joinToString(" · ")
 }
 

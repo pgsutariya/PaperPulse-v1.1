@@ -652,8 +652,20 @@ private fun AmdPocSignalCard(
                     )
                 }
             }
-            val closedAtMillis = remember(a.symbol, item.timeframe, lifecycle.isClosed) {
-                if (lifecycle.isClosed) System.currentTimeMillis() else null
+            val closedAtMillis = remember(a.symbol, item.timeframe, lifecycle.isClosed, stopState?.triggeredAtMillis) {
+                SignalStopManager.resolveClosedAt(
+                    key = "amd:${a.symbol}_${item.timeframe.name}_${dir?.name}",
+                    isClosed = lifecycle.isClosed,
+                    triggeredAtMillis = stopState?.triggeredAtMillis
+                )
+            }
+            val validTillText = remember(a.symbol, a.segment, stopState?.effectiveStop, isLong) {
+                com.example.ui.components.formatValidTillInstant(
+                    expiresAtMillis = null,
+                    segment = a.segment,
+                    stopPrice = stopState?.effectiveStop,
+                    isLong = isLong
+                )
             }
 
             // Levels Row
@@ -736,13 +748,15 @@ private fun AmdPocSignalCard(
                 item.armedAtMillis,
                 stopState?.triggeredAtMillis,
                 stopState?.breakEvenAtMillis,
-                closedAtMillis
+                closedAtMillis,
+                validTillText
             ) {
                 SignalStopManager.formatTimingLine(
                     armedAtMillis = item.armedAtMillis,
                     triggeredAtMillis = stopState?.triggeredAtMillis,
                     breakEvenAtMillis = stopState?.breakEvenAtMillis,
-                    closedAtMillis = closedAtMillis
+                    closedAtMillis = closedAtMillis,
+                    validTillText = validTillText
                 )
             }
             SignalLifecycleTimingRow(

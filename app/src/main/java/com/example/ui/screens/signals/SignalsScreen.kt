@@ -107,6 +107,7 @@ import com.example.ui.theme.LocalTradingColors
 import com.example.ui.components.GeminiMorningTradePlanCard
 import com.example.ui.theme.MonoPriceMedium
 import com.example.ui.theme.MonoPriceSmall
+import com.example.ui.screens.signals.zonex.ZonexSignalsTab
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Locale
@@ -121,6 +122,8 @@ fun SignalsScreen(
     onOpenFeedSettings: () -> Unit = {},
     onOpenResearchScreener: () -> Unit = {},
     onShowMessage: (String) -> Unit = {},
+    requestedTab: SignalsTab? = null,
+    onRequestedTabConsumed: () -> Unit = {},
     viewModel: SignalsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -131,6 +134,13 @@ fun SignalsScreen(
     val cprState by viewModel.cprTab.collectAsStateWithLifecycle()
     val mmcState by viewModel.mmcTab.collectAsStateWithLifecycle()
     val tradingColors = LocalTradingColors.current
+
+    androidx.compose.runtime.LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            viewModel.setTab(requestedTab)
+            onRequestedTabConsumed()
+        }
+    }
 
     androidx.compose.runtime.LaunchedEffect(viewModel) {
         viewModel.messages.collect { msg -> onShowMessage(msg) }
@@ -219,6 +229,7 @@ fun SignalsScreen(
             SignalsTab.ASTRO_EVENTS -> "${tab.label} (${state.astroAlerts.upcomingCount})"
             SignalsTab.LION_STOCKS -> tab.label
             SignalsTab.SWING_SCANNERS -> tab.label
+            SignalsTab.ZONEX -> tab.label
         }
     }
     val hiddenTabCount = (SignalsTab.entries.size - visibleTabs.size).coerceAtLeast(0)
@@ -585,13 +596,13 @@ fun SignalsScreen(
                             selectedContainerColor = when (tab) {
                                 SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.QUANT_GROWTHVISTA, SignalsTab.WHALE_FOOTPRINT, SignalsTab.LION_STOCKS -> tradingColors.bullishContainer
                                 SignalsTab.AMD_POC, SignalsTab.OPTION_SCALPER, SignalsTab.ASTRO_EVENTS -> tradingColors.amberContainer
-                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.MMC, SignalsTab.SWING_SCANNERS -> tradingColors.violetContainer
+                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.MMC, SignalsTab.SWING_SCANNERS, SignalsTab.ZONEX -> tradingColors.violetContainer
                                 else -> MaterialTheme.colorScheme.primaryContainer
                             },
                             selectedLabelColor = when (tab) {
                                 SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.QUANT_GROWTHVISTA, SignalsTab.WHALE_FOOTPRINT, SignalsTab.LION_STOCKS -> tradingColors.bullish
                                 SignalsTab.AMD_POC, SignalsTab.OPTION_SCALPER, SignalsTab.ASTRO_EVENTS -> tradingColors.amber
-                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.MMC, SignalsTab.SWING_SCANNERS -> tradingColors.violet
+                                SignalsTab.LIQ_DELTA_HTF, SignalsTab.VOLATILITY, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.MMC, SignalsTab.SWING_SCANNERS, SignalsTab.ZONEX -> tradingColors.violet
                                 else -> MaterialTheme.colorScheme.primary
                             }
                         )
@@ -617,8 +628,8 @@ fun SignalsScreen(
                 )
             }
 
-            // Persistent Strict MTF + Auto Paper-Trade strip on all tabs EXCEPT Saved, Performance (History), Setups, VWAP Pro, TV Suite, CPR + ATR, Lion Stocks, and Swing Setups
-            if (selectedTab != SignalsTab.SAVED && selectedTab != SignalsTab.HISTORY && selectedTab != SignalsTab.SETUPS && selectedTab != SignalsTab.VWAP_PRO && selectedTab != SignalsTab.TV_SUITE && selectedTab != SignalsTab.CPR_MOMENTUM && selectedTab != SignalsTab.LION_STOCKS && selectedTab != SignalsTab.SWING_SCANNERS) {
+            // Persistent Strict MTF + Auto Paper-Trade strip on all tabs EXCEPT Saved, Performance (History), Setups, VWAP Pro, TV Suite, CPR + ATR, Lion Stocks, Swing Setups, and Zonex
+            if (selectedTab != SignalsTab.SAVED && selectedTab != SignalsTab.HISTORY && selectedTab != SignalsTab.SETUPS && selectedTab != SignalsTab.VWAP_PRO && selectedTab != SignalsTab.TV_SUITE && selectedTab != SignalsTab.CPR_MOMENTUM && selectedTab != SignalsTab.LION_STOCKS && selectedTab != SignalsTab.SWING_SCANNERS && selectedTab != SignalsTab.ZONEX) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -978,6 +989,7 @@ fun SignalsScreen(
                     LionStocksSignalsTab(
                         contentPadding = signalsContentPadding,
                         onOpenResearchScreener = onOpenResearchScreener,
+                        onOpenChart = onOpenChart,
                         quotesBySymbol = state.quotesBySymbol,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -1021,7 +1033,16 @@ fun SignalsScreen(
                     SwingScannersSignalsTab(
                         contentPadding = signalsContentPadding,
                         onOpenResearchScreener = onOpenResearchScreener,
+                        onOpenChart = onOpenChart,
                         quotesBySymbol = state.quotesBySymbol,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                selectedTab == SignalsTab.ZONEX -> {
+                    ZonexSignalsTab(
+                        contentPadding = signalsContentPadding,
+                        onOpenChart = onOpenChart,
                         modifier = Modifier.fillMaxSize()
                     )
                 }

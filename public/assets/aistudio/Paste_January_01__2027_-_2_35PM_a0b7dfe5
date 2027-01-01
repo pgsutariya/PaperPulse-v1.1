@@ -1,0 +1,1931 @@
+https://www.mystocks.in/
+
+
+Zonex Scanner Interface and Live previews
+
+
+Key Features & Quick Launch — Zonex
+Explore what you can do & jump directly to any feature in 1 click  |  किसी भी फ़ीचर को 1 क्लिक में खोलें
+
+×
+🎯 Pattern Pullback Monitor
+Retracement Math
+Track stocks that have pulled back into their recent pattern range while holding above the Pattern Low / High — filter by exact retracement depth (%).
+
+वे स्टॉक्स ट्रैक करें जो पैटर्न बनने के बाद वापस पैटर्न रेंज के अंदर पुलबैक हुए हैं और पैटर्न बेस के ऊपर टिके हैं।
+
+📖 How It Works & Demo
+Open Pattern Pullback Monitor →
+📊 Extended Historical Study & Pattern Charts
+Multi-Year Backtest
+Study any scanner over extended historical data with Step-Extension R, Fixed Range Extension, or Base Reset (0R) outcomes and interactive post-pattern price charts.
+
+किसी भी स्कैनर को लंबे ऐतिहासिक डेटा पर बैकटेस्ट करें — Step-Extension R / Fixed Extension परिणाम और ऐतिहासिक पैटर्न चार्ट के साथ।
+
+📖 How It Works & Demo
+Open Backtest →
+⭐ Master Dashboard (Multi-Scanner Matches)
+Unified Hub
+Run all your Favourite Scanners together in one timeframe-wise consolidated report that highlights Multi-Scanner Match stocks at the top.
+
+अपने सभी पसंदीदा स्कैनर्स को एक साथ चलाकर एक टाइमफ़्रेम-वाइज़ मास्टर रिपोर्ट और मल्टी-स्कैनर मैच स्टॉक्स देखें।
+
+📖 How It Works & Demo
+Open Master Dashboard →
+📅 Historical Scan (Date & Stock Signal Log)
+Signal Audit
+Audit historical signals by Date Range or History Candles — filter Level Crossed, Inside Range, and Broken setups and export to Excel.
+
+तारीख या कैंडल्स के आधार पर सभी ऐतिहासिक सिग्नल (Crossed, Inside Range, Base Broken) देखें और Excel में एक्सपोर्ट करें।
+
+📖 How It Works & Demo
+Open Historical Scan →
+🕯️ 7 NSE Timeframes & Closed-Candle Scan
+Exact IST Bars
+Scan 15m, 25m, 60m, 75m, 125m, Daily & Weekly NSE-aligned candles with Last Closed Candle protection against false signals.
+
+15m, 25m, 60m, 75m, 125m, Daily व Weekly पर सटीक NSE कैंडल्स स्कैन करें (केवल क्लोज़्ड कैंडल विकल्प के साथ)।
+
+📖 How It Works
+Start 4-Step Scan →
+🎨 Live Visual Diagram & Custom Rules
+Zero Coding
+Compare Strict, Moderate & Relaxed side-by-side, save your permanent ★ Custom preset, and watch the Live Setup Diagram update immediately.
+
+Strict, Moderate व Relaxed के नियम एक साथ तुलना करें, अपने ★ Custom नियम हमेशा के लिए सेव करें और लाइव डायग्राम देखें।
+
+Live Diagram →
+⚡ Dual Interface: Standard & Pro Mode
+Beginner + Pro
+Use the clean 4-step Standard Wizard for clutter-free scanning, or switch to the 3-panel Pro Power Dashboard anytime.
+
+साफ़-सुथरे 4-स्टेप Standard Mode या पूरे 3-पैनल Pro Dashboard के बीच अपनी सुविधा के अनुसार कभी भी स्विच करें।
+
+📖 How It Works
+⚡ Switch to Pro Dashboard →
+★ Saved Scans, Favourites & NSE Lists
+1-Click Sync
+Sync official Nifty 50/100/200/500 lists in 1 click, save favourite scan setups, and shortlist stock snapshots permanently.
+
+1 क्लिक में Nifty 50/100/200/500 सिंक करें, पसंदीदा स्कैन सेव करें और स्टॉक्स को हमेशा के लिए शॉर्टलिस्ट करें।
+
+📖 How It Works
+★ Saved Scans →
+★ Favourite Stocks →
+
+
+Explore All Features — Complete Zonex Directory
+Complete directory of every Zonex feature—what it does, practical benefits, direct 1-click launcher, and inline visual location guide.
+
+Zonex के हर छोटे-से-छोटे और बड़े-से-बड़े फ़ीचर का नाम, विस्तृत जानकारी और सीधा लॉन्चर / इनलाइन लोकेशन गाइड।
+
+✨ 27 Total Features
+🟢 14 Direct Launch
+🟠 13 Chart & Toolbar Guides
+✨ All (27)
+🎯 Core USPs (2)
+🕯️ Scanners & Rules (5)
+📈 Chart Card & View Large (7)
+📊 Backtest & History (2)
+🔔 Alerts, Saved & Tabs (8)
+📡 Data & Help (3)
+🔍 Search feature (e.g. View Large, Pullback, ATR, Excel)...
+1. Feature Name / फ़ीचर का नाम
+2. Detailed Explanation & Benefit / विस्तृत जानकारी और फ़ायदा
+3. Action / Launch / उस फ़ीचर पर जाएँ
+🎯
+Pattern Pullback Monitor
+पैटर्न पुलबैक मॉनिटर (Retracement USP)
+Signature USP
+● Direct Open
+Automatically detects confirmed chart setups that first moved in pattern direction (e.g. 0.25R to 1R+) and have now pulled back inside their original pattern range while keeping the Pattern Base intact.
+
+उन स्टॉक्स को पकड़ता है जहाँ पैटर्न कन्फर्म होकर आगे बढ़ने के बाद कीमत वापस पैटर्न रेंज के अंदर बेहतर लेवल (Pullback Zone) में आई हो और मूल Pattern Base सुरक्षित हो।
+
+Location: Top-Right ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES (Direct Open or [↗] New Tab) — कहाँ मिलेगा: ऊपर दाएँ ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES (सीधा खोलें या [↗] नए टैब में)
+Scans full intraday history, ~1 Year Daily & ~2 Years Weekly structures (Readymade HTF + ★ My Saved Scans) — इंट्राडे हिस्ट्री, ~1 साल Daily और ~2 साल Weekly स्ट्रक्चर्स स्कैन करता है (Readymade HTF व ★ My Saved Scans)
+Dedicated Daily EOD Email Alert (e.g. 15:40 IST + ▶ Send Now) & ⚡ Market Hours Periodic Check (09:30–15:15 IST, e.g. Every 30 Mins) + Excel export — अलग Daily EOD Email Alert (जैसे 15:40 IST + ▶ Send Now) और ⚡ Market Hours Periodic Check (09:30–15:15 IST, जैसे Every 30 Mins) + Excel रिपोर्ट
+Open Pullback Monitor →
+↗
+Open directly or [↗] in New Tab · सीधा खोलें या [↗] नए टैब में
+⭐
+Master Dashboard (Multi-Scanner Hub)
+मास्टर डैशबोर्ड (सभी पसंदीदा स्कैनर्स एक साथ)
+Multi-Match Hub
+● Direct Open
+Runs all your saved Favourite Scanners together in a single click and highlights stocks matching 2 or more independent scanners right at the top.
+
+आपके सभी सेव किए गए पसंदीदा स्कैनर्स को 1 क्लिक में एक साथ रन करता है और एक से अधिक स्कैनर्स में मैच होने वाले स्टॉक्स सबसे ऊपर दिखाता है।
+
+Location: Top-Right ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES (Direct Open or [↗] New Tab) — कहाँ मिलेगा: ऊपर दाएँ ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES (सीधा खोलें या [↗] नए टैब में)
+Timeframe filter dropdown (ALL or single TF) + Green/Red directional rows — टाइमफ़्रेम फ़िल्टर (ALL या सिंगल TF) और दिशा के अनुसार हरी/लाल रोज़
+Data Freshness banner with Stale/Missing warning + Master Email Alert & Excel download — डेटा ताज़गी बैनर, Stale/Missing चेतावनी, Master Email Alert और 1-क्लिक Excel डाउनलोड
+Open Master Dashboard →
+↗
+Open directly or [↗] in New Tab · सीधा खोलें या [↗] नए टैब में
+📊
+Multi-Year Historical Backtest
+मल्टी-ईयर हिस्टोरिकल बैकटेस्ट व पैटर्न चार्ट्स
+Multi-Year Study
+● Direct Open
+Evaluates how your active scanner performed across historical candles—tracking 1x+, 2x+ extensions, active pullback zones, and clear Red/Grey Opposite-Level status.
+
+किसी भी स्कैनर को पिछले वर्षों की कैंडल्स पर टेस्ट करें — पैटर्न बनने के बाद कीमत 1x+/2x+ गई या Opposite Level क्रॉस हुआ, हर पुराने सिग्नल के चार्ट के साथ देखें।
+
+Location: Top-Right ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES (Direct Open or [↗] New Tab) — कहाँ मिलेगा: ऊपर दाएँ ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES (सीधा खोलें या [↗] नए टैब में)
+1-click "Max Available Candles" fill + automatic time-span calculator — 1-क्लिक "Max Available Candles" बटन और ऑटोमैटिक समय-अवधि कैलकुलेटर
+Detailed Outcome Table, Date-Wise Matrix, ‹ Prev / Next › charts & Backtest Excel export — विस्तृत Outcome Table, Date-Wise Matrix, ‹ Prev / Next › चार्ट्स और Backtest Excel रिपोर्ट
+Open Backtest →
+↗
+Open directly or [↗] in New Tab · सीधा खोलें या [↗] नए टैब में
+📅
+Historical Scan (Date-Range Signal Audit)
+हिस्टोरिकल स्कैन (तारीख व स्टॉक सिग्नल लॉग)
+Signal Audit
+● Direct Open
+Audits historical pattern triggers across a specific From–To calendar date range or candle count, with instant filtering by Stock, Date, or Pattern Status.
+
+चुनी हुई तारीखों (From Date – To Date) या पिछली कैंडल्स के बीच बने सभी सिग्नल्स को स्टॉक, तारीख व स्टेटस के अनुसार तुरंत छाँटें और Excel में एक्सपोर्ट करें।
+
+Location: Top-Right ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES (Direct Open or [↗] New Tab) — कहाँ मिलेगा: ऊपर दाएँ ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES (सीधा खोलें या [↗] नए टैब में)
+3-way instant filter: Symbol dropdown, Date dropdown & Status filter + dedicated Excel report — स्टॉक नाम, तारीख और स्टेटस के 3 इंस्टेंट फ़िल्टर्स + अलग Historical Scan Excel डाउनलोड
+Open Historical Scan →
+↗
+Open directly or [↗] in New Tab · सीधा खोलें या [↗] नए टैब में
+🎯
+Daily EOD & Live Market Periodic Pullback Email Alerts
+Daily EOD व लाइव मार्केट पीरियॉडिक पुलबैक ईमेल अलर्ट्स
+EOD + Live Periodic
+● Direct Open
+Two dedicated automatic alert modes inside Email Alerts exclusively for Pattern Pullback Monitor—sending post-pattern pullback stocks (with Pattern Low/High intact, scanner names & mini-charts) both at market close and periodically during live market hours.
+
+Email Alerts के अंदर Pattern Pullback Monitor के लिए 2 विशेष ऑटोमैटिक अलर्ट मोड्स — जो सुरक्षित Pattern Low/High वाले पुलबैक स्टॉक्स की लिस्ट स्कैनर नाम और मिनी-चार्ट्स के साथ बाज़ार बंद होने पर (EOD) और लाइव मार्केट के दौरान तय अंतराल पर भेजते हैं।
+
+🎯 Daily EOD Pattern Pullback Monitor Alert: Choose Scans Source (e.g. Readymade HTF + Manual Scans), Watchlist (e.g. FnO), EOD Time in IST (e.g. 15:40) + instant "▶ Send Now" test button (emails only scans checked ✓ in Pullback Monitor tab) — 🎯 Daily EOD Pattern Pullback Monitor Alert: इसमें Scans Source (जैसे Readymade HTF + Manual Scans), Watchlist (जैसे FnO) व EOD Time IST (जैसे 15:40) चुनें + तुरंत भेजने के लिए "▶ Send Now" बटन (सिर्फ़ Pullback Monitor टैब में ✓ टिक किए गए स्कैन्स ईमेल होते हैं)
+⚡ Market Hours Periodic Check (09:30–15:15 IST): Separate live toggle to auto-check pullbacks at fixed intervals (e.g. Every 30 Mins) during NSE trading hours — ⚡ Market Hours Periodic Check (09:30–15:15 IST): लाइव बाज़ार के दौरान हर तय समय (जैसे Every 30 Mins) पर अपने-आप पुलबैक चेक कर ईमेल भेजने का अलग टॉगल
+Location: Top-Right ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES ➔ 🔔 Email Alerts — कहाँ मिलेगा: ऊपर दाएँ ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES ➔ 🔔 Email Alerts
+Open Pullback Alerts →
+↗
+Open directly or [↗] in New Tab · सीधा खोलें या [↗] नए टैब में
+🔔
+★ Favourite Scans — Scheduled & Candle-Close Email Alerts
+★ Favourite Scans — शेड्यूल्ड और कैंडल-क्लोज़ ईमेल अलर्ट्स
+Auto-Saves Schedule
+● Direct Open
+Dedicated per-scan scheduler ("★ Favourite Scans — Scheduled Email Alerts") that lets you set an individual 24-hour IST time or intraday candle-close (+2s) trigger for each saved Favourite Scan—auto-saving on change and emailing embedded candlestick mini-charts while Zonex Desktop App is running.
+
+आपके हर सेव किए गए पसंदीदा स्कैन के लिए अलग शेड्यूलर ("★ Favourite Scans — Scheduled Email Alerts") — जहाँ आप 24-घंटे के IST फॉर्मेट में समय या इंट्राडे कैंडल-क्लोज़ (+2 सेकंड) ट्रिगर सेट कर सकते हैं, जो बदलते ही ऑटो-सेव हो जाता है और मिनी-चार्ट्स के साथ ईमेल भेजता है।
+
+★ Favourite Scans — Scheduled Email Alerts: Set individual IST (24-hr) time per saved scan (auto-saves instantly on change) or run on every intraday candle close — ★ Favourite Scans — Scheduled Email Alerts: हर सेव्ड स्कैन के लिए अलग IST (24-घंटे) समय सेट करें (बदलते ही अपने-आप सेव) या हर इंट्राडे कैंडल क्लोज़ पर अलर्ट पाएँ
+Embedded candlestick mini-charts & OHLC levels inside every email + "Only send if matches > 0" toggle (requires PC & Zonex Desktop App running with internet) — हर ईमेल में कैंडलस्टिक मिनी-चार्ट व OHLC लेवल्स + "Only send if matches > 0" विकल्प (इसके लिए PC पर Zonex Desktop App और इंटरनेट चालू रहना ज़रूरी है)
+Location: Top-Right ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES ➔ 🔔 Email Alerts — कहाँ मिलेगा: ऊपर दाएँ ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES ➔ 🔔 Email Alerts
+Open Email Alerts →
+↗
+Open directly or [↗] in New Tab · सीधा खोलें या [↗] नए टैब में
+🔍
+2-Click 70+ Visual Scanner Launcher
+Start New Scan — 70+ विज़ुअल स्कैनर लॉन्चर
+70+ Scanners
+● Direct Open
+Unified collapsible table of 70+ modular scanners across Price Action, Chart Patterns, Smart Money (SMC), Indicators, and Intraday Setups with enlarged visual setup diagrams.
+
+Price Action, Chart Patterns, SMC, Indicators और Intraday की 5 श्रेणियों के 70+ स्कैनर्स बड़े विज़ुअल चार्ट डायग्राम और हिंदी + English नियम गाइड के साथ 2 क्लिक में चलाएँ।
+
+Category pills, Basic/Advanced filter & instant scanner name search — कैटेगरी पिल्स, Basic/Advanced फ़िल्टर और तुरंत स्कैनर नाम सर्च
+Automatically remembers your last selected Watchlist & Timeframe — आपकी चुनी हुई आखिरी Watchlist और Timeframe अपने-आप याद रखता है
+Open Start New Scan →
+↗
+Open directly or [↗] in New Tab · सीधा खोलें या [↗] नए टैब में
+📘
+Scanner Explanation — All Scanners Guide
+सभी 70+ स्कैनर्स की विस्तृत नियम गाइड
+Educational Guide
+● Direct Open
+Browse every scanner in Zonex and click "What this scanner does?" to view bullet-wise candle anatomy, validation rules, and visual diagrams.
+
+सभी स्कैनर्स की कैटेगरी-वाइज़ सूची जहाँ "What this scanner does?" दबाकर किसी भी स्कैनर के पूरे नियम और विज़ुअल डायग्राम सरल हिंदी व English में पढ़े जा सकते हैं।
+
+Searchable across all 5 technical scanner categories — सभी 5 टेक्निकल श्रेणियों में तुरंत सर्च सुविधा
+Explains exact mathematical criteria behind every pattern in English & Hindi — हर पैटर्न के पीछे का सटीक गणित आसान English और हिंदी में समझाता है
+Open All Scanners Guide →
+Opens directly in 1 click · 1-क्लिक में सीधा खुलेगा
+🎛
+Presets Comparison & Permanent ★ Custom Rules
+Strict / Moderate / Relaxed तुलना व ★ My Custom नियम
+Zero Coding
+● Direct Open
+Compare Strict, Moderate, and Relaxed parameter thresholds side-by-side for any scanner, copy any base in 1 click, and save permanent ★ My Custom rules locally on your PC.
+
+किसी भी स्कैनर के Strict, Moderate व Relaxed पैरामीटर्स की आमने-सामने तुलना करें और बिना कोडिंग अपने ★ My Custom नियम हमेशा के लिए अपने PC पर सेव करें।
+
+Saved permanently on your computer—no need to re-enter values after restart — आपके कंप्यूटर पर स्थायी सेव रहता है — दोबारा खोलने पर वैल्यू फिर नहीं भरनी पड़ती
+Applies across Live Scan, Multi-Year Backtest & Pattern Pullback Monitor — Live Scan, Multi-Year Backtest और Pattern Pullback Monitor तीनों में काम करता है
+Opens directly in 1 click · 1-क्लिक में सीधा खुलेगा
+🎨
+Live Interactive Rule Setup Diagram
+लाइव इंटरैक्टिव सेटअप डायग्राम
+Visual Rules
+📍 Location & Guide
+Dynamic visual candlestick/pattern diagram that highlights and updates the exact wick, body, EMA distance, or zone part in real time as you click or adjust scanner rules.
+
+जब आप किसी स्कैनर के पैरामीटर (जैसे विक %, EMA दूरी, ATR रेंज) पर क्लिक या बदलाव करते हैं, तो यह लाइव डायग्राम तुरंत उसी हिस्से को हाइलाइट और अपडेट करके दिखाता है।
+
+Removes guesswork while tuning custom scanner thresholds — कस्टम नियम सेट करते समय किसी भी कन्फ्यूज़न को खत्म करता है
+Includes width drag-resizer in Pro 3-Panel Dashboard — Pro 3-Panel Dashboard में चौड़ाई छोटा-बड़ा करने की सुविधा
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+🕯️
+9 NSE-Aligned IST Timeframes & Closed-Candle Gate
+9 सटीक NSE टाइमफ़्रेम्स व Closed-Candle सुरक्षा
+09:15 IST Bars
+📍 Location & Guide
+Supports 3m, 5m, 15m, 25m, 60m, 75m, 125m, Daily (1d) & Weekly (1wk) candles aligned to NSE 09:15 IST market hours, with Last Closed Candle protection against unfinished bars.
+
+भारतीय बाज़ार (09:15 IST) के अनुसार 3m से लेकर 75m, 125m, Daily व Weekly तक 9 टाइमफ़्रेम्स और अधूरी लाइव कैंडल के फॉल्स सिग्नल रोकने के लिए Closed-Candle सुरक्षा।
+
+Exact 75m (5 bars/day) & 125m (3 bars/day) NSE intraday divisions across the 375-min session — 375-मिनट के NSE सेशन में सटीक 75m (5 कैंडल/दिन) व 125m (3 कैंडल/दिन) विभाजन
+Closed-Candle toggle protects live market scans from half-formed candles — Closed-Candle सुरक्षा लाइव बाज़ार में अधूरी कैंडल से आने वाले फॉल्स सिग्नल रोकती है
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+⤢
+View Large — Split-Screen Interactive Chart View
+⤢ View Large — बड़ा इंटरैक्टिव चार्ट व्यू
+On Chart Card
+📍 Location & Guide
+Expands any matched Stock Chart Card (or Backtest row) into a large split-screen view with full setup math on the left, sharp candlestick + indicator chart on the right, and ‹ Prev / Next › navigation.
+
+हर स्टॉक चार्ट कार्ड को फुल-स्क्रीन स्प्लिट व्यू में बड़ा करके दिखाता है — बाएँ पूरे लेवल्स का गणित और दाएँ बड़ा स्पष्ट चार्ट व ‹ Prev / Next › नेविगेशन।
+
+Live mouse-hover OHLC + EMA readout for every single candle — हर कैंडल पर माउस ले जाने पर लाइव तारीख/समय, OHLC और EMA वैल्यू दिखती है
+Browse all matched stocks via ‹ Prev / Next › without closing the chart — बिना चार्ट बंद किए ‹ Prev / Next › से सभी मैच हुए स्टॉक्स क्रम से देखें
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+ⓘ
+Pure OHLC Metrics & "ⓘ Level Details" Math
+शुद्ध OHLC लेवल्स और "ⓘ Level Details" स्ट्रक्चर गणित
+On Chart Card
+📍 Location & Guide
+Every Stock Chart Card displays Active EMA, ATR (14), Pattern High, and Pattern Low—with an interactive "ⓘ Level Details" button explaining the exact structural base calculation.
+
+हर चार्ट कार्ड पर EMA, ATR (14), Pattern High व Pattern Low की पट्टी और "ⓘ Level Details" बटन होता है जो बताता है कि सपोर्ट/रेज़िस्टेंस बेस किस कैंडल या स्विंग से निकला है।
+
+Transparent exchange OHLC numbers—no hidden or black-box levels — एक्सचेंज के पारदर्शी OHLC लेवल्स — कोई छुपा हुआ फॉर्मूला नहीं
+Shows exact rupee gap & ATR multiple between Pattern High and Pattern Low — Pattern High और Pattern Low के बीच का अंतर रुपये और ATR दोनों में दिखाता है
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+📐
+3-Tier Color-Coded Pattern Range Card & Wide-Range Toggle
+3-रंगों वाला Pattern Range कार्ड (Blue / Yellow / Red) व फ़िल्टर
+On Chart Card
+📍 Location & Guide
+Color-coded banner below every chart classifying pattern size vs ATR into Blue (Compact < 1.25 ATR), Yellow (Standard >= 1.25 ATR), or Red (Wide Range > Max ATR) with a 1-click show/hide strip.
+
+हर चार्ट के नीचे लगा रंगीन कार्ड जो ATR के मुकाबले पैटर्न का साइज़ तुरंत बताता है — नीला (Compact), पीला (Standard), और लाल (Wide Range) + ऊपर 1-क्लिक Show/Hide टॉगल।
+
+Flags oversized high-volatility candles immediately on higher-timeframe charts — बड़े टाइमफ़्रेम चार्ट्स पर असामान्य बड़ी कैंडल्स को तुरंत अलग रंग से पहचानता है
+Separates Wide-Range (> Max ATR, <= 6x) cards cleanly below standard matches — Wide-Range (> Max ATR, <= 6x) कार्ड्स को सामान्य रिज़ल्ट के नीचे अलग क्रम में रखता है
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+🧾
+Exact Match Reason Strip (ⓘ) & Structure Study Note
+स्टॉक सिलेक्ट होने का सटीक गणित (ⓘ) व स्टडी नोट
+On Chart Card
+📍 Location & Guide
+Prints the exact numerical reason why each stock passed the scanner rules (EMA distance, wick %, body ratio) above the chart, plus a structure study note below the chart.
+
+चार्ट के ठीक ऊपर साफ़ अंकों में लिखता है कि यह स्टॉक नियम में क्यों पास हुआ (जैसे EMA दूरी, विक %, रेंज) और बगल के ⓘ बटन पर क्लिक करने पर हर शब्द का अर्थ समझाता है।
+
+Full mathematical transparency on every single matched card — हर मैच हुए कार्ड पर 100% गणितीय पारदर्शिता
+1-click ⓘ glossary explains Low Dist, Opp Wick & ATR Range in plain language — 1-क्लिक ⓘ बटन से Low Dist, Opp Wick और ATR Range का सरल अर्थ तुरंत देखें
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+☆
+☆ Fav — 1-Click Stock Chart Snapshot Shortlist
+☆ Fav — पसंदीदा स्टॉक चार्ट स्नैपशॉट शॉर्टलिस्ट
+On Chart Card
+📍 Location & Guide
+Lets you star (☆ Fav → ★ Saved) any matched Stock Chart Card to save its complete chart & OHLC snapshot permanently into the ★ Favourites tab.
+
+किसी भी पसंद आए स्टॉक कार्ड पर "☆ Fav" दबाकर उस समय के पूरे चार्ट और लेवल्स का स्नैपशॉट "★ Favourites" टैब में स्थायी सेव करें।
+
+Preserves signal timestamp, candlestick chart & OHLC levels even after running new scans — नया स्कैन चलाने के बाद भी पुराना सेव किया चार्ट और OHLC लेवल्स सुरक्षित रहते हैं
+Automatically included in Excel export for easy offline review — ऑफलाइन रिव्यू के लिए Excel रिपोर्ट में भी अपने-आप शामिल होता है
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+📈
+TradingView ↗ Direct NSE Chart Launch
+TradingView ↗ — 1 क्लिक में सीधा NSE चार्ट खोलें
+On Chart Card
+📍 Location & Guide
+Every Stock Chart Card, View Large view, and Backtest Chart includes a direct "TradingView ↗" button that opens that exact NSE symbol in TradingView.
+
+हर स्टॉक चार्ट कार्ड, View Large व्यू और Backtest चार्ट के अंदर "TradingView ↗" बटन मिलता है जो 1 क्लिक में वही NSE स्टॉक TradingView पर खोल देता है।
+
+Automatically formats the NSE ticker symbol (NSE:SYMBOL) — अपने-आप सही NSE सिंबल (NSE:SYMBOL) के साथ लिंक बनाता है
+Opens cleanly in a separate browser tab without disturbing Zonex — चालू Zonex स्क्रीन को छेड़े बिना अलग ब्राउज़र टैब में खुलता है
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+🔄
+Zero-Match Smart Recovery Box (15 / 30 Candles Check)
+0 मैच आने पर स्मार्ट रिकवरी बटन्स (पिछली 15 / 30 कैंडल्स)
+Auto Helper
+📍 Location & Guide
+Whenever a scan finds 0 matches on the latest candle, Zonex displays instant 1-click buttons right inside Results to check the Last 15 Candles, Last 30 Candles, Custom Backtest, or Relaxed Preset.
+
+अगर वर्तमान कैंडल पर कोई स्टॉक मैच न हो (0 मैच), तो खाली स्क्रीन दिखाने के बजाय वहीं से पिछली 15 कैंडल्स, 30 कैंडल्स या Relaxed Preset चेक करने के 1-क्लिक बटन मिलते हैं।
+
+Shows exact calendar duration of 15 & 30 candles for your selected timeframe — चुने हुए टाइमफ़्रेम के हिसाब से 15 व 30 कैंडल्स की सटीक कैलेंडर अवधि दिखाता है
+Switch to Relaxed Preset or launch an instant recent-candles check in 1 click — 1 क्लिक में Relaxed Preset पर री-स्कैन करें या पिछली कैंडल्स के सेटअप देखें
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+★
+My Saved Scanners Workspace (Snapshot & In-Place Modify)
+My Saved Scanners — फुल वर्कस्पेस व इन-प्लेस एडिटिंग
+Dedicated Page
+● Direct Open
+Full-width workspace listing all saved scanners alphabetically on the left with a complete settings snapshot card and Sky-Blue Modify Bar on the right to update Watchlist, Timeframe, or Rules in-place.
+
+बाईं ओर आपके सभी सेव किए गए स्कैनर्स की अल्फाबेटिकल लिस्ट और दाईं ओर पूरा सेटिंग्स स्नैपशॉट व Modify Bar, जहाँ से नया स्कैन बनाए बिना सीधे बदलाव सेव कर सकते हैं।
+
+Location: Top-Right ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES & GUIDES & FEATURES — कहाँ मिलेगा: ऊपर दाएँ ⚙ Settings & Tools ➔ ⚡ ADVANCE FEATURES व GUIDES & FEATURES
+Smart Save naming keeps full scanner name + Timeframe + 1-click ▶ Run or [↗] New-Tab launch — पूरा स्कैनर नाम व Timeframe अपने-आप सेव करता है + 1-क्लिक ▶ Run या [↗] न्यू-टैब लॉन्च
+Open Saved Workspace →
+Opens directly in 1 click · 1-क्लिक में सीधा खुलेगा
+⚡
+Quick-Run Saved Scans 1-Click Launcher
+सेव्ड स्कैन्स 1-क्लिक क्विक-रन लॉन्चर
+1-Click Launch
+● Direct Open
+Fast launcher to search and fire any saved favourite scan preset in a single click or open it directly in a new browser tab.
+
+अपने किसी भी सेव्ड स्कैन को तुरंत सर्च करके 1 क्लिक में रन करें या [↗] से नए ब्राउज़र टैब में खोलें।
+
+Includes 1-click shortcut to jump into the full Settings Snapshot & Edit workspace — यहीं से फुल Settings Snapshot और Edit पेज पर जाने का सीधा शॉर्टकट मिलता है
+Open Saved Scans List →
+↗
+Open directly or [↗] in New Tab · सीधा खोलें या [↗] नए टैब में
+↗
+Multi-Tab Independent Sessions ([↗] & Ctrl + Click)
+मल्टी-टैब इंडिपेंडेंट सेशन्स ([↗] अलग-अलग ब्राउज़र टैब्स)
+Parallel Tabs
+● Direct Open
+Every browser tab runs in its own independent workspace session while sharing the high-speed local market data cache—run multiple timeframes, saved scans, or backtests side-by-side.
+
+हर ब्राउज़र टैब का अपना अलग स्वतंत्र सेशन रहता है — एक टैब में 15m स्कैन खुला रखकर दूसरे टैब में Daily स्कैन या Backtest एक साथ चलाएँ, कोई रिज़ल्ट ओवरराइट नहीं होगा।
+
+Click [↗] or Ctrl+Click on Home cards, Saved Scans & Settings & Tools → ⚡ ADVANCE FEATURES — Home कार्ड्स, Saved Scans और Settings & Tools → ⚡ ADVANCE FEATURES में [↗] या Ctrl+Click दबाएँ
+Clones active scan context into new Backtest [↗] / Pullback [↗] tabs + isolated Excel exports — हर टैब का स्कैन रिज़ल्ट और Excel एक्सपोर्ट दूसरे टैब से पूरी तरह स्वतंत्र रहता है
+Open New Tab Session ↗
+Opens directly in 1 click · 1-क्लिक में सीधा खुलेगा
+🖥
+Dual Interface: Compact Standard Mode & 3-Panel Pro Mode
+डुअल इंटरफ़ेस: Standard Mode और 3-Panel Pro Dashboard
+Beginner + Pro
+● Direct Open
+Launches cleanly in the clutter-free 2-Card Standard Mode by default, while allowing experienced users to switch to the full 3-Panel Pro Power Dashboard anytime.
+
+लॉन्च होने पर साफ़-सुथरा 2-कार्ड Standard Mode खुलता है, और जब चाहें 1 क्लिक में पूरे 3-पैनल Pro Dashboard (बाएँ कंट्रोल्स, बीच में लाइव डायग्राम, दाएँ रिज़ल्ट्स) पर स्विच कर सकते हैं।
+
+Switch back and forth anytime from the top header without losing current scan results — ऊपर हेडर से कभी भी बिना चालू रिज़ल्ट खोए Standard और Pro के बीच स्विच करें
+Switch to Pro Dashboard →
+Opens directly in 1 click · 1-क्लिक में सीधा खुलेगा
+⚙
+Unified Top "Settings & Tools" + ⚡ Advance Features Hub
+टॉप मेन्यू "⚙ Settings & Tools" में सभी ⚡ Advance Features एक साथ
+Top Main Menu
+📍 Location & Guide
+Consolidates Setup & Admin, all 6 ⚡ Advance Features (Saved Scanners, Backtest, Historical Scan, Master Dashboard, Pullback Monitor, Email Alerts with [↗] new-tab chips), Guides & Features, and Display/Language into one clean Light-Theme top menu.
+
+Scan Results पेज से अतिरिक्त बटन्स की भीड़ हटाकर सभी 6 ⚡ Advance Features ([↗] न्यू-टैब सपोर्ट सहित), Setup & Admin, Guides और भाषा सेटिंग्स को ऊपर मुख्य हेडर के "⚙ Settings & Tools" लाइट-थीम मेन्यू में एक ही जगह उपलब्ध कराता है।
+
+Accessible anytime from Home, Wizard, Scan Results, Backtest, or Pro Mode — Home, Wizard, Scan Results, Backtest या Pro Mode — किसी भी स्क्रीन से कभी भी खोलें
+Clean light-theme 2-column cards with 1-click open + [↗] New-Tab launch — क्लीन लाइट-थीम 2-कॉलम कार्ड्स — सीधा खोलें या [↗] से नए टैब में खोलें
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+⬇
+Clean Scan Results Toolbar & Multi-Module Excel Exports
+क्लीन रिज़ल्ट टूलबार (Scan Info + Tools) व 5 Excel एक्सपोर्ट्स
+In Results Toolbar
+📍 Location & Guide
+Keeps the Scan Results topbar ultra-clean with only "ⓘ Scan Info" and "⚙ Tools & Actions" (since Advance Features now live in the top main menu), and exports formatted .xlsx reports from all 5 modules.
+
+Advance Features के ऊपर मुख्य मेन्यू में जाने से रिज़ल्ट स्क्रीन और भी क्लीन रहती है — यहाँ सिर्फ़ "ⓘ Scan Info" और "⚙ Tools & Actions" दिखते हैं, और हर मॉड्यूल से अलग Excel (.xlsx) रिपोर्ट डाउनलोड होती है।
+
+Per-tab accurate Excel download (exports the exact tab you clicked from) — जिस टैब से क्लिक करें उसी टैब का सटीक डेटा Excel (.xlsx) में डाउनलोड होता है
+Includes summary metrics, timestamps, OHLC levels & shortlisted favourites — समरी मेट्रिक्स, टाइमस्टैम्प, OHLC लेवल्स और ★ Favourites सब शामिल रहते हैं
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+📡
+All-Timeframe Data Status, Pre-Fetch & Stockwise Drilldown
+डेटा फ्रेशनेस स्टेटस, 1-क्लिक प्री-फ़ेच व स्टॉक-वाइज़ जांच
+High-Speed Cache
+● Direct Open
+Inspects cache freshness (Fresh, Partial, Stale, Missing) across every Watchlist & Timeframe, pre-fetches all timeframes in 1 click, drills down stock-by-stock, and blocks outdated symbol bars via the Consensus Gate.
+
+सभी टाइमफ़्रेम्स के डेटा की ताज़गी (Fresh / Stale / Missing) दिखाता है, 1 क्लिक में सारा डेटा प्री-फ़ेच करता है, और किसी स्टॉक का पुराना डेटा आने पर उसे लाइव रिज़ल्ट में मिक्स होने से रोकता है।
+
+High-speed local market data cache makes subsequent scans instant — हाई-स्पीड लोकल डेटा कैश की वजह से अगले सभी स्कैन्स तुरंत चलते हैं
+Includes "📦 Stockwise Latest Data Status" drilldown table — हर स्टॉक की आखिरी कैंडल जांचने के लिए "📦 Stockwise Latest Data Status" टेबल
+Open Data Status & Fetch →
+Opens directly in 1 click · 1-क्लिक में सीधा खुलेगा
+📋
+1-Click Official NSE Watchlists & Custom Excel/CSV Lists
+Nifty 50/100/200/500/F&O सिंक व अपनी कस्टम वॉचलिस्ट
+Watchlist Engine
+📍 Location & Guide
+Syncs official NSE index lists (Nifty 50, 100, 200, 500, F&O) in one click and automatically loads any custom .xlsx, .csv, or .txt stock list placed in your watchlists\ folder.
+
+1 क्लिक में ऑफिशियल Nifty 50, 100, 200, 500 व F&O लिस्ट अपडेट करता है, और आपके Zonex के watchlists\ फ़ोल्डर में डाली गई किसी भी .xlsx, .csv या .txt फाइल को अपने-आप वॉचलिस्ट में जोड़ लेता है।
+
+Supports custom sector, portfolio, or personal stock lists without manual typing — बिना मैन्युअल टाइपिंग अपनी सेक्टर, पोर्टफोलियो या पसंदीदा स्टॉक लिस्ट जोड़ें
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+💡
+Language Switcher (EN / HI / Both), (!) Micro-Help & 💡 UI Guide
+भाषा स्विचर (EN / हिंदी / Both), (!) इंस्टेंट मदद और 💡 UI Guide
+EN / HI / Both
+📍 Location & Guide
+Switch UI language between English-only (EN), Hindi-only (हिं), or Bilingual (Both), click any (!) or ⓘ icon across Zonex for instant plain-language help, or toggle the 💡 UI Guide tour.
+
+पूरे ऐप की भाषा केवल English (EN), केवल हिंदी (हिं) या दोनों (Both) पर सेट करें, किसी भी (!) या ⓘ आइकन पर क्लिक करके तुरंत काम समझें, या 💡 UI Guide को ON/OFF करें।
+
+(!) Help icons and 💡 UI Guide (OFF by default) can be toggled ON or OFF anytime — (!) Help आइकन्स और 💡 UI Guide (बाय-डिफ़ॉल्ट OFF) को कभी भी ON या OFF कर सकते हैं
+📍
+Where to Find & How It Works ▾
+/
+कहाँ मिलता है व क्या होता है ▾
+View inline location & preview · कार्ड के अंदर ही लोकेशन व काम देखें
+
+
+NEW SCAN WIZARD
+| स्कैनर चुनें और 1 क्लिक में स्कैन चलाएँ
+🏠 Home
+
+🌐 All Scanners
+77
+
+🕯️ Price Action
+23
+
+📈 Indicator
+18
+
+📐 Chart Patterns
+16
+
+🏦 Smart Money (SMC)
+16
+
+⚡ Intraday Special
+4
+All (77)
+Basic (10)
+Advanced (67)
+🔍 Search scanner by name or keyword (e.g. Hammer, EMA, Volume, Sweep)...
+77 / 77 Scanners
+Scanner Name & Level	Favourite	Explanation / Setup Logic	Visual Diagram
+#1Hammer/Shooting Star After Fall/Rally
+Basic
+Candlestick Reversal
+—	Scans Bullish Hammer & compact exhaustion Pin-Bars (Tab 1 — Bullish, min_atr 0.35/0.45/0.55 ATR) formed strictly at the bottom (<= 25% of ATR) of a deep N-bar Swing Fall (3.50/4.50/5.50+ ATR) with fresh immediate 4-bar drop — and Bearish Shooting Star (Tab 2 — Bearish) at the peak of a steep Swing Rally.	
+Deep Fall (≥4.5 ATR)
+Hammer ↑
+📖 Pattern Study Guide
+→
+#2Hammer/Shooting Star After Consolidation
+Basic
+Candlestick Reversal
+—	Scans Bullish Hammer (Tab 1 — Bullish) and Bearish Shooting Star (Tab 2 — Bearish) strictly formed after a tight N-candle sideways consolidation box, where Hammer Low sits within 0.00 ATR (Pure OHLC) of Consolidation Box Low (and Shooting Star High within 0.00 ATR (Pure OHLC) of Box High) — completely filtering out steep falls and steep rallies.	
+Consol Box (≤ 25% of ATR)
+Hammer ↑
+📖 Pattern Study Guide
+→
+#3Bullish/Bearish Engulfing After Fall/Rally
+Basic
+Candlestick Reversal
+—	Scans 2-candle Bullish Engulfing (Tab 1 — Bullish) formed strictly at the bottom (<= 25% of ATR) of a deep N-bar Swing Fall (3.50/4.50/5.50+ ATR) with fresh immediate 4-bar drop — and Bearish Engulfing (Tab 2 — Bearish) at the peak of a steep Swing Rally, blocking sideways consolidation boxes.	
+Deep Fall (≥4.5 ATR)
+Engulfing ↑
+📖 Pattern Study Guide
+→
+#4Piercing/Dark Cloud After Fall/Rally
+Basic
+Candlestick Reversal
+—	Scans 2-candle Bullish Piercing Pattern (Tab 1 — Bullish, >= 50% C1-Body penetration) formed strictly at the bottom (<= 25% of ATR) of a deep 20-bar Swing Fall (3.50/4.50/5.50+ ATR) with fresh immediate 4-bar drop — and Bearish Dark Cloud Cover (Tab 2 — Bearish) at the peak of a steep Swing Rally, blocking sideways consolidation boxes.	
+Deep Fall (≥4.5 ATR)
+Piercing ≥50%
+📖 Pattern Study Guide
+→
+#5Morning/Evening Star After Fall/Rally
+Basic
+Candlestick Reversal
+—	Scans 3-candle Bullish Morning Star / Morning Doji Star (Tab 1 — Bullish, >= 50% C1-Body recovery) formed strictly at the bottom (<= 25% of ATR) of a deep 20-bar Swing Fall (3.50/4.50/5.50+ ATR) with fresh immediate 4-bar drop — and Bearish Evening Star / Evening Doji Star (Tab 2 — Bearish) at the peak of a steep Swing Rally, blocking sideways consolidation boxes.	
+Deep Fall (≥4.5 ATR)
+Morning Star ≥50%
+📖 Pattern Study Guide
+→
+#6Marubozu Momentum Candle (Candlestick Pattern)
+Basic
+Candlestick Reversal
+—	Pure single-candle Bullish Marubozu (Tab 1 — Bullish) and Bearish Marubozu (Tab 2 — Bearish) candlestick scanner with >= 55% body lock, shaven closing/opening wicks, anti-gap-trap momentum close, and 3-tier 1L/1R Swing / 3-Bar / Own-Extreme Pattern Base.	
+1L/1R Swing / 3-Bar Base
+Marubozu ≥55%
+📖 Pattern Study Guide
+→
+#7Inside Bar & Double Inside Bar (Candlestick Pattern)
+Basic
+Breakout / Squeeze
+—	Pure candlestick Single & Double Inside Bar volatility compression inside a strong Green Mother Candle (Tab 1 — Bullish) or Red Mother Candle (Tab 2 — Bearish) with zero EMA filter, upper/lower coiling guard, and Inside-Bars Lowest-Low / Highest-High Pattern Base.	
+Base: IBs Low (Pure OHLC)
+Single & Double IB
+📖 Pattern Study Guide
+→
+#8NR5 & NR7 Volatility Contraction (Coiled Spring Breakout)
+Basic
+Breakout / Squeeze
+—	Finds tightly compressed NR7 and NR5 coiled-spring candles after genuine prior movement, split cleanly into Bullish Bias (Above EMA — Tab 1) and Bearish Bias (Below EMA — Tab 2) with true ATR squeeze filter, EMA overextension guard, and optional Inside Bar (ID/NR7) filter.	
+NR7 / NR5 Coiled Spring
+Dual 0.00 ATR (Pure OHLC) Breakout
+📖 Pattern Study Guide
+→
+#9EMA Pullback — Trend Continuation (Custom EMA & Patterns)
+Basic
+Indicator / Momentum
+—	Trending stocks pulling back smoothly from a genuine swing extreme to your chosen EMA (default 21 EMA) and printing any of the 4 Classic Reversal Patterns with 15/20/25% opposite-wick quality standard and 2-Tier Structural Pattern Base.	
+21 EMA
+📖 Pattern Study Guide
+→
+#10EMA Reclaim & Rejection (Custom EMA & Patterns)
+Basic
+Indicator / Momentum
+—	Bullish EMA reclaim & bearish EMA rejection on any custom EMA (default 21 EMA) with All 4 Reversal Patterns, 15/20/25% opposite-wick quality standard, ATR-normalized slope check, Anti-Chop whipsaw filter, Max ATR Extension Filter, and Max Pattern Range (ATR).	
+📖 Pattern Study Guide
+→
+
+▶ ⚡ Advanced Scanners / एडवांस्ड स्कैनर्स 67
+Click to Expand / एडवांस्ड स्कैनर्स देखें
+
+
+▼ ⚡ Advanced Scanners / एडवांस्ड स्कैनर्स 67
+Click to Collapse / बंद करें
+Scanner Name & Level	Favourite	Explanation / Setup Logic	Visual Diagram
+#11Inside Bar Breakout — Fresh Close (Candlestick Pattern)
+Advanced
+Breakout / Squeeze
+—	Pure candlestick 1-to-4 bar Inside Bar squeeze followed by a decisive fresh closing breakout above the true Outer Mother High (Tab 1 — Bullish) or breakdown below Mother Low (Tab 2 — Bearish) — zero EMA filter, clean breakout clearance, and size-adaptive Full-Pattern / Breakout-Candle Pattern Base.	
+Base: Pattern / BO Low
+IB Breakout
+📖 Pattern Study Guide
+→
+#12Pin Bar / Rejection Candle at Key Swing (Candlestick Pattern)
+Advanced
+Candlestick Reversal
+—	Pure candlestick Swing-Liquidity Rejection: detects razor-sharp Bullish Pin Bars (Tab 1 — Bullish) and Bearish Pin Bars (Tab 2 — Bearish) whose dominant rejection wick tests or sweeps a fresh, unbroken nL/nR Swing Low or Swing High after a genuine intermediate bounce, anchored to Swing/Pattern Base within Max Pattern Range (ATR).	
+Base: min(Pin, Swing)
+Pin Bar @ Swing
+📖 Pattern Study Guide
+→
+#13Three White Soldiers & Three Black Crows (Candlestick Pattern)
+Advanced
+Candlestick Reversal
+—	Pure candlestick 3-Bar Staircase Thrust: detects authentic Three White Soldiers (Tab 1 — Bullish) and Three Black Crows (Tab 2 — Bearish) launching fresh from pullbacks or bases with 3 consecutive strong bodies, tight 15/20/25% closing wicks, NSE mild-gap opening support, Anti-Advance-Block exhaustion guard, and 3-tier C1/C2/C3 Structural Pattern Base within Max Pattern Range (ATR).	
+3-Tier Base: C1 / C2 / C3
+3 Soldiers
+📖 Pattern Study Guide
+→
+#14Candlestick Reversal Patterns at Higher-Timeframe Support & Resistance
+Advanced
+SMC / Structure
+—	Hammer, Engulfing, Piercing & Morning Star right at Higher-Timeframe Horizontal Support (Tab 1 — Bullish) and Bearish mirrors at HTF Resistance (Tab 2 — Bearish) with flexible Multi-Timeframe Tick-Box selection (all timeframes above Run Timeframe), Time-Safe Full-History Pivots, True Approach Polarity, Multi-HTF Confluence & Structural Pattern Base.	
+HTF S/R Wall
+Wall-Shielded Base
+📖 Pattern Study Guide
+→
+#15Swing High Breakout & Swing Low Breakdown (1L/1R Swing Pivot Structure)
+Advanced
+Breakout / Squeeze
+—	Pure Price-Action structure breakout: detects fresh strong closing breakouts above unbroken L/R Swing Highs (Tab 1 — Bullish) and breakdowns below unbroken L/R Swing Lows (Tab 2 — Bearish) with minimum closing clearance, anti-gap-chaser filter, and 1L/1R Swing Pivot Pattern Base.	
+3L/3R Swing B/O
+1L/1R Swing Base
+📖 Pattern Study Guide
+→
+#16Failed Breakout / Bull & Bear Trap
+Advanced
+Breakout / Squeeze
+—	Multi-Bar Institutional Bull & Bear Trap: detects failed breakdowns below confirmed Swing Lows / Equal Lows (Tab 1 — Bullish Trap Reversal) and failed breakouts above Swing Highs / Equal Highs (Tab 2 — Bearish Trap Reversal) that reverse cleanly back inside within 1–3 bars with >= 65%/60%/55% body, <= 15%/20%/25% closing wick, 1.00/0.75/0.60 ATR min size, and Trap-Extreme Pattern Base.	
+1–3b Failed B/D Trap
+Trap-Extreme Base
+📖 Pattern Study Guide
+→
+#17Break of Structure (BOS) + Pullback Retest
+Advanced
+SMC / Structure
+—	Institutional Role-Flip Continuation: detects stocks that broke cleanly beyond an unbroken L/R Swing High/Low (BOS), expanded in trend direction, and pulled back freshly to retest that broken level as new Support (Tab 1 — Bullish) or Resistance (Tab 2 — Bearish) with tight 15/20/25% opposite-wick rejection, 1.00/0.75/0.60 ATR min size, and Structural Pattern Base.	
+BOS + Fresh Retest
+Shielded BOS Base
+📖 Pattern Study Guide
+→
+#18Gap Up / Gap Down Continuation
+Advanced
+Candlestick Reversal
+—	Institutional Opening-Gap Continuation: detects genuine unfilled opening gaps (blocking inside-body opens, intraday filled gaps, unadjusted stock splits/bonuses, circuit bars, and 3-gap exhaustion tops) that expand with strong real bodies, capped closing wicks, multi-bar mother-bar clearance, index-safe volume participation, EMA alignment, and calculator-exact Gap-Base / Signal Pattern Base within Max Pattern Range (ATR).	
+Gap Up ↑
+GAP
+21 EMA
+Cont. B/O
+📖 Pattern Study Guide
+→
+#19Gap Fill / Gap Reversal
+Advanced
+Candlestick Reversal
+—	Institutional Opening-Trap Gap-Fill Reversal: detects genuine outside-body / beyond-extreme Gap-Down opens that trap panic sellers and reverse strongly upward to fill the gap (Bullish), or Gap-Up opens that trap FOMO buyers and reverse strongly downward (Bearish) — filtered with anti-split/circuit guards, index-safe RVOL, and calculator-exact Trap-Floor / 1L-1R Swing Pattern Base.	
+Gap Down
+Prev Close
+Gap Fill Rev ↑
+📖 Pattern Study Guide
+→
+#20Fibonacci Retracement (0.382 / 0.50 / 0.618 — 10L/3R)
+Advanced
+Candlestick Reversal
+—	Institutional 10L/3R Impulse Fibonacci Retracement (0.382, 0.50, 0.618) anchored by sloping 50/100 EMA trend separation, anti-sideways impulse velocity & pullback-window guards, intact Fib 0.000/1.000 boundaries, 5 audited reversal candlestick patterns with capped closing wicks, and calculator-exact 2-Tier Pattern / 1L-1R Swing Pattern Base.	
+0.382
+0.500
+0.618
+📖 Pattern Study Guide
+→
+#21Volume Surge Breakout (Institutional Footprint)
+Advanced
+Volume / Base
+—	Detects fresh institutional volume-confirmed closing breakouts above unbroken N-bar Highs (Tab 1 — Bullish) and breakdowns below unbroken N-bar Lows (Tab 2 — Bearish) backed by a strong volume surge, capped closing-end wick, 21 EMA trend & anti-climax filter, and validated 1L/1R Swing Pattern Base.	
+N-Bar High B/O
+1L/1R Base
+VOL SURGE ↑
+📖 Pattern Study Guide
+→
+#22HTF S/R + LTF Swing High / Low Breakout
+Advanced
+SMC / Structure
+—	Institutional Multi-Timeframe Structure Shift (HTF Location + LTF BOS/CHoCH Trigger): waits for price to test a clean Higher-Timeframe Support or Resistance wall (tick any combination of timeframes strictly above your Run Timeframe: 15m, 25m, 60m, 75m, 125m, Daily, Weekly, Monthly) and triggers on the exact candle that closes cleanly beyond an unbroken Run-Timeframe Swing High (Tab 1 — Bullish) or Swing Low (Tab 2 — Bearish) with 1L/1R / Structural Pattern Base.	
+HTF S/R + LTF B/O
+SWING B/O ↑
+HTF Support Wall
+📖 Pattern Study Guide
+→
+#23VCP / Tight Base + Volume Dry-Up
+Advanced
+Volume / Base
+—	Detects elevated/depressed multi-bar Volatility Contraction Pattern (VCP) tight bases (5–12 candles) where equal-half span and per-bar ranges contract into a compact pivot bar while volume dries up against the 20-bar active baseline — split into Bullish VCP Base (Tab 1 — Above EMA) and Bearish Tight Base (Tab 2 — Below EMA).	
+VCP Tight Base
+21 EMA ↑
+DRY VOL↓
+📖 Pattern Study Guide
+→
+#24Stopping Volume Climax Capitulation (VSA)
+Advanced
+Volume / Base
+—	Pure Price + Volume Spread Analysis (VSA) Capitulation Filter (All Timeframes 3m–Weekly): detects multi-candle declines or steep rallies culminating in a 1.95x–3.00x+ Stopping Volume Climax (multi-bar volume rank tower) where demand absorbs panic supply — closing back in the upper half of the candle range across 6 VSA/reversal structures with Pure OHLC levels.	
+STOPPING VOL VSA
+ABSORB↑
+VOL 2.0–4x
+📖 Pattern Study Guide
+→
+#25Panic Gap-Down / Gap-Up Trap (Oops Reversal)
+Advanced
+Candlestick Reversal
+—	Panic Gap Exhaustion & Trap Reclaim Filter (All Timeframes 3m–Weekly): detects multi-candle declines or steep rallies culminating in a Gap-Down below the Prior Bar Low / Prior Session PDL (or Euphoria Gap-Up above Prior Bar High / Prior Session PDH), followed by a directional reclaim close back inside the trapped range with Pure OHLC levels.	
+PANIC GAP TRAP
+RECLAIM↑
+GAP TRAP
+📖 Pattern Study Guide
+→
+#26Strong Trending Stocks (21 > 50 > 100 EMA + 5 Patterns)
+Advanced
+Indicator / Momentum
+—	Powerfully aligned multi-EMA trends (21 > 50 > 100 EMA for Uptrend; 21 < 50 < 100 EMA for Downtrend) with genuine ribbon separation, bouncing off the Fast EMA zone with any of 5 Candlestick Patterns and 2-Tier Structural Pattern Base.	
+21 > 50 > 100 EMA
+📖 Pattern Study Guide
+→
+#27EMA Reclaim, Pullback & Continuation Breakout
+Advanced
+Breakout / Squeeze
+—	3-Step Institutional Trend-Reclaim Continuation: (1) Fresh close crossing onto the EMA side, (2) Counter-colour pause/pullback candle within 4–6 bars while all closes hold the EMA, and (3) Clean closing breakout above the post-reclaim peak (or below trough) with validated 1L/1R Swing Pattern Base.	
+📖 Pattern Study Guide
+→
+#28Swing High Breakout & Swing Low Breakdown + EMA Continuity
+Advanced
+Breakout / Squeeze
+—	Trend + Structure Confluence: detects clean closing breakouts above unbroken Swing Highs where every candle held above EMA (Tab 1 — Bullish) and breakdowns below Swing Lows where every candle stayed below EMA (Tab 2 — Bearish), with validated 1L/1R Swing Pattern Base.	
+📖 Pattern Study Guide
+→
+#29RSI Divergence (Bullish / Bearish — MSS Confirmed)
+Advanced
+Indicator / Momentum
+—	Institutional RSI Divergence + Market Structure Shift (MSS): triggers ONLY when classic Wilder RSI Divergence (Price Lower Low + RSI Higher Low for Bullish; Price Higher High + RSI Lower High for Bearish, with 2nd pivot intact and no candle limit) is confirmed by the first clean directional closing breakout of the 1L/1R Swing High/Low — with structural 1L/1R Swing Pattern Base.	
+LL
+MSS B/O
+RSI HL
+📖 Pattern Study Guide
+→
+#30Bollinger Bands Squeeze / Breakout
+Advanced
+Breakout / Squeeze
+—	Institutional Volatility-Squeeze Expansion: detects genuine multi-bar Bollinger Band squeezes followed by a clean directional closing breakout outside the Upper Band (Tab 1 — Bullish) or Lower Band (Tab 2 — Bearish) with expanding band width, strong real body, capped closing wicks, EMA trend/anti-climax checks, and structural 1L/1R Swing Pattern Base.	
+BB (20,2)
+Squeeze
+BB B/O ↑
+📖 Pattern Study Guide
+→
+#31Relative Strength (RS) Leaders vs Nifty 50
+Advanced
+Indicator / Momentum
+—	True Institutional Relative Strength vs Nifty 50 (^NSEI): identifies market leaders beating Nifty 50 by strong N-bar Alpha with rising Stock/Nifty RS Ratio above its EMA, strong directional signal candle, and price holding above Reference EMA (Tab 1 — Bullish), plus weak laggards underperforming Nifty 50 below Reference EMA (Tab 2 — Bearish) with structural 1L/1R Swing Pattern Base.	
+STOCK RS ↑
+NIFTY 50
+📖 Pattern Study Guide
+→
+#32MACD Zero-Line Cross / Momentum Shift
+Advanced
+Indicator / Momentum
+—	Institutional MACD Momentum Regime Shift: detects clean MACD (12/26/9) Zero-Line crosses after genuine prior-side dwell (blocking sideways whipsaws), confirmed by non-fading Signal Line & Histogram alignment, Reference EMA trend & anti-climax filters, suite-standard signal candle discipline, and structural 1L/1R Swing Pattern Base.	
+21 EMA
+0
+MACD > 0
+📖 Pattern Study Guide
+→
+#33Double Supertrend Pullback & Flip (10,3 + 10,1.5)
+Advanced
+Indicator / Momentum
+—	Pure Double Supertrend Filter (Zero EMA): Major Supertrend (10, 3.0) locks primary trend direction while Fast Supertrend (10, 1.5) times shallow pullback re-flips after genuine prior-side dwell, confirmed by strong directional candle quality and structural 3-Step Pattern Base.	
+Fast(10,1.5)
+Major ST(10,3) ↑
+📖 Pattern Study Guide
+→
+#34Multi-Timeframe (MTF) Supertrend Alignment
+Advanced
+Indicator / Momentum
+—	Pure Multi-Timeframe Supertrend Strategy (Zero EMA): confirms Higher-Timeframe Supertrend (10, 3.0) trend direction (15m->75m, 75m/125m->Daily, Daily->Weekly) with zero lookahead, and triggers on clean Lower-Timeframe Supertrend pullback flips backed by suite-standard candle quality and structural 3-Step Pattern Base.	
+HTF Green ↑
+LTF Flips ↑
+📖 Pattern Study Guide
+→
+#35Supertrend + 21/50 EMA Confluence
+Advanced
+Indicator / Momentum
+—	Multi-EMA & Supertrend alignment scanner: triggers when Supertrend (10, 3.0) flips after genuine prior-side dwell in full alignment with an open 21 EMA & 50 EMA trend ribbon (blocking tangled sideways wires and overextended chases), confirmed by strong directional candle discipline and structural 3-Step Pattern Base.	
+ST Flip
+21 EMA
+> 50 EMA
+Confluence ↑
+📖 Pattern Study Guide
+→
+#36ADX Trend Strength / DI Cross
+Advanced
+Indicator / Momentum
+—	Institutional Directional Movement Emergence: detects clean +DI > -DI (Tab 1 — Bullish) and -DI > +DI (Tab 2 — Bearish) crossovers backed by rising, non-exhausted Wilder ADX (blocking both flat <20 chop and >55 climax tops), anti-whipsaw prior DI dwell, post-cross continuity, Reference EMA alignment, suite-standard candle discipline, and structural 1L/1R Swing Pattern Base.	
+21 EMA
+20
++DI > -DI · ADX↑
+📖 Pattern Study Guide
+→
+#37Bollinger Band (20, 3) Extreme Reversal + Confluence
+Advanced
+Breakout / Squeeze
+—	Extreme Mean-Reversion Bottom & Top Catcher: detects 1/2/3-bar stretches touching or piercing the customizable Bollinger Band (default 20 Period, 3.0 SD) that close back inside with any of 5 reversal candlestick patterns — backed by fully user-toggleable confluence (HTF Support/Resistance, Previous Session PDL/PDH, Unbroken Liquidity Sweep, and Stopping Volume Spike — switch to 'Any Confluence', '2+ Confluences', any specific layer, or 'OFF').	
+★ BB (20, 3) REV
+-3SD + S/R/SWEEP
+VOL↑
+📖 Pattern Study Guide
+→
+#3852-Week High / ATH Near Breakout
+Advanced
+Breakout / Squeeze
+—	Institutional Relative-Strength & Peak Consolidation: finds strong stocks forming a controlled, tight ATR consolidation shelf just below their established 52-Week High or All-Time High while holding above a supportive Reference EMA (Tab 1 — Bullish), and weak stocks coiling near their 52-Week Low below Reference EMA (Tab 2 — Bearish).	
+52W / ATH
+21 EMA ↑
+NEAR 52W B/O
+📖 Pattern Study Guide
+→
+#39Bollinger Band (50, 3) Crash / Capitulation Reversal
+Advanced
+Breakout / Squeeze
+—	Major Crash & Capitulation Bottom Catcher: detects deep multi-wave selloffs or panic crashes stretching into the customizable Macro Bollinger Band (default 50 Period, 3.0 SD) that close back inside with any of 5 reversal candlestick patterns — backed by fully user-toggleable confluence (Macro HTF Support/Resistance, Previous Session PDL/PDH, Major Unbroken Liquidity Sweep, and Capitulation Climax Volume — switch ON, tune, or turn OFF).	
+★★ BB (50, 3) CRASH
+CAPITULATION ↑
+CLIMAX↑
+📖 Pattern Study Guide
+→
+#40Multi-Timeframe (MTF) 21 EMA Alignment
+Advanced
+Indicator / Momentum
+—	Institutional Multi-Timeframe EMA Confluence: aligns Current Timeframe with Higher Timeframes (15m/25m -> 125m+Daily | 60m/75m/125m -> Daily+Weekly | Daily -> Weekly+Monthly | Weekly -> Monthly) on a supportive Reference EMA and filters 5 candlestick reversal/continuation patterns touching near the Current-TF EMA with full multi-candle Structural Pattern Base.	
+HTF-2 EMA↑
+HTF-1 EMA↑
+LTF BOUNCE↑
+3-TF 21 EMA SYNC
+5 Patterns ↑/↓
+📖 Pattern Study Guide
+→
+#41Wilder RSI Extreme Capitulation Reversal (<=20 / >=80)
+Advanced
+Indicator / Momentum
+—	Wilder RSI Extreme Capitulation & Momentum Reclaim Filter (All Timeframes 3m–Weekly): detects multi-candle selloffs or parabolic rallies driving Wilder RSI(14) into deep panic oversold (<= 18 / 22 / 26) or euphoria overbought (>= 82 / 78 / 74) within the last 3 bars, followed by an upward/downward RSI hook on a clean 5-pattern reversal structure with optional HTF S/R, PDL/PDH (PWL/PWH), Liquidity Sweep, or Volume confluence.	
+RSI ≤20↑
+RSI CRASH REV
+📖 Pattern Study Guide
+→
+#42Double Bottom (W Pattern — Bullish)
+Advanced
+Chart Pattern
+—	Detects genuine structural Double Bottom (W) reversals after a prior decline, capturing both fresh/unextended Neckline Breakouts (Tab 1) and clean Neckline Retest Bounces or Hammers (Tab 2) with Structural Pattern Base and full W-Neckline + W-Base chart overlays.	
+Fall↓
+Neckline
+B1
+B2
+B/O + Retest
+📖 Pattern Study Guide
+→
+#43Double Top (M Pattern — Bearish)
+Advanced
+Chart Pattern
+—	Detects genuine structural Double Top (M) reversals after a prior rally, capturing both fresh/unextended Neckline Breakdowns (Tab 1) and clean Neckline Retest Rejections or Shooting Stars (Tab 2) with Structural Pattern Base and full M-Neckline + M-Ceiling chart overlays.	
+Rally↑
+Neckline
+T1
+T2
+B/D + Retest
+📖 Pattern Study Guide
+→
+#44Triple Bottom (3-Touch Base — Bullish)
+Advanced
+Chart Pattern
+—	Detects genuine 3-touch Triple Bottom reversals after a prior decline, capturing both unextended Neckline Breakouts (Tab 1) and clean Neckline Retest Bounces across 5 Bullish Reversal Patterns (Tab 2) with Structural Pattern Base and full Neckline + 3-Bottom Base chart overlays.	
+Fall↓
+Neckline
+B1
+B2
+B3
+B/O + Retest
+📖 Pattern Study Guide
+→
+#45Triple Top (3-Touch Ceiling — Bearish)
+Advanced
+Chart Pattern
+—	Detects genuine 3-touch Triple Top reversals after a prior rally, capturing both unextended Neckline Breakdowns (Tab 1) and clean Neckline Retest Rejections across 5 Bearish Reversal Patterns (Tab 2) with Structural Pattern Base and full Neckline + 3-Top Ceiling chart overlays.	
+Rally↑
+Neckline
+T1
+T2
+T3
+B/D + Retest
+📖 Pattern Study Guide
+→
+#46Rounding Bottom (Saucer Base — Bullish)
+Advanced
+Chart Pattern
+—	Detects genuine U-shaped Rounding Bottom (Saucer) bases after a prior decline (filtering out sharp V-spikes), capturing unextended Saucer Rim Breakouts (Tab 1) and clean Rim Retest Bounces across 5 Bullish Patterns (Tab 2) with Structural Pattern Base and full Rim + Saucer Base chart overlays.	
+Fall↓
+Saucer Rim
+U-Bowl Base
+B/O + Retest
+📖 Pattern Study Guide
+→
+#47Rounding Top (Dome Ceiling — Bearish)
+Advanced
+Chart Pattern
+—	Detects genuine inverted-U Rounding Top (Dome) ceilings after a prior rally (filtering out sharp 1-bar V-spikes), capturing unextended Dome Rim Breakdowns (Tab 1) and clean Rim Retest Rejections across 5 Bearish Patterns (Tab 2) with Structural Pattern Base and full Rim + Dome Ceiling chart overlays.	
+Rally↑
+Dome Ceiling
+Dome Rim
+B/D + Retest
+📖 Pattern Study Guide
+→
+#48Cup & Handle (Bullish / Inverse)
+Advanced
+Chart Pattern
+—	Detects genuine rounded Cup & Handle breakouts (Tab 1 — Bullish) and Inverse Cup & Handle breakdowns (Tab 2 — Bearish) with anti-V-spike cup validation, tight handle retracement control, structural Handle/Rim Pattern Base, and full Cup Rim + Handle + Cup Base/Peak chart overlays.	
+Cup Rim
+Rounded Cup
+Handle
+B/O ↑
+📖 Pattern Study Guide
+→
+#49Ascending Triangle (Flat Ceiling — Bullish)
+Advanced
+Chart Pattern
+—	Detects genuine bullish Ascending Triangle structures (flat resistance ceiling + rising Higher Lows with zero low-undercut), capturing both unextended Resistance Breakouts (Tab 1) and clean Retest Bounces across 5 Bullish Reversal Patterns (Tab 2) with structural Pattern Base and full Resistance + Higher-Low chart overlays.	
+Flat Resistance
+HL1 → HL2 ↑
+B/O + Retest
+📖 Pattern Study Guide
+→
+#50Descending Triangle (Flat Floor — Bearish)
+Advanced
+Chart Pattern
+—	Detects genuine bearish Descending Triangle structures (flat support floor + falling Lower Highs with zero high-overcut), capturing both unextended Support Breakdowns (Tab 1) and clean Retest Rejections across 5 Bearish Reversal Patterns (Tab 2) with structural Pattern Base and full Support + Lower-High chart overlays.	
+LH1 → LH2 ↓
+B/D + Retest
+Flat Support
+📖 Pattern Study Guide
+→
+#51Symmetrical Triangle (B/O & B/D)
+Advanced
+Chart Pattern
+—	Detects genuine coiling Symmetrical Triangles formed by converging Lower Highs and Higher Lows (with full interior trendline containment and dead-apex filtering), triggering on unextended Bullish Breakouts (Tab 1 — Bullish) or Bearish Breakdowns (Tab 2 — Bearish) with structural Pattern Base and full chart overlays.	
+LH1 → LH2 ↓
+HL1 → HL2 ↑
+Coil B/O ↑ / B/D ↓
+📖 Pattern Study Guide
+→
+#52Rectangle (Consolidation Box)
+Advanced
+Chart Pattern
+—	Detects genuine horizontal Rectangle / Darvas Box consolidations with 2+ verified resistance and 2+ support swing touches and strict interior box containment, triggering on unextended Bullish Breakouts (Tab 1 — Bullish) or Bearish Breakdowns (Tab 2 — Bearish) with structural Pattern Base and full Box chart overlays.	
+Box Resistance
+Box Support
+Box B/O ↑ / B/D ↓
+📖 Pattern Study Guide
+→
+#53Parallel Channels (Sloping B/O & B/D)
+Advanced
+Chart Pattern
+—	Detects genuine sloping Ascending and Descending Parallel Channels anchored on outer boundary swing pivots (ignoring mid-channel noise) with strict interior containment, triggering on unextended Bullish Upper-Rail Breakouts (Tab 1 — Bullish) or Bearish Lower-Rail Breakdowns (Tab 2 — Bearish) with structural Pattern Base.	
+Upper Parallel Rail
+Lower Rail
+Channel B/O ↑ / ↓
+📖 Pattern Study Guide
+→
+#54Rising & Falling Wedge
+Advanced
+Chart Pattern
+—	Detects genuine converging Falling Wedges breaking upward (Tab 1 — Bullish) and Rising Wedges breaking downward (Tab 2 — Bearish) anchored on outer boundary swing pivots (immune to mid-wedge noise) with dead-apex filtering, strict containment, structural Pattern Base, and full Wedge chart overlays.	
+Falling Wedge ↑
+Converging Floor
+Wedge B/O · B/D
+📖 Pattern Study Guide
+→
+#55Head & Shoulders / Inverse H&S
+Advanced
+Chart Pattern
+—	Detects authentic 3-pivot reversal structures after a verified prior trend: Inverse Head & Shoulders Neckline Breakouts (Tab 1 — Bullish) and Head & Shoulders Neckline Breakdowns (Tab 2 — Bearish) with shoulder symmetry, neckline balance, 21 EMA alignment, structural Pattern Base, and full chart overlays.	
+Fall↓
+Neckline
+LS
+Head
+RS
+B/O ↑ / ↓
+📖 Pattern Study Guide
+→
+#56Bullish & Bearish Flag Breakout
+Advanced
+Chart Pattern
+—	Detects authentic impulsive Flagpole rallies/drops followed by a tight, orderly sloping or horizontal Flag consolidation and an unextended continuation breakout (Tab 1 — Bullish Flag) or breakdown (Tab 2 — Bearish Flag) with structural Flag Pattern Base and full Flag + Flagpole chart overlays.	
+Flagpole↑
+Tight Flag
+Flag B/O ↑ / ↓
+📖 Pattern Study Guide
+→
+#57Bullish & Bearish Pennant Breakout
+Advanced
+Chart Pattern
+—	Detects authentic impulsive Flagpole rallies/drops followed by a tight converging triangular Pennant coil (falling highs + rising lows with projected apex trigger and dead-apex filtering) and an unextended continuation breakout (Tab 1 — Bullish) or breakdown (Tab 2 — Bearish) with structural Pattern Base and full chart overlays.	
+Flagpole↑
+Pennant Coil
+B/O ↑ / B/D ↓
+📖 Pattern Study Guide
+→
+#58Liquidity Sweep / Fake Breakout Reversal
+Advanced
+SMC / Structure
+—	Institutional SMC Stop-Hunt Reversal: scans all unbroken L/R Swing Lows/Highs and Equal Lows/Highs clusters with verified reaction bounce, detects a controlled wick sweep sweep wick (>= 40% in Moderate) with tight opposite wick (<= 20% in Moderate) closing cleanly back inside, and anchored to Sweep-Extreme Pattern Base within ATR span limits.	
+SMC Sweep + Reclaim
+Sweep-Tip Base (Pure OHLC)
+📖 Pattern Study Guide
+→
+#59Fair Value Gap (FVG) Mitigation
+Advanced
+SMC / Structure
+—	Detects fresh unmitigated 3-candle institutional Fair Value Gap (FVG) displacement zones and triggers when price pulls back into the gap to form any of 5 Reversal Candlestick Patterns (Tab 1 — Bullish FVG / Tab 2 — Bearish FVG) with structural FVG Pattern Base and full Top + 50% CE + Bottom chart overlays.	
+Fresh FVG
+50% CE
+5-Pat Mitig ↑/↓
+📖 Pattern Study Guide
+→
+#60Order Block (OB) Retest
+Advanced
+SMC / Structure
+—	Detects compact swing-anchored institutional Order Block (OB) origin candles preceding a strong displacement/BOS move, triggering on a fresh unspent retest with any of 5 Reversal Candlestick Patterns (Tab 1 — Bullish Demand OB / Tab 2 — Bearish Supply OB) with structural Pattern Base and full OB overlays.	
+Fresh OB + BOS
+50% MT
+5-Pat Retest ↑/↓
+📖 Pattern Study Guide
+→
+#61Breaker Block Retest
+Advanced
+SMC / Structure
+—	Detects compact swing-anchored institutional Order Blocks that trigger a liquidity sweep and then fail via an explosive opposite-direction polarity-flip breakout (Breaker Block), triggering on a fresh unspent retest with any of 5 Reversal Patterns (Tab 1 — Bullish Breaker / Tab 2 — Bearish Breaker).	
+Breaker Flip
+50% MT
+5-Pat Retest ↑/↓
+📖 Pattern Study Guide
+→
+#62CHoCH (Change of Character) Reversal
+Advanced
+SMC / Structure
+—	Detects authentic institutional Change of Character (CHoCH) market-structure reversals: unextended green breakout close above the last Lower-High that produced a Lower-Low/Sweep (Tab 1 — Bullish) and unextended red breakdown close below the last Higher-Low that produced a Higher-High/Sweep (Tab 2 — Bearish).	
+LH→LL↓
+CHoCH LH
+CHoCH ↑/↓
+📖 Pattern Study Guide
+→
+#63Equal Highs / Equal Lows (EQH / EQL) Sweep
+Advanced
+SMC / Structure
+—	Detects fresh, unbroken institutional liquidity pools formed by 2+ Equal Lows (EQL) or Equal Highs (EQH) separated by a genuine swing reaction, triggering when price sweeps liquidity beyond the pool and closes cleanly back inside with any of 5 Reversal Patterns (Tab 1 — Bullish EQL Sweep / Tab 2 — Bearish EQH Sweep).	
+EQL / EQH Pool ($$$)
+2x+ Equal Lows
+Sweep ↑/↓
+📖 Pattern Study Guide
+→
+#64BOS (Break of Structure) + Pullback
+Advanced
+SMC / Structure
+—	Detects verified first-crossing Break of Structure (BOS) impulses followed by an active, un-exhausted pullback (holding the BOS leg origin) and any of 5 Reversal/Continuation Candlestick Patterns (Tab 1 — Bullish BOS Pullback / Tab 2 — Bearish BOS Pullback) with structural Pattern Base and full overlays.	
+BOS Flip
+15–68% PB
+5-Pat Cont ↑/↓
+📖 Pattern Study Guide
+→
+#65Premium / Discount + 21 EMA Confluence
+Advanced
+SMC / Structure
+—	Combines an authentic directional SMC Dealing Range with 21 EMA Pullback confluence: filters Bullish patterns ONLY when price dips into Discount (< 50% of a bullish Low→High dealing leg) near the 21 EMA, and Bearish patterns ONLY when price rallies into Premium (> 50% of a bearish High→Low leg) near the 21 EMA, confirmed by any of 5 Reversal Candlestick Patterns.	
+PREMIUM (>50%)
+50% EQ
+DISCOUNT + EMA ↑
+📖 Pattern Study Guide
+→
+#66Liquidity Sweep + MSS + FVG Bullish
+Advanced
+SMC / Structure
+—	Detects the complete institutional ICT/SMC 2022 Bullish reversal & continuation sequence: Downside Liquidity (SSL) Sweep below a confirmed Swing Low, first-crossing Bullish Market Structure Shift (MSS), and Bullish Displacement FVG — separating fresh MSS Breakouts (Tab 1) from FVG Retracement Pullbacks (Tab 2).	
+SSL→MSS→FVG
+SSL Sweep
+Watch / Confirmation Level ↑
+📖 Pattern Study Guide
+→
+#67Liquidity Sweep + MSS + FVG Bearish
+Advanced
+SMC / Structure
+—	Detects the complete institutional ICT/SMC 2022 Bearish reversal & continuation sequence: Upside Liquidity (BSL) Sweep above a confirmed Swing High, first-crossing Bearish Market Structure Shift (MSS), and Bearish Displacement FVG — separating fresh MSS Breakdowns (Tab 1) from FVG Retracement Pullbacks (Tab 2).	
+BSL→MSS→FVG
+BSL Sweep
+Watch / Bearish ↓
+📖 Pattern Study Guide
+→
+#68Fibonacci 62%–79% Deep Retracement Zone (SMC OTE Zone)
+Advanced
+SMC / Structure
+—	Detects verified, unbroken impulsive displacement legs followed by a deep pullback into the 61.8%–79% (70.5% Mid-Zone) Fibonacci Discount/Premium retracement band, confirmed by any of 5 Reversal Candlestick Patterns (Tab 1 — Bullish Zone / Tab 2 — Bearish Zone).	
+0% Range Reference
+62–79% OTE
+70.5% OTE ↑/↓
+📖 Pattern Study Guide
+→
+#694-Layer Trend Pullback (MTF + SMC + EMA)
+Advanced
+SMC / Structure
+—	4-Layer Multi-Timeframe Confluence Filter: Combines zero-lookahead Higher Timeframe (HTF) 21 EMA trend alignment, directional SMC Discount (<50%) / Premium (>50%) dealing range, active timeframe 21 EMA pullback confluence, and any of 5 Reversal Candlestick Patterns (Tab 1 — Bullish Confluence / Tab 2 — Bearish Confluence).	
+★ A+ MTF+SMC
+50% EQ
+HTF↑ + DISC + EMA
+📖 Pattern Study Guide
+→
+#70Multi-Factor OTE Zone Confluence (62%–79% Fib + 21 EMA / S/R)
+Advanced
+SMC / Structure
+—	Multi-Factor Fib + Structure Confluence: Detects verified, unbroken impulsive displacement legs (>= 1.80–2.80 ATR) followed by a deep pullback into the 61.8%–79% (70.5% Mid-Zone) Fibonacci retracement band that directly overlaps with the active 21 EMA OR a zero-lookahead Higher Timeframe / Structural S/R level, confirmed by 5 Reversal Patterns.	
+★ A+ OTE+EMA/SR
+70.5% Sniper ↑/↓
+📖 Pattern Study Guide
+→
+#71Institutional Trap (HTF S/R + Liquidity Sweep)
+Advanced
+SMC / Structure
+—	4-Layer Liquidity Sweep & HTF S/R Filter: Combines zero-lookahead Higher Timeframe (HTF) Support/Resistance zones with an unbroken resting Liquidity Sweep (wick sweep below Swing Low/EQL or above Swing High/EQH), institutional climax/reclaim volume (>= 1.80x / >= 1.45x / >= 1.20x), and 5 Reversal Candlestick Patterns.	
+★ A+ HTF TRAP
+HTF S/R + SWEEP
+VOL↑
+📖 Pattern Study Guide
+→
+#72SMC CISD (Change in State of Delivery) Reversal
+Advanced
+SMC / Structure
+—	Institutional ICT / SMC Change in State of Delivery (CISD) Delivery-Shift Reversal: detects the exact candle whose strong body closes beyond the Starting Open (`R1 Open` / `G1 Open`) of the final opposing 1-to-5 candle delivery leg right after testing a selected structural confluence zone — backed by full user control over Tick-Box Higher-Timeframe S/R (any TF above Run TF), Unbroken Liquidity Sweep, Previous Period PDL/PDH, Volume Spike, and optional FVG displacement.	
+★ SMC CISD ↑/↓
+R1 Open B/O
+HTF S/R · Sweep · PDL
+📖 Pattern Study Guide
+→
+#73Major Liquidity Sweep / Wyckoff Spring & Upthrust
+Advanced
+SMC / Structure
+—	SMC Liquidity Sweep & Wyckoff Spring / UTAD Structure Filter (All Timeframes 3m–Weekly): detects multi-bar declines or rallies that sweep liquidity beyond an aged, previously unbroken Major Swing Low / High and immediately close back inside the swept structure across 5 reversal candlestick patterns with Pure OHLC levels.	
+SMC LIQ SPRING
+SPRING↑
+SSL LIQ SWEEP
+📖 Pattern Study Guide
+→
+#74VWAP Pullback & Reclaim
+Advanced
+Intraday Special
+—	Strict 5m & 15m Intraday Session VWAP Pullback & Filtered Reclaim/Breakdown scanner across 5 Bullish / Bearish reversal patterns (Hammer/Shooting Star, Piercing/Dark Cloud, Engulfing, Morning/Evening Star, Solid Bounce) with same-session VWAP guard, 21 EMA alignment, volume anti-fakeout filter, and Swing/Pattern Pattern Base.	
+VWAP (5m/15m)
+PULLBACK ↑
+RECLAIM ↑
+📖 Pattern Study Guide
+→
+#75PDH / PDL Breakout & Rejection
+Advanced
+Intraday Special
+—	Strict 5m & 15m Intraday Previous Day High (PDH) / Previous Day Low (PDL) scanner. Detects fresh high-volume Breakouts/Breakdowns aligned with 21 EMA and tight closing wicks, as well as 1/2/3-bar PDH/PDL Support & Resistance Rejections across 5 Bullish/Bearish reversal candlestick patterns.	
+PDH
+PDL
+REJECT ↑
+PDH B/O ↑
+📖 Pattern Study Guide
+→
+#76Opening Range Breakout (ORB)
+Advanced
+Intraday Special
+—	Strict 5m & 15m Intraday Opening Range Breakout (09:15–09:30 IST default, optional 30m 09:15–09:45). Detects the first fresh close above ORH or below ORL with verified 09:15 OR box completeness, controlled OR width, tight closing wick, chase guard, VWAP + 21 EMA alignment, and volume surge.	
+ORH (15m)
+ORB B/O ↑
+ORL Floor
+📖 Pattern Study Guide
+→
+#77★ BB (20, 3) Intraday Reversal + Day Liquidity
+Advanced
+SMC / Structure
+—	Rule-based 3m, 5m & 15m Intraday Bollinger Band (20, 3.0 SD) chart-structure scanner with a post-match Day-Liquidity Filter. Evaluates every stock in the selected watchlist impartially for 1/2/3-bar outer-band stretches closing back inside across 5 reversal candlestick structures + user-configurable confluence, displaying pure-OHLC structural levels only on stocks meeting same-day Traded Value (₹ Cr), Time-Normalized RVOL, and active-candle criteria.	
+★ INTRA BB(20,3)
+LIQUID + 3m/5m/15m
+RVOL↑
+📖 Pattern Study Guide
+→
+
+
+
+Price Actions 23
+
+
+Scanner Name & Level	Favourite	Explanation / Setup Logic	Visual Diagram
+#1Hammer/Shooting Star After Fall/Rally
+Basic
+Candlestick Reversal
+—	Scans Bullish Hammer & compact exhaustion Pin-Bars (Tab 1 — Bullish, min_atr 0.35/0.45/0.55 ATR) formed strictly at the bottom (<= 25% of ATR) of a deep N-bar Swing Fall (3.50/4.50/5.50+ ATR) with fresh immediate 4-bar drop — and Bearish Shooting Star (Tab 2 — Bearish) at the peak of a steep Swing Rally.	
+Deep Fall (≥4.5 ATR)
+Hammer ↑
+📖 Pattern Study Guide
+→
+#2Hammer/Shooting Star After Consolidation
+Basic
+Candlestick Reversal
+—	Scans Bullish Hammer (Tab 1 — Bullish) and Bearish Shooting Star (Tab 2 — Bearish) strictly formed after a tight N-candle sideways consolidation box, where Hammer Low sits within 0.00 ATR (Pure OHLC) of Consolidation Box Low (and Shooting Star High within 0.00 ATR (Pure OHLC) of Box High) — completely filtering out steep falls and steep rallies.	
+Consol Box (≤ 25% of ATR)
+Hammer ↑
+📖 Pattern Study Guide
+→
+#3Bullish/Bearish Engulfing After Fall/Rally
+Basic
+Candlestick Reversal
+—	Scans 2-candle Bullish Engulfing (Tab 1 — Bullish) formed strictly at the bottom (<= 25% of ATR) of a deep N-bar Swing Fall (3.50/4.50/5.50+ ATR) with fresh immediate 4-bar drop — and Bearish Engulfing (Tab 2 — Bearish) at the peak of a steep Swing Rally, blocking sideways consolidation boxes.	
+Deep Fall (≥4.5 ATR)
+Engulfing ↑
+📖 Pattern Study Guide
+→
+#4Piercing/Dark Cloud After Fall/Rally
+Basic
+Candlestick Reversal
+—	Scans 2-candle Bullish Piercing Pattern (Tab 1 — Bullish, >= 50% C1-Body penetration) formed strictly at the bottom (<= 25% of ATR) of a deep 20-bar Swing Fall (3.50/4.50/5.50+ ATR) with fresh immediate 4-bar drop — and Bearish Dark Cloud Cover (Tab 2 — Bearish) at the peak of a steep Swing Rally, blocking sideways consolidation boxes.	
+Deep Fall (≥4.5 ATR)
+Piercing ≥50%
+📖 Pattern Study Guide
+→
+#5Morning/Evening Star After Fall/Rally
+Basic
+Candlestick Reversal
+—	Scans 3-candle Bullish Morning Star / Morning Doji Star (Tab 1 — Bullish, >= 50% C1-Body recovery) formed strictly at the bottom (<= 25% of ATR) of a deep 20-bar Swing Fall (3.50/4.50/5.50+ ATR) with fresh immediate 4-bar drop — and Bearish Evening Star / Evening Doji Star (Tab 2 — Bearish) at the peak of a steep Swing Rally, blocking sideways consolidation boxes.	
+Deep Fall (≥4.5 ATR)
+Morning Star ≥50%
+📖 Pattern Study Guide
+→
+#6Marubozu Momentum Candle (Candlestick Pattern)
+Basic
+Candlestick Reversal
+—	Pure single-candle Bullish Marubozu (Tab 1 — Bullish) and Bearish Marubozu (Tab 2 — Bearish) candlestick scanner with >= 55% body lock, shaven closing/opening wicks, anti-gap-trap momentum close, and 3-tier 1L/1R Swing / 3-Bar / Own-Extreme Pattern Base.	
+1L/1R Swing / 3-Bar Base
+Marubozu ≥55%
+📖 Pattern Study Guide
+→
+#7Inside Bar & Double Inside Bar (Candlestick Pattern)
+Basic
+Breakout / Squeeze
+—	Pure candlestick Single & Double Inside Bar volatility compression inside a strong Green Mother Candle (Tab 1 — Bullish) or Red Mother Candle (Tab 2 — Bearish) with zero EMA filter, upper/lower coiling guard, and Inside-Bars Lowest-Low / Highest-High Pattern Base.	
+Base: IBs Low (Pure OHLC)
+Single & Double IB
+📖 Pattern Study Guide
+→
+#8NR5 & NR7 Volatility Contraction (Coiled Spring Breakout)
+Basic
+Breakout / Squeeze
+—	Finds tightly compressed NR7 and NR5 coiled-spring candles after genuine prior movement, split cleanly into Bullish Bias (Above EMA — Tab 1) and Bearish Bias (Below EMA — Tab 2) with true ATR squeeze filter, EMA overextension guard, and optional Inside Bar (ID/NR7) filter.	
+NR7 / NR5 Coiled Spring
+Dual 0.00 ATR (Pure OHLC) Breakout
+📖 Pattern Study Guide
+→
+
+▼ ⚡ Advanced Scanners / एडवांस्ड स्कैनर्स 15
+Click to Collapse / बंद करें
+Scanner Name & Level	Favourite	Explanation / Setup Logic	Visual Diagram
+#9Inside Bar Breakout — Fresh Close (Candlestick Pattern)
+Advanced
+Breakout / Squeeze
+—	Pure candlestick 1-to-4 bar Inside Bar squeeze followed by a decisive fresh closing breakout above the true Outer Mother High (Tab 1 — Bullish) or breakdown below Mother Low (Tab 2 — Bearish) — zero EMA filter, clean breakout clearance, and size-adaptive Full-Pattern / Breakout-Candle Pattern Base.	
+Base: Pattern / BO Low
+IB Breakout
+📖 Pattern Study Guide
+→
+#10Pin Bar / Rejection Candle at Key Swing (Candlestick Pattern)
+Advanced
+Candlestick Reversal
+—	Pure candlestick Swing-Liquidity Rejection: detects razor-sharp Bullish Pin Bars (Tab 1 — Bullish) and Bearish Pin Bars (Tab 2 — Bearish) whose dominant rejection wick tests or sweeps a fresh, unbroken nL/nR Swing Low or Swing High after a genuine intermediate bounce, anchored to Swing/Pattern Base within Max Pattern Range (ATR).	
+Base: min(Pin, Swing)
+Pin Bar @ Swing
+📖 Pattern Study Guide
+→
+#11Three White Soldiers & Three Black Crows (Candlestick Pattern)
+Advanced
+Candlestick Reversal
+—	Pure candlestick 3-Bar Staircase Thrust: detects authentic Three White Soldiers (Tab 1 — Bullish) and Three Black Crows (Tab 2 — Bearish) launching fresh from pullbacks or bases with 3 consecutive strong bodies, tight 15/20/25% closing wicks, NSE mild-gap opening support, Anti-Advance-Block exhaustion guard, and 3-tier C1/C2/C3 Structural Pattern Base within Max Pattern Range (ATR).	
+3-Tier Base: C1 / C2 / C3
+3 Soldiers
+📖 Pattern Study Guide
+→
+#12Candlestick Reversal Patterns at Higher-Timeframe Support & Resistance
+Advanced
+SMC / Structure
+—	Hammer, Engulfing, Piercing & Morning Star right at Higher-Timeframe Horizontal Support (Tab 1 — Bullish) and Bearish mirrors at HTF Resistance (Tab 2 — Bearish) with flexible Multi-Timeframe Tick-Box selection (all timeframes above Run Timeframe), Time-Safe Full-History Pivots, True Approach Polarity, Multi-HTF Confluence & Structural Pattern Base.	
+HTF S/R Wall
+Wall-Shielded Base
+📖 Pattern Study Guide
+→
+#13Swing High Breakout & Swing Low Breakdown (1L/1R Swing Pivot Structure)
+Advanced
+Breakout / Squeeze
+—	Pure Price-Action structure breakout: detects fresh strong closing breakouts above unbroken L/R Swing Highs (Tab 1 — Bullish) and breakdowns below unbroken L/R Swing Lows (Tab 2 — Bearish) with minimum closing clearance, anti-gap-chaser filter, and 1L/1R Swing Pivot Pattern Base.	
+3L/3R Swing B/O
+1L/1R Swing Base
+📖 Pattern Study Guide
+→
+#14Failed Breakout / Bull & Bear Trap
+Advanced
+Breakout / Squeeze
+—	Multi-Bar Institutional Bull & Bear Trap: detects failed breakdowns below confirmed Swing Lows / Equal Lows (Tab 1 — Bullish Trap Reversal) and failed breakouts above Swing Highs / Equal Highs (Tab 2 — Bearish Trap Reversal) that reverse cleanly back inside within 1–3 bars with >= 65%/60%/55% body, <= 15%/20%/25% closing wick, 1.00/0.75/0.60 ATR min size, and Trap-Extreme Pattern Base.	
+1–3b Failed B/D Trap
+Trap-Extreme Base
+📖 Pattern Study Guide
+→
+#15Break of Structure (BOS) + Pullback Retest
+Advanced
+SMC / Structure
+—	Institutional Role-Flip Continuation: detects stocks that broke cleanly beyond an unbroken L/R Swing High/Low (BOS), expanded in trend direction, and pulled back freshly to retest that broken level as new Support (Tab 1 — Bullish) or Resistance (Tab 2 — Bearish) with tight 15/20/25% opposite-wick rejection, 1.00/0.75/0.60 ATR min size, and Structural Pattern Base.	
+BOS + Fresh Retest
+Shielded BOS Base
+📖 Pattern Study Guide
+→
+#16Gap Up / Gap Down Continuation
+Advanced
+Candlestick Reversal
+—	Institutional Opening-Gap Continuation: detects genuine unfilled opening gaps (blocking inside-body opens, intraday filled gaps, unadjusted stock splits/bonuses, circuit bars, and 3-gap exhaustion tops) that expand with strong real bodies, capped closing wicks, multi-bar mother-bar clearance, index-safe volume participation, EMA alignment, and calculator-exact Gap-Base / Signal Pattern Base within Max Pattern Range (ATR).	
+Gap Up ↑
+GAP
+21 EMA
+Cont. B/O
+📖 Pattern Study Guide
+→
+#17Gap Fill / Gap Reversal
+Advanced
+Candlestick Reversal
+—	Institutional Opening-Trap Gap-Fill Reversal: detects genuine outside-body / beyond-extreme Gap-Down opens that trap panic sellers and reverse strongly upward to fill the gap (Bullish), or Gap-Up opens that trap FOMO buyers and reverse strongly downward (Bearish) — filtered with anti-split/circuit guards, index-safe RVOL, and calculator-exact Trap-Floor / 1L-1R Swing Pattern Base.	
+Gap Down
+Prev Close
+Gap Fill Rev ↑
+📖 Pattern Study Guide
+→
+#18Fibonacci Retracement (0.382 / 0.50 / 0.618 — 10L/3R)
+Advanced
+Candlestick Reversal
+—	Institutional 10L/3R Impulse Fibonacci Retracement (0.382, 0.50, 0.618) anchored by sloping 50/100 EMA trend separation, anti-sideways impulse velocity & pullback-window guards, intact Fib 0.000/1.000 boundaries, 5 audited reversal candlestick patterns with capped closing wicks, and calculator-exact 2-Tier Pattern / 1L-1R Swing Pattern Base.	
+0.382
+0.500
+0.618
+📖 Pattern Study Guide
+→
+#19Volume Surge Breakout (Institutional Footprint)
+Advanced
+Volume / Base
+—	Detects fresh institutional volume-confirmed closing breakouts above unbroken N-bar Highs (Tab 1 — Bullish) and breakdowns below unbroken N-bar Lows (Tab 2 — Bearish) backed by a strong volume surge, capped closing-end wick, 21 EMA trend & anti-climax filter, and validated 1L/1R Swing Pattern Base.	
+N-Bar High B/O
+1L/1R Base
+VOL SURGE ↑
+📖 Pattern Study Guide
+→
+#20HTF S/R + LTF Swing High / Low Breakout
+Advanced
+SMC / Structure
+—	Institutional Multi-Timeframe Structure Shift (HTF Location + LTF BOS/CHoCH Trigger): waits for price to test a clean Higher-Timeframe Support or Resistance wall (tick any combination of timeframes strictly above your Run Timeframe: 15m, 25m, 60m, 75m, 125m, Daily, Weekly, Monthly) and triggers on the exact candle that closes cleanly beyond an unbroken Run-Timeframe Swing High (Tab 1 — Bullish) or Swing Low (Tab 2 — Bearish) with 1L/1R / Structural Pattern Base.	
+HTF S/R + LTF B/O
+SWING B/O ↑
+HTF Support Wall
+📖 Pattern Study Guide
+→
+#21VCP / Tight Base + Volume Dry-Up
+Advanced
+Volume / Base
+—	Detects elevated/depressed multi-bar Volatility Contraction Pattern (VCP) tight bases (5–12 candles) where equal-half span and per-bar ranges contract into a compact pivot bar while volume dries up against the 20-bar active baseline — split into Bullish VCP Base (Tab 1 — Above EMA) and Bearish Tight Base (Tab 2 — Below EMA).	
+VCP Tight Base
+21 EMA ↑
+DRY VOL↓
+📖 Pattern Study Guide
+→
+#22Stopping Volume Climax Capitulation (VSA)
+Advanced
+Volume / Base
+—	Pure Price + Volume Spread Analysis (VSA) Capitulation Filter (All Timeframes 3m–Weekly): detects multi-candle declines or steep rallies culminating in a 1.95x–3.00x+ Stopping Volume Climax (multi-bar volume rank tower) where demand absorbs panic supply — closing back in the upper half of the candle range across 6 VSA/reversal structures with Pure OHLC levels.	
+STOPPING VOL VSA
+ABSORB↑
+VOL 2.0–4x
+📖 Pattern Study Guide
+→
+#23Panic Gap-Down / Gap-Up Trap (Oops Reversal)
+Advanced
+Candlestick Reversal
+—	Panic Gap Exhaustion & Trap Reclaim Filter (All Timeframes 3m–Weekly): detects multi-candle declines or steep rallies culminating in a Gap-Down below the Prior Bar Low / Prior Session PDL (or Euphoria Gap-Up above Prior Bar High / Prior Session PDH), followed by a directional reclaim close back inside the trapped range with Pure OHLC levels.	
+PANIC GAP TRAP
+RECLAIM↑
+GAP TRAP
+📖 Pattern Study Guide
+→
+
+
+
+Indicators 18
+
+
+Scanner Name & Level	Favourite	Explanation / Setup Logic	Visual Diagram
+#1EMA Pullback — Trend Continuation (Custom EMA & Patterns)
+Basic
+Indicator / Momentum
+—	Trending stocks pulling back smoothly from a genuine swing extreme to your chosen EMA (default 21 EMA) and printing any of the 4 Classic Reversal Patterns with 15/20/25% opposite-wick quality standard and 2-Tier Structural Pattern Base.	
+21 EMA
+📖 Pattern Study Guide
+→
+#2EMA Reclaim & Rejection (Custom EMA & Patterns)
+Basic
+Indicator / Momentum
+—	Bullish EMA reclaim & bearish EMA rejection on any custom EMA (default 21 EMA) with All 4 Reversal Patterns, 15/20/25% opposite-wick quality standard, ATR-normalized slope check, Anti-Chop whipsaw filter, Max ATR Extension Filter, and Max Pattern Range (ATR).	
+📖 Pattern Study Guide
+→
+
+▼ ⚡ Advanced Scanners / एडवांस्ड स्कैनर्स 16
+Click to Collapse / बंद करें
+Scanner Name & Level	Favourite	Explanation / Setup Logic	Visual Diagram
+#3Strong Trending Stocks (21 > 50 > 100 EMA + 5 Patterns)
+Advanced
+Indicator / Momentum
+—	Powerfully aligned multi-EMA trends (21 > 50 > 100 EMA for Uptrend; 21 < 50 < 100 EMA for Downtrend) with genuine ribbon separation, bouncing off the Fast EMA zone with any of 5 Candlestick Patterns and 2-Tier Structural Pattern Base.	
+21 > 50 > 100 EMA
+📖 Pattern Study Guide
+→
+#4EMA Reclaim, Pullback & Continuation Breakout
+Advanced
+Breakout / Squeeze
+—	3-Step Institutional Trend-Reclaim Continuation: (1) Fresh close crossing onto the EMA side, (2) Counter-colour pause/pullback candle within 4–6 bars while all closes hold the EMA, and (3) Clean closing breakout above the post-reclaim peak (or below trough) with validated 1L/1R Swing Pattern Base.	
+📖 Pattern Study Guide
+→
+#5Swing High Breakout & Swing Low Breakdown + EMA Continuity
+Advanced
+Breakout / Squeeze
+—	Trend + Structure Confluence: detects clean closing breakouts above unbroken Swing Highs where every candle held above EMA (Tab 1 — Bullish) and breakdowns below Swing Lows where every candle stayed below EMA (Tab 2 — Bearish), with validated 1L/1R Swing Pattern Base.	
+📖 Pattern Study Guide
+→
+#6RSI Divergence (Bullish / Bearish — MSS Confirmed)
+Advanced
+Indicator / Momentum
+—	Institutional RSI Divergence + Market Structure Shift (MSS): triggers ONLY when classic Wilder RSI Divergence (Price Lower Low + RSI Higher Low for Bullish; Price Higher High + RSI Lower High for Bearish, with 2nd pivot intact and no candle limit) is confirmed by the first clean directional closing breakout of the 1L/1R Swing High/Low — with structural 1L/1R Swing Pattern Base.	
+LL
+MSS B/O
+RSI HL
+📖 Pattern Study Guide
+→
+#7Bollinger Bands Squeeze / Breakout
+Advanced
+Breakout / Squeeze
+—	Institutional Volatility-Squeeze Expansion: detects genuine multi-bar Bollinger Band squeezes followed by a clean directional closing breakout outside the Upper Band (Tab 1 — Bullish) or Lower Band (Tab 2 — Bearish) with expanding band width, strong real body, capped closing wicks, EMA trend/anti-climax checks, and structural 1L/1R Swing Pattern Base.	
+BB (20,2)
+Squeeze
+BB B/O ↑
+📖 Pattern Study Guide
+→
+#8Relative Strength (RS) Leaders vs Nifty 50
+Advanced
+Indicator / Momentum
+—	True Institutional Relative Strength vs Nifty 50 (^NSEI): identifies market leaders beating Nifty 50 by strong N-bar Alpha with rising Stock/Nifty RS Ratio above its EMA, strong directional signal candle, and price holding above Reference EMA (Tab 1 — Bullish), plus weak laggards underperforming Nifty 50 below Reference EMA (Tab 2 — Bearish) with structural 1L/1R Swing Pattern Base.	
+STOCK RS ↑
+NIFTY 50
+📖 Pattern Study Guide
+→
+#9MACD Zero-Line Cross / Momentum Shift
+Advanced
+Indicator / Momentum
+—	Institutional MACD Momentum Regime Shift: detects clean MACD (12/26/9) Zero-Line crosses after genuine prior-side dwell (blocking sideways whipsaws), confirmed by non-fading Signal Line & Histogram alignment, Reference EMA trend & anti-climax filters, suite-standard signal candle discipline, and structural 1L/1R Swing Pattern Base.	
+21 EMA
+0
+MACD > 0
+📖 Pattern Study Guide
+→
+#10Double Supertrend Pullback & Flip (10,3 + 10,1.5)
+Advanced
+Indicator / Momentum
+—	Pure Double Supertrend Filter (Zero EMA): Major Supertrend (10, 3.0) locks primary trend direction while Fast Supertrend (10, 1.5) times shallow pullback re-flips after genuine prior-side dwell, confirmed by strong directional candle quality and structural 3-Step Pattern Base.	
+Fast(10,1.5)
+Major ST(10,3) ↑
+📖 Pattern Study Guide
+→
+#11Multi-Timeframe (MTF) Supertrend Alignment
+Advanced
+Indicator / Momentum
+—	Pure Multi-Timeframe Supertrend Strategy (Zero EMA): confirms Higher-Timeframe Supertrend (10, 3.0) trend direction (15m->75m, 75m/125m->Daily, Daily->Weekly) with zero lookahead, and triggers on clean Lower-Timeframe Supertrend pullback flips backed by suite-standard candle quality and structural 3-Step Pattern Base.	
+HTF Green ↑
+LTF Flips ↑
+📖 Pattern Study Guide
+→
+#12Supertrend + 21/50 EMA Confluence
+Advanced
+Indicator / Momentum
+—	Multi-EMA & Supertrend alignment scanner: triggers when Supertrend (10, 3.0) flips after genuine prior-side dwell in full alignment with an open 21 EMA & 50 EMA trend ribbon (blocking tangled sideways wires and overextended chases), confirmed by strong directional candle discipline and structural 3-Step Pattern Base.	
+ST Flip
+21 EMA
+> 50 EMA
+Confluence ↑
+📖 Pattern Study Guide
+→
+#13ADX Trend Strength / DI Cross
+Advanced
+Indicator / Momentum
+—	Institutional Directional Movement Emergence: detects clean +DI > -DI (Tab 1 — Bullish) and -DI > +DI (Tab 2 — Bearish) crossovers backed by rising, non-exhausted Wilder ADX (blocking both flat <20 chop and >55 climax tops), anti-whipsaw prior DI dwell, post-cross continuity, Reference EMA alignment, suite-standard candle discipline, and structural 1L/1R Swing Pattern Base.	
+21 EMA
+20
++DI > -DI · ADX↑
+📖 Pattern Study Guide
+→
+#14Bollinger Band (20, 3) Extreme Reversal + Confluence
+Advanced
+Breakout / Squeeze
+—	Extreme Mean-Reversion Bottom & Top Catcher: detects 1/2/3-bar stretches touching or piercing the customizable Bollinger Band (default 20 Period, 3.0 SD) that close back inside with any of 5 reversal candlestick patterns — backed by fully user-toggleable confluence (HTF Support/Resistance, Previous Session PDL/PDH, Unbroken Liquidity Sweep, and Stopping Volume Spike — switch to 'Any Confluence', '2+ Confluences', any specific layer, or 'OFF').	
+★ BB (20, 3) REV
+-3SD + S/R/SWEEP
+VOL↑
+📖 Pattern Study Guide
+→
+#1552-Week High / ATH Near Breakout
+Advanced
+Breakout / Squeeze
+—	Institutional Relative-Strength & Peak Consolidation: finds strong stocks forming a controlled, tight ATR consolidation shelf just below their established 52-Week High or All-Time High while holding above a supportive Reference EMA (Tab 1 — Bullish), and weak stocks coiling near their 52-Week Low below Reference EMA (Tab 2 — Bearish).	
+52W / ATH
+21 EMA ↑
+NEAR 52W B/O
+📖 Pattern Study Guide
+→
+#16Bollinger Band (50, 3) Crash / Capitulation Reversal
+Advanced
+Breakout / Squeeze
+—	Major Crash & Capitulation Bottom Catcher: detects deep multi-wave selloffs or panic crashes stretching into the customizable Macro Bollinger Band (default 50 Period, 3.0 SD) that close back inside with any of 5 reversal candlestick patterns — backed by fully user-toggleable confluence (Macro HTF Support/Resistance, Previous Session PDL/PDH, Major Unbroken Liquidity Sweep, and Capitulation Climax Volume — switch ON, tune, or turn OFF).	
+★★ BB (50, 3) CRASH
+CAPITULATION ↑
+CLIMAX↑
+📖 Pattern Study Guide
+→
+#17Multi-Timeframe (MTF) 21 EMA Alignment
+Advanced
+Indicator / Momentum
+—	Institutional Multi-Timeframe EMA Confluence: aligns Current Timeframe with Higher Timeframes (15m/25m -> 125m+Daily | 60m/75m/125m -> Daily+Weekly | Daily -> Weekly+Monthly | Weekly -> Monthly) on a supportive Reference EMA and filters 5 candlestick reversal/continuation patterns touching near the Current-TF EMA with full multi-candle Structural Pattern Base.	
+HTF-2 EMA↑
+HTF-1 EMA↑
+LTF BOUNCE↑
+3-TF 21 EMA SYNC
+5 Patterns ↑/↓
+📖 Pattern Study Guide
+→
+#18Wilder RSI Extreme Capitulation Reversal (<=20 / >=80)
+Advanced
+Indicator / Momentum
+—	Wilder RSI Extreme Capitulation & Momentum Reclaim Filter (All Timeframes 3m–Weekly): detects multi-candle selloffs or parabolic rallies driving Wilder RSI(14) into deep panic oversold (<= 18 / 22 / 26) or euphoria overbought (>= 82 / 78 / 74) within the last 3 bars, followed by an upward/downward RSI hook on a clean 5-pattern reversal structure with optional HTF S/R, PDL/PDH (PWL/PWH), Liquidity Sweep, or Volume confluence.	
+RSI ≤20↑
+RSI CRASH REV
+📖 Pattern Study Guide
+→
+
+
+
+Chart Patterns 16
+▼ ⚡ Advanced Scanners / एडवांस्ड स्कैनर्स 16
+Click to Collapse / बंद करें
+Scanner Name & Level	Favourite	Explanation / Setup Logic	Visual Diagram
+#1Double Bottom (W Pattern — Bullish)
+Advanced
+Chart Pattern
+—	Detects genuine structural Double Bottom (W) reversals after a prior decline, capturing both fresh/unextended Neckline Breakouts (Tab 1) and clean Neckline Retest Bounces or Hammers (Tab 2) with Structural Pattern Base and full W-Neckline + W-Base chart overlays.	
+Fall↓
+Neckline
+B1
+B2
+B/O + Retest
+📖 Pattern Study Guide
+→
+#2Double Top (M Pattern — Bearish)
+Advanced
+Chart Pattern
+—	Detects genuine structural Double Top (M) reversals after a prior rally, capturing both fresh/unextended Neckline Breakdowns (Tab 1) and clean Neckline Retest Rejections or Shooting Stars (Tab 2) with Structural Pattern Base and full M-Neckline + M-Ceiling chart overlays.	
+Rally↑
+Neckline
+T1
+T2
+B/D + Retest
+📖 Pattern Study Guide
+→
+#3Triple Bottom (3-Touch Base — Bullish)
+Advanced
+Chart Pattern
+—	Detects genuine 3-touch Triple Bottom reversals after a prior decline, capturing both unextended Neckline Breakouts (Tab 1) and clean Neckline Retest Bounces across 5 Bullish Reversal Patterns (Tab 2) with Structural Pattern Base and full Neckline + 3-Bottom Base chart overlays.	
+Fall↓
+Neckline
+B1
+B2
+B3
+B/O + Retest
+📖 Pattern Study Guide
+→
+#4Triple Top (3-Touch Ceiling — Bearish)
+Advanced
+Chart Pattern
+—	Detects genuine 3-touch Triple Top reversals after a prior rally, capturing both unextended Neckline Breakdowns (Tab 1) and clean Neckline Retest Rejections across 5 Bearish Reversal Patterns (Tab 2) with Structural Pattern Base and full Neckline + 3-Top Ceiling chart overlays.	
+Rally↑
+Neckline
+T1
+T2
+T3
+B/D + Retest
+📖 Pattern Study Guide
+→
+#5Rounding Bottom (Saucer Base — Bullish)
+Advanced
+Chart Pattern
+—	Detects genuine U-shaped Rounding Bottom (Saucer) bases after a prior decline (filtering out sharp V-spikes), capturing unextended Saucer Rim Breakouts (Tab 1) and clean Rim Retest Bounces across 5 Bullish Patterns (Tab 2) with Structural Pattern Base and full Rim + Saucer Base chart overlays.	
+Fall↓
+Saucer Rim
+U-Bowl Base
+B/O + Retest
+📖 Pattern Study Guide
+→
+#6Rounding Top (Dome Ceiling — Bearish)
+Advanced
+Chart Pattern
+—	Detects genuine inverted-U Rounding Top (Dome) ceilings after a prior rally (filtering out sharp 1-bar V-spikes), capturing unextended Dome Rim Breakdowns (Tab 1) and clean Rim Retest Rejections across 5 Bearish Patterns (Tab 2) with Structural Pattern Base and full Rim + Dome Ceiling chart overlays.	
+Rally↑
+Dome Ceiling
+Dome Rim
+B/D + Retest
+📖 Pattern Study Guide
+→
+#7Cup & Handle (Bullish / Inverse)
+Advanced
+Chart Pattern
+—	Detects genuine rounded Cup & Handle breakouts (Tab 1 — Bullish) and Inverse Cup & Handle breakdowns (Tab 2 — Bearish) with anti-V-spike cup validation, tight handle retracement control, structural Handle/Rim Pattern Base, and full Cup Rim + Handle + Cup Base/Peak chart overlays.	
+Cup Rim
+Rounded Cup
+Handle
+B/O ↑
+📖 Pattern Study Guide
+→
+#8Ascending Triangle (Flat Ceiling — Bullish)
+Advanced
+Chart Pattern
+—	Detects genuine bullish Ascending Triangle structures (flat resistance ceiling + rising Higher Lows with zero low-undercut), capturing both unextended Resistance Breakouts (Tab 1) and clean Retest Bounces across 5 Bullish Reversal Patterns (Tab 2) with structural Pattern Base and full Resistance + Higher-Low chart overlays.	
+Flat Resistance
+HL1 → HL2 ↑
+B/O + Retest
+📖 Pattern Study Guide
+→
+#9Descending Triangle (Flat Floor — Bearish)
+Advanced
+Chart Pattern
+—	Detects genuine bearish Descending Triangle structures (flat support floor + falling Lower Highs with zero high-overcut), capturing both unextended Support Breakdowns (Tab 1) and clean Retest Rejections across 5 Bearish Reversal Patterns (Tab 2) with structural Pattern Base and full Support + Lower-High chart overlays.	
+LH1 → LH2 ↓
+B/D + Retest
+Flat Support
+📖 Pattern Study Guide
+→
+#10Symmetrical Triangle (B/O & B/D)
+Advanced
+Chart Pattern
+—	Detects genuine coiling Symmetrical Triangles formed by converging Lower Highs and Higher Lows (with full interior trendline containment and dead-apex filtering), triggering on unextended Bullish Breakouts (Tab 1 — Bullish) or Bearish Breakdowns (Tab 2 — Bearish) with structural Pattern Base and full chart overlays.	
+LH1 → LH2 ↓
+HL1 → HL2 ↑
+Coil B/O ↑ / B/D ↓
+📖 Pattern Study Guide
+→
+#11Rectangle (Consolidation Box)
+Advanced
+Chart Pattern
+—	Detects genuine horizontal Rectangle / Darvas Box consolidations with 2+ verified resistance and 2+ support swing touches and strict interior box containment, triggering on unextended Bullish Breakouts (Tab 1 — Bullish) or Bearish Breakdowns (Tab 2 — Bearish) with structural Pattern Base and full Box chart overlays.	
+Box Resistance
+Box Support
+Box B/O ↑ / B/D ↓
+📖 Pattern Study Guide
+→
+#12Parallel Channels (Sloping B/O & B/D)
+Advanced
+Chart Pattern
+—	Detects genuine sloping Ascending and Descending Parallel Channels anchored on outer boundary swing pivots (ignoring mid-channel noise) with strict interior containment, triggering on unextended Bullish Upper-Rail Breakouts (Tab 1 — Bullish) or Bearish Lower-Rail Breakdowns (Tab 2 — Bearish) with structural Pattern Base.	
+Upper Parallel Rail
+Lower Rail
+Channel B/O ↑ / ↓
+📖 Pattern Study Guide
+→
+#13Rising & Falling Wedge
+Advanced
+Chart Pattern
+—	Detects genuine converging Falling Wedges breaking upward (Tab 1 — Bullish) and Rising Wedges breaking downward (Tab 2 — Bearish) anchored on outer boundary swing pivots (immune to mid-wedge noise) with dead-apex filtering, strict containment, structural Pattern Base, and full Wedge chart overlays.	
+Falling Wedge ↑
+Converging Floor
+Wedge B/O · B/D
+📖 Pattern Study Guide
+→
+#14Head & Shoulders / Inverse H&S
+Advanced
+Chart Pattern
+—	Detects authentic 3-pivot reversal structures after a verified prior trend: Inverse Head & Shoulders Neckline Breakouts (Tab 1 — Bullish) and Head & Shoulders Neckline Breakdowns (Tab 2 — Bearish) with shoulder symmetry, neckline balance, 21 EMA alignment, structural Pattern Base, and full chart overlays.	
+Fall↓
+Neckline
+LS
+Head
+RS
+B/O ↑ / ↓
+📖 Pattern Study Guide
+→
+#15Bullish & Bearish Flag Breakout
+Advanced
+Chart Pattern
+—	Detects authentic impulsive Flagpole rallies/drops followed by a tight, orderly sloping or horizontal Flag consolidation and an unextended continuation breakout (Tab 1 — Bullish Flag) or breakdown (Tab 2 — Bearish Flag) with structural Flag Pattern Base and full Flag + Flagpole chart overlays.	
+Flagpole↑
+Tight Flag
+Flag B/O ↑ / ↓
+📖 Pattern Study Guide
+→
+#16Bullish & Bearish Pennant Breakout
+Advanced
+Chart Pattern
+—	Detects authentic impulsive Flagpole rallies/drops followed by a tight converging triangular Pennant coil (falling highs + rising lows with projected apex trigger and dead-apex filtering) and an unextended continuation breakout (Tab 1 — Bullish) or breakdown (Tab 2 — Bearish) with structural Pattern Base and full chart overlays.	
+Flagpole↑
+Pennant Coil
+B/O ↑ / B/D ↓
+📖 Pattern Study Guide
+→
+
+
+Smart Money (SMC) 16
+▼ ⚡ Advanced Scanners / एडवांस्ड स्कैनर्स 16
+Click to Collapse / बंद करें
+Scanner Name & Level	Favourite	Explanation / Setup Logic	Visual Diagram
+#1Liquidity Sweep / Fake Breakout Reversal
+Advanced
+SMC / Structure
+—	Institutional SMC Stop-Hunt Reversal: scans all unbroken L/R Swing Lows/Highs and Equal Lows/Highs clusters with verified reaction bounce, detects a controlled wick sweep sweep wick (>= 40% in Moderate) with tight opposite wick (<= 20% in Moderate) closing cleanly back inside, and anchored to Sweep-Extreme Pattern Base within ATR span limits.	
+SMC Sweep + Reclaim
+Sweep-Tip Base (Pure OHLC)
+📖 Pattern Study Guide
+→
+#2Fair Value Gap (FVG) Mitigation
+Advanced
+SMC / Structure
+—	Detects fresh unmitigated 3-candle institutional Fair Value Gap (FVG) displacement zones and triggers when price pulls back into the gap to form any of 5 Reversal Candlestick Patterns (Tab 1 — Bullish FVG / Tab 2 — Bearish FVG) with structural FVG Pattern Base and full Top + 50% CE + Bottom chart overlays.	
+Fresh FVG
+50% CE
+5-Pat Mitig ↑/↓
+📖 Pattern Study Guide
+→
+#3Order Block (OB) Retest
+Advanced
+SMC / Structure
+—	Detects compact swing-anchored institutional Order Block (OB) origin candles preceding a strong displacement/BOS move, triggering on a fresh unspent retest with any of 5 Reversal Candlestick Patterns (Tab 1 — Bullish Demand OB / Tab 2 — Bearish Supply OB) with structural Pattern Base and full OB overlays.	
+Fresh OB + BOS
+50% MT
+5-Pat Retest ↑/↓
+📖 Pattern Study Guide
+→
+#4Breaker Block Retest
+Advanced
+SMC / Structure
+—	Detects compact swing-anchored institutional Order Blocks that trigger a liquidity sweep and then fail via an explosive opposite-direction polarity-flip breakout (Breaker Block), triggering on a fresh unspent retest with any of 5 Reversal Patterns (Tab 1 — Bullish Breaker / Tab 2 — Bearish Breaker).	
+Breaker Flip
+50% MT
+5-Pat Retest ↑/↓
+📖 Pattern Study Guide
+→
+#5CHoCH (Change of Character) Reversal
+Advanced
+SMC / Structure
+—	Detects authentic institutional Change of Character (CHoCH) market-structure reversals: unextended green breakout close above the last Lower-High that produced a Lower-Low/Sweep (Tab 1 — Bullish) and unextended red breakdown close below the last Higher-Low that produced a Higher-High/Sweep (Tab 2 — Bearish).	
+LH→LL↓
+CHoCH LH
+CHoCH ↑/↓
+📖 Pattern Study Guide
+→
+#6Equal Highs / Equal Lows (EQH / EQL) Sweep
+Advanced
+SMC / Structure
+—	Detects fresh, unbroken institutional liquidity pools formed by 2+ Equal Lows (EQL) or Equal Highs (EQH) separated by a genuine swing reaction, triggering when price sweeps liquidity beyond the pool and closes cleanly back inside with any of 5 Reversal Patterns (Tab 1 — Bullish EQL Sweep / Tab 2 — Bearish EQH Sweep).	
+EQL / EQH Pool ($$$)
+2x+ Equal Lows
+Sweep ↑/↓
+📖 Pattern Study Guide
+→
+#7BOS (Break of Structure) + Pullback
+Advanced
+SMC / Structure
+—	Detects verified first-crossing Break of Structure (BOS) impulses followed by an active, un-exhausted pullback (holding the BOS leg origin) and any of 5 Reversal/Continuation Candlestick Patterns (Tab 1 — Bullish BOS Pullback / Tab 2 — Bearish BOS Pullback) with structural Pattern Base and full overlays.	
+BOS Flip
+15–68% PB
+5-Pat Cont ↑/↓
+📖 Pattern Study Guide
+→
+#8Premium / Discount + 21 EMA Confluence
+Advanced
+SMC / Structure
+—	Combines an authentic directional SMC Dealing Range with 21 EMA Pullback confluence: filters Bullish patterns ONLY when price dips into Discount (< 50% of a bullish Low→High dealing leg) near the 21 EMA, and Bearish patterns ONLY when price rallies into Premium (> 50% of a bearish High→Low leg) near the 21 EMA, confirmed by any of 5 Reversal Candlestick Patterns.	
+PREMIUM (>50%)
+50% EQ
+DISCOUNT + EMA ↑
+📖 Pattern Study Guide
+→
+#9Liquidity Sweep + MSS + FVG Bullish
+Advanced
+SMC / Structure
+—	Detects the complete institutional ICT/SMC 2022 Bullish reversal & continuation sequence: Downside Liquidity (SSL) Sweep below a confirmed Swing Low, first-crossing Bullish Market Structure Shift (MSS), and Bullish Displacement FVG — separating fresh MSS Breakouts (Tab 1) from FVG Retracement Pullbacks (Tab 2).	
+SSL→MSS→FVG
+SSL Sweep
+Watch / Confirmation Level ↑
+📖 Pattern Study Guide
+→
+#10Liquidity Sweep + MSS + FVG Bearish
+Advanced
+SMC / Structure
+—	Detects the complete institutional ICT/SMC 2022 Bearish reversal & continuation sequence: Upside Liquidity (BSL) Sweep above a confirmed Swing High, first-crossing Bearish Market Structure Shift (MSS), and Bearish Displacement FVG — separating fresh MSS Breakdowns (Tab 1) from FVG Retracement Pullbacks (Tab 2).	
+BSL→MSS→FVG
+BSL Sweep
+Watch / Bearish ↓
+📖 Pattern Study Guide
+→
+#11Fibonacci 62%–79% Deep Retracement Zone (SMC OTE Zone)
+Advanced
+SMC / Structure
+—	Detects verified, unbroken impulsive displacement legs followed by a deep pullback into the 61.8%–79% (70.5% Mid-Zone) Fibonacci Discount/Premium retracement band, confirmed by any of 5 Reversal Candlestick Patterns (Tab 1 — Bullish Zone / Tab 2 — Bearish Zone).	
+0% Range Reference
+62–79% OTE
+70.5% OTE ↑/↓
+📖 Pattern Study Guide
+→
+#124-Layer Trend Pullback (MTF + SMC + EMA)
+Advanced
+SMC / Structure
+—	4-Layer Multi-Timeframe Confluence Filter: Combines zero-lookahead Higher Timeframe (HTF) 21 EMA trend alignment, directional SMC Discount (<50%) / Premium (>50%) dealing range, active timeframe 21 EMA pullback confluence, and any of 5 Reversal Candlestick Patterns (Tab 1 — Bullish Confluence / Tab 2 — Bearish Confluence).	
+★ A+ MTF+SMC
+50% EQ
+HTF↑ + DISC + EMA
+📖 Pattern Study Guide
+→
+#13Multi-Factor OTE Zone Confluence (62%–79% Fib + 21 EMA / S/R)
+Advanced
+SMC / Structure
+—	Multi-Factor Fib + Structure Confluence: Detects verified, unbroken impulsive displacement legs (>= 1.80–2.80 ATR) followed by a deep pullback into the 61.8%–79% (70.5% Mid-Zone) Fibonacci retracement band that directly overlaps with the active 21 EMA OR a zero-lookahead Higher Timeframe / Structural S/R level, confirmed by 5 Reversal Patterns.	
+★ A+ OTE+EMA/SR
+70.5% Sniper ↑/↓
+📖 Pattern Study Guide
+→
+#14Institutional Trap (HTF S/R + Liquidity Sweep)
+Advanced
+SMC / Structure
+—	4-Layer Liquidity Sweep & HTF S/R Filter: Combines zero-lookahead Higher Timeframe (HTF) Support/Resistance zones with an unbroken resting Liquidity Sweep (wick sweep below Swing Low/EQL or above Swing High/EQH), institutional climax/reclaim volume (>= 1.80x / >= 1.45x / >= 1.20x), and 5 Reversal Candlestick Patterns.	
+★ A+ HTF TRAP
+HTF S/R + SWEEP
+VOL↑
+📖 Pattern Study Guide
+→
+#15SMC CISD (Change in State of Delivery) Reversal
+Advanced
+SMC / Structure
+—	Institutional ICT / SMC Change in State of Delivery (CISD) Delivery-Shift Reversal: detects the exact candle whose strong body closes beyond the Starting Open (`R1 Open` / `G1 Open`) of the final opposing 1-to-5 candle delivery leg right after testing a selected structural confluence zone — backed by full user control over Tick-Box Higher-Timeframe S/R (any TF above Run TF), Unbroken Liquidity Sweep, Previous Period PDL/PDH, Volume Spike, and optional FVG displacement.	
+★ SMC CISD ↑/↓
+R1 Open B/O
+HTF S/R · Sweep · PDL
+📖 Pattern Study Guide
+→
+#16Major Liquidity Sweep / Wyckoff Spring & Upthrust
+Advanced
+SMC / Structure
+—	SMC Liquidity Sweep & Wyckoff Spring / UTAD Structure Filter (All Timeframes 3m–Weekly): detects multi-bar declines or rallies that sweep liquidity beyond an aged, previously unbroken Major Swing Low / High and immediately close back inside the swept structure across 5 reversal candlestick patterns with Pure OHLC levels.	
+SMC LIQ SPRING
+SPRING↑
+SSL LIQ SWEEP
+📖 Pattern Study Guide
+→
+
+
+Intraday Special 4
+▼ ⚡ Advanced Scanners / एडवांस्ड स्कैनर्स 4
+Click to Collapse / बंद करें
+Scanner Name & Level	Favourite	Explanation / Setup Logic	Visual Diagram
+#1VWAP Pullback & Reclaim
+Advanced
+Intraday Special
+—	Strict 5m & 15m Intraday Session VWAP Pullback & Filtered Reclaim/Breakdown scanner across 5 Bullish / Bearish reversal patterns (Hammer/Shooting Star, Piercing/Dark Cloud, Engulfing, Morning/Evening Star, Solid Bounce) with same-session VWAP guard, 21 EMA alignment, volume anti-fakeout filter, and Swing/Pattern Pattern Base.	
+VWAP (5m/15m)
+PULLBACK ↑
+RECLAIM ↑
+📖 Pattern Study Guide
+→
+#2PDH / PDL Breakout & Rejection
+Advanced
+Intraday Special
+—	Strict 5m & 15m Intraday Previous Day High (PDH) / Previous Day Low (PDL) scanner. Detects fresh high-volume Breakouts/Breakdowns aligned with 21 EMA and tight closing wicks, as well as 1/2/3-bar PDH/PDL Support & Resistance Rejections across 5 Bullish/Bearish reversal candlestick patterns.	
+PDH
+PDL
+REJECT ↑
+PDH B/O ↑
+📖 Pattern Study Guide
+→
+#3Opening Range Breakout (ORB)
+Advanced
+Intraday Special
+—	Strict 5m & 15m Intraday Opening Range Breakout (09:15–09:30 IST default, optional 30m 09:15–09:45). Detects the first fresh close above ORH or below ORL with verified 09:15 OR box completeness, controlled OR width, tight closing wick, chase guard, VWAP + 21 EMA alignment, and volume surge.	
+ORH (15m)
+ORB B/O ↑
+ORL Floor
+📖 Pattern Study Guide
+→
+#4★ BB (20, 3) Intraday Reversal + Day Liquidity
+Advanced
+SMC / Structure
+—	Rule-based 3m, 5m & 15m Intraday Bollinger Band (20, 3.0 SD) chart-structure scanner with a post-match Day-Liquidity Filter. Evaluates every stock in the selected watchlist impartially for 1/2/3-bar outer-band stretches closing back inside across 5 reversal candlestick structures + user-configurable confluence, displaying pure-OHLC structural levels only on stocks meeting same-day Traded Value (₹ Cr), Time-Normalized RVOL, and active-candle criteria.	
+★ INTRA BB(20,3)
+LIQUID + 3m/5m/15m
+RVOL↑
+📖 Pattern Study Guide
+→

@@ -301,6 +301,25 @@ object SignalStopManager {
         )
     }
 
+    private val closedAtCache = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Persists the first observed close timestamp for [key] so recompositions never overwrite it,
+     * and avoids colliding on the exact same instant as [triggeredAtMillis] unless a later tick occurs.
+     */
+    fun resolveClosedAt(
+        key: String,
+        isClosed: Boolean,
+        triggeredAtMillis: Long?,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long? {
+        if (!isClosed) {
+            closedAtCache.remove(key)
+            return null
+        }
+        return closedAtCache.computeIfAbsent(key) { nowMillis }
+    }
+
     fun formatIstTimestamp(millis: Long, nowMillis: Long = System.currentTimeMillis()): String {
         if (millis <= 0L) return "—"
         val ts = Instant.ofEpochMilli(millis).atZone(IST_ZONE)
@@ -317,11 +336,34 @@ object SignalStopManager {
         triggeredAtMillis: Long?,
         breakEvenAtMillis: Long?,
         closedAtMillis: Long? = null,
+        validTillText: String? = null,
         nowMillis: Long = System.currentTimeMillis()
     ): String = buildString {
         append("Armed ${formatIstTimestamp(armedAtMillis, nowMillis)}")
-        triggeredAtMillis?.let { append(" · Triggered ${formatIstTimestamp(it, nowMillis)}") }
-        breakEvenAtMillis?.let { append(" · SL to cost ${formatIstTimestamp(it, nowMillis)}") }
-        closedAtMillis?.let { append(" · Closed ${formatIstTimestamp(it, nowMillis)}") }
+        val trigStr = triggeredAtMillis?.let { formatIstTimestamp(it, nowMillis) }
+        val beStr = breakEvenAtMillis?.let { formatIstTimestamp(it, nowMillis) }
+        val closeStr = closedAtMillis?.let { formatIstTimestamp(it, nowMillis) }
+        trigStr?.let { append(" · Triggered $it") }
+        if (beStr != null) {
+            if (beStr == trigStr) {
+                append(" · SL to cost (at fill)")
+            } else {
+                append(" · SL to cost $beStr")
+            }
+        }
+        if (closeStr != null) {
+            if (closeStr == trigStr) {
+                append(" · Closed same bar")
+            } else {
+                append(" · Closed $closeStr")
+            }
+        }
+        if (!validTillText.isNullOrBlank() && closedAtMillis == null) {
+            val formatted = if (
+                validTillText.startsWith("Valid", ignoreCase = true) ||
+                validTillText.startsWith("Expiry", ignoreCase = true)
+            ) validTillText else "Valid till $validTillText"
+            append(" · $formatted")
+        }
     }
 }

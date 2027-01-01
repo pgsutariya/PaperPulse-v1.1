@@ -620,6 +620,8 @@ fun ChartScreen(
                                         measureEndIndex = state.measureEndIndex,
                                         selectedPatternId = state.selectedPattern?.id,
                                         onPatternTap = viewModel::selectPattern,
+                                        selectedZonexSetupId = state.selectedZonexSetup?.id,
+                                        onZonexSetupTap = viewModel::selectZonexSetup,
                                         onMeasureTap = viewModel::onMeasureTap,
                                         onPinchZoom = viewModel::zoomByScale,
                                         onPanBars = { delta -> viewModel.panByBars(delta, analysis.candles.size) },
@@ -687,6 +689,29 @@ fun ChartScreen(
                                         onTrade(viewModel.buildPatternOrderRoute(pat))
                                     },
                                     onDismiss = viewModel::dismissPatternTooltip,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                                )
+                            }
+                            if (state.overlays.zonexScanners && analysis.zonexOverlay.setups.isNotEmpty()) {
+                                val topOffset = (if (state.chartEngine == ChartEngineMode.TRADINGVIEW) 46.dp else 24.dp) +
+                                    (if (state.overlays.chartPatterns && analysis.chartPatterns.isNotEmpty()) 36.dp else 0.dp)
+                                ZonexFloatingStrip(
+                                    setups = analysis.zonexOverlay.setups,
+                                    selectedSetupId = state.selectedZonexSetup?.id,
+                                    onSelectSetup = viewModel::selectZonexSetup,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(top = topOffset, start = 8.dp, end = 66.dp)
+                                )
+                                ZonexSetupTooltip(
+                                    setup = state.selectedZonexSetup,
+                                    onTradeSetup = { setup ->
+                                        viewModel.dismissZonexTooltip()
+                                        onTrade(viewModel.buildZonexOrderRoute(setup))
+                                    },
+                                    onDismiss = viewModel::dismissZonexTooltip,
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .padding(horizontal = 10.dp, vertical = 10.dp)
@@ -1076,6 +1101,12 @@ fun ChartScreen(
                     onClick = { viewModel.toggleIndicator(ChartIndicator.MMC_CONCEPTS) },
                     label = { Text("MMC") },
                     modifier = Modifier.testTag("chart_quick_toggle_mmc")
+                )
+                FilterChip(
+                    selected = state.overlays.zonexScanners,
+                    onClick = { viewModel.toggleIndicator(ChartIndicator.ZONEX_SCANNERS) },
+                    label = { Text("Zonex") },
+                    modifier = Modifier.testTag("chart_quick_toggle_zonex")
                 )
             }
 
@@ -1479,6 +1510,8 @@ fun ChartScreen(
                                         measureEndIndex = state.measureEndIndex,
                                         selectedPatternId = state.selectedPattern?.id,
                                         onPatternTap = viewModel::selectPattern,
+                                        selectedZonexSetupId = state.selectedZonexSetup?.id,
+                                        onZonexSetupTap = viewModel::selectZonexSetup,
                                         onMeasureTap = viewModel::onMeasureTap,
                                         onPinchZoom = viewModel::zoomByScale,
                                         onPanBars = { delta -> viewModel.panByBars(delta, analysis.candles.size) },
@@ -1547,6 +1580,29 @@ fun ChartScreen(
                                         onTrade(viewModel.buildPatternOrderRoute(pat))
                                     },
                                     onDismiss = viewModel::dismissPatternTooltip,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                                )
+                            }
+                            if (state.overlays.zonexScanners && analysis.zonexOverlay.setups.isNotEmpty()) {
+                                val topOffset = (if (state.chartEngine == ChartEngineMode.TRADINGVIEW) 46.dp else 24.dp) +
+                                    (if (state.overlays.chartPatterns && analysis.chartPatterns.isNotEmpty()) 36.dp else 0.dp)
+                                ZonexFloatingStrip(
+                                    setups = analysis.zonexOverlay.setups,
+                                    selectedSetupId = state.selectedZonexSetup?.id,
+                                    onSelectSetup = viewModel::selectZonexSetup,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(top = topOffset, start = 8.dp, end = 66.dp)
+                                )
+                                ZonexSetupTooltip(
+                                    setup = state.selectedZonexSetup,
+                                    onTradeSetup = { setup ->
+                                        viewModel.dismissZonexTooltip()
+                                        onTrade(viewModel.buildZonexOrderRoute(setup))
+                                    },
+                                    onDismiss = viewModel::dismissZonexTooltip,
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .padding(horizontal = 10.dp, vertical = 10.dp)
@@ -1747,6 +1803,13 @@ fun ChartScreen(
                 selectedPatternId = state.selectedPattern?.id,
                 onSelectPattern = viewModel::selectPattern,
                 onTradeBreakout = { pat -> onTrade(viewModel.buildPatternOrderRoute(pat)) }
+            )
+
+            ZonexChartSetupsPanel(
+                analysis = analysis,
+                selectedSetupId = state.selectedZonexSetup?.id,
+                onSelectSetup = viewModel::selectZonexSetup,
+                onTradeSetup = { setup -> onTrade(viewModel.buildZonexOrderRoute(setup)) }
             )
 
             SetupsPanel(
@@ -1971,6 +2034,7 @@ private fun isOverlayOn(o: ChartOverlays, key: OverlayKey): Boolean = when (key)
     OverlayKey.DOUBLE_POC -> o.doublePoc
     OverlayKey.CVD_VWAP_TRAP -> o.cvdVwapTrap
     OverlayKey.MMC_CONCEPTS -> o.mmcConcepts
+    OverlayKey.ZONEX_SCANNERS -> o.zonexScanners
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

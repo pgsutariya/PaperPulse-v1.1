@@ -560,6 +560,7 @@ class TradingPreferencesRepository @Inject constructor(
             "MMC",
             "LION_STOCKS",
             "SWING_SCANNERS",
+            "ZONEX",
             "SAVED",
             "HISTORY"
         )

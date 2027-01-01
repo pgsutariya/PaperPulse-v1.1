@@ -157,7 +157,8 @@ enum class SignalsTab(val label: String) {
     VOLATILITY("Volatility"),
     ASTRO_EVENTS("Astro Alerts"),
     LION_STOCKS("Lion Stocks"),
-    SWING_SCANNERS("Swing Setups")
+    SWING_SCANNERS("Swing Setups"),
+    ZONEX("Zonex")
 }
 
 enum class HistorySubTab(val label: String) {
@@ -974,7 +975,7 @@ class SignalsViewModel @Inject constructor(
             SignalsTab.ACTIVE -> active
             SignalsTab.QUANT_GROWTHVISTA -> quantGrowthvistaItems
             SignalsTab.SAVED -> saved
-            SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.MMC, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.OPTION_SCALPER, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS, SignalsTab.LION_STOCKS, SignalsTab.SWING_SCANNERS -> emptyList()
+            SignalsTab.MICRO_SL, SignalsTab.GAMMA_BLAST, SignalsTab.AMD_POC, SignalsTab.SETUPS, SignalsTab.VWAP_PRO, SignalsTab.TV_SUITE, SignalsTab.CPR_MOMENTUM, SignalsTab.MMC, SignalsTab.LIQ_DELTA_HTF, SignalsTab.WHALE_FOOTPRINT, SignalsTab.OPTION_SCALPER, SignalsTab.SCANNER, SignalsTab.HISTORY, SignalsTab.VOLATILITY, SignalsTab.ASTRO_EVENTS, SignalsTab.LION_STOCKS, SignalsTab.SWING_SCANNERS, SignalsTab.ZONEX -> emptyList()
         }
         val preRsiSignals = source.filter { item ->
             val sig = item.signal

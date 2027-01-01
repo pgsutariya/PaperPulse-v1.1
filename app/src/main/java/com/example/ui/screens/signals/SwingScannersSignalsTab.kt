@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,7 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Lock
@@ -65,13 +65,11 @@ import com.example.domain.screener.LionResearchEntry
 import com.example.domain.screener.ScreenerFormatters
 import com.example.domain.screener.SwingSetupScan
 import com.example.domain.screener.SwingSetupTag
-import com.example.domain.screener.VcpEvaluation
 import com.example.domain.screener.VcpStage
 import com.example.ui.components.SignalSubTabBar
 import com.example.ui.components.SignalSubTabItem
 import com.example.ui.components.resolveLiveInstrument
 import com.example.ui.screens.screener.ResearchScreenerViewModel
-import com.example.ui.theme.LocalTradingColors
 import java.util.Locale
 import kotlin.math.abs
 
@@ -105,6 +103,7 @@ internal fun SwingScannersSignalsTab(
     contentPadding: PaddingValues,
     onOpenResearchScreener: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenChart: (symbol: String, timeframe: String) -> Unit = { _, _ -> },
     quotesBySymbol: Map<String, Instrument> = emptyMap(),
     screenerViewModel: ResearchScreenerViewModel = hiltViewModel()
 ) {
@@ -112,6 +111,7 @@ internal fun SwingScannersSignalsTab(
     val clipboardManager = LocalClipboardManager.current
     var copiedMsg by remember { mutableStateOf<String?>(null) }
     var activeSubTab by rememberSaveable { mutableStateOf(SwingTabMode.SIGNALS) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var matchFilter by rememberSaveable { mutableStateOf(SwingMatchFilter.MATCHED_ONLY) }
     var selectedCapTier by rememberSaveable { mutableStateOf<CapTier?>(null) }
     var selectedSetup by rememberSaveable { mutableStateOf<SwingSetupTag?>(null) }
@@ -120,6 +120,15 @@ internal fun SwingScannersSignalsTab(
     var trackingTarget by remember { mutableStateOf<FundamentalScreenResult?>(null) }
     var trailTarget by remember { mutableStateOf<LionResearchEntry?>(null) }
     var closingTarget by remember { mutableStateOf<LionResearchEntry?>(null) }
+
+    val instrumentOptions = remember {
+        listOf("All Caps") + CapTier.entries.map { it.label }
+    }
+    val screenerOptions = remember {
+        listOf("Matched Setups", "All Stocks") + SwingSetupTag.entries.map { it.shortLabel }
+    }
+    val selectedInstrumentLabel = selectedCapTier?.label ?: "All Caps"
+    val selectedScreenerLabel = selectedSetup?.shortLabel ?: matchFilter.label
 
     val near52wCount = remember(state.swingScansBySymbol) {
         state.swingScansBySymbol.values.count { it.near52wHigh }
@@ -174,8 +183,10 @@ internal fun SwingScannersSignalsTab(
         selectedCapTier,
         selectedSetup,
         minRsRating,
-        liquidOnly
+        liquidOnly,
+        searchQuery
     ) {
+        val q = searchQuery.trim()
         state.fundamentalResults
             .filter { f ->
                 val key = f.symbol.uppercase(Locale.ENGLISH)
@@ -188,7 +199,12 @@ internal fun SwingScannersSignalsTab(
                     matchFilter == SwingMatchFilter.MATCHED_ONLY -> scan?.matchedResults?.isNotEmpty() == true
                     else -> true
                 }
-                tierOk && liqOk && rsOk && setupOk
+                val queryOk = q.isEmpty() ||
+                    f.symbol.contains(q, ignoreCase = true) ||
+                    f.companyName.contains(q, ignoreCase = true) ||
+                    f.sector.contains(q, ignoreCase = true) ||
+                    (scan?.matchedResults?.any { it.tag.shortLabel.contains(q, ignoreCase = true) } == true)
+                tierOk && liqOk && rsOk && setupOk && queryOk
             }
             .sortedWith(
                 compareByDescending<FundamentalScreenResult> {
@@ -201,11 +217,19 @@ internal fun SwingScannersSignalsTab(
             )
     }
 
-    val filteredOpen = remember(state.swingOpenEntries, selectedCapTier) {
-        state.swingOpenEntries.filter { selectedCapTier == null || it.capTier == selectedCapTier }
+    val filteredOpen = remember(state.swingOpenEntries, selectedCapTier, searchQuery) {
+        val q = searchQuery.trim()
+        state.swingOpenEntries.filter {
+            (selectedCapTier == null || it.capTier == selectedCapTier) &&
+                (q.isEmpty() || it.symbol.contains(q, ignoreCase = true) || it.companyName.contains(q, ignoreCase = true) || it.thesisNote.contains(q, ignoreCase = true))
+        }
     }
-    val filteredJournal = remember(state.swingJournalEntries, selectedCapTier) {
-        state.swingJournalEntries.filter { selectedCapTier == null || it.capTier == selectedCapTier }
+    val filteredJournal = remember(state.swingJournalEntries, selectedCapTier, searchQuery) {
+        val q = searchQuery.trim()
+        state.swingJournalEntries.filter {
+            (selectedCapTier == null || it.capTier == selectedCapTier) &&
+                (q.isEmpty() || it.symbol.contains(q, ignoreCase = true) || it.companyName.contains(q, ignoreCase = true) || it.thesisNote.contains(q, ignoreCase = true))
+        }
     }
 
     val subTabItems = remember(
@@ -276,6 +300,39 @@ internal fun SwingScannersSignalsTab(
                 selectedSetup = SwingSetupTag.JUST_ENTERED_STAGE_2
                 activeSubTab = SwingTabMode.SIGNALS
             }
+        }
+
+        Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+            UnifiedFilterSearchBar(
+                searchQuery = searchQuery,
+                onSearchChange = { searchQuery = it },
+                instrumentOptions = instrumentOptions,
+                selectedInstrument = selectedInstrumentLabel,
+                onSelectInstrument = { opt ->
+                    selectedCapTier = CapTier.entries.firstOrNull { it.label == opt }
+                },
+                screenerOptions = screenerOptions,
+                selectedScreener = selectedScreenerLabel,
+                onSelectScreener = { opt ->
+                    val matchedSetup = SwingSetupTag.entries.firstOrNull { it.shortLabel == opt }
+                    when {
+                        opt == "Matched Setups" -> {
+                            selectedSetup = null
+                            matchFilter = SwingMatchFilter.MATCHED_ONLY
+                        }
+                        opt == "All Stocks" -> {
+                            selectedSetup = null
+                            matchFilter = SwingMatchFilter.ALL_STOCKS
+                        }
+                        matchedSetup != null -> {
+                            selectedSetup = matchedSetup
+                            matchFilter = SwingMatchFilter.MATCHED_ONLY
+                        }
+                    }
+                },
+                searchPlaceholder = "Search swing stock, sector, setup…",
+                testTagPrefix = "swing"
+            )
         }
 
         val bannerMsg = copiedMsg ?: state.statusMessage
@@ -760,14 +817,85 @@ internal fun SwingScannersSignalsTab(
                             val isTrackedOpen = state.swingOpenEntries.any {
                                 it.symbol.equals(fund.symbol, ignoreCase = true)
                             }
-                            SwingSignalCard(
-                                fund = fund,
-                                scan = scan,
-                                vcp = vcp,
-                                livePx = livePx,
-                                isTrackedOpen = isTrackedOpen,
-                                horizonLabel = state.swingSelectedHorizon.shortLabel,
-                                onTrack = { trackingTarget = fund }
+                            val matched = scan?.matchedResults.orEmpty()
+                            val entry = scan?.pivotPrice ?: livePx ?: 0.0
+                            val risk = (entry * 0.06).coerceAtLeast(0.0)
+                            val sl = (entry - risk).coerceAtLeast(0.0)
+                            val t1 = entry + risk * 1.5
+                            val t2 = entry + risk * 2.5
+                            val t3 = entry + risk * 3.5
+                            val retPct = if (entry > 0.0 && livePx != null && livePx > 0.0) {
+                                ((livePx - entry) / entry) * 100.0
+                            } else 0.0
+                            val progPct = if (t1 > entry && livePx != null && livePx > 0.0) {
+                                ((livePx - entry) / (t1 - entry)) * 100.0
+                            } else (vcp?.score?.toDouble() ?: 0.0)
+                            val isTrig = livePx != null && entry > 0.0 && livePx >= entry
+                            val statusText = when {
+                                isTrackedOpen -> "TRACKED · OPEN"
+                                livePx != null && t1 > entry && livePx >= t1 -> "BREAKOUT · T1+"
+                                isTrig -> "ACTIVE · TRIGGERED"
+                                else -> "ARMED · NEAR PIVOT"
+                            }
+                            val badges = buildList {
+                                scan?.momentumScore?.let { add("Mom $it" to (it >= 70)) }
+                                scan?.rsRating?.let { add("RS $it" to (it >= 75)) }
+                                vcp?.let { add("VCP ${it.score}" to (it.stage == VcpStage.VCP_READY || it.score >= 55)) }
+                                matched.forEach { add(it.tag.shortLabel to true) }
+                                scan?.statusTags?.forEach { tag ->
+                                    add(tag to (tag != "Below 21 EMA" && tag != "Extended"))
+                                }
+                            }
+                            val summary = buildString {
+                                append("${fund.companyName} · ${fund.sector} (${matched.size}/${SwingSetupTag.entries.size} scanners)")
+                                scan?.returns?.let { r ->
+                                    val rParts = listOfNotNull(
+                                        r.w1Pct?.let { "1W ${String.format(Locale.ENGLISH, "%+.0f%%", it)}" },
+                                        r.m1Pct?.let { "1M ${String.format(Locale.ENGLISH, "%+.0f%%", it)}" },
+                                        r.m3Pct?.let { "3M ${String.format(Locale.ENGLISH, "%+.0f%%", it)}" }
+                                    )
+                                    if (rParts.isNotEmpty()) append(" · ${rParts.joinToString(" ")}")
+                                }
+                                if (matched.isNotEmpty()) {
+                                    append(" — ${matched.first().detail}")
+                                }
+                            }
+                            val cardData = UnifiedSignalCardData(
+                                id = "swing_${fund.symbol}",
+                                symbol = fund.symbol,
+                                marketBadge = fund.capTier.label + (fund.amfiRank?.let { " #$it" }.orEmpty()),
+                                isLong = true,
+                                tierLabel = if (matched.size >= 3) "A+ · Multi-Setup" else if (matched.isNotEmpty()) "A · Swing Setup" else "B · Watchlist",
+                                scoreText = "RS ${scan?.rsRating ?: "—"} · M ${scan?.momentumScore ?: "—"}",
+                                currencySymbol = "₹",
+                                currentReturnPct = retPct,
+                                progressPct = progPct,
+                                entryPrice = entry,
+                                origSl = sl,
+                                trailSl = sl,
+                                trailLabel = "Swing SL (-6%)",
+                                t1 = t1,
+                                t2 = t2,
+                                t3 = t3,
+                                rrRatio = 1.5,
+                                summaryLine = summary,
+                                badgePills = badges,
+                                armedIst = "Daily EOD",
+                                triggeredIst = if (isTrig) "Live ≥ Pivot" else null,
+                                slToCostIst = null,
+                                closedIst = null,
+                                validTillIst = "Swing (${state.swingSelectedHorizon.shortLabel})",
+                                statusLabel = statusText,
+                                isTriggered = isTrig || isTrackedOpen,
+                                isTrailOrCost = isTrackedOpen,
+                                isClosed = false,
+                                screenerKey = matched.firstOrNull()?.tag?.shortLabel ?: fund.capTier.label
+                            )
+                            MmcStyleSignalCard(
+                                data = cardData,
+                                onOpenChart = { onOpenChart(fund.symbol, "1D") },
+                                onTrade = { trackingTarget = fund },
+                                tradeLabel = if (isTrackedOpen) "Tracked" else "Track"
                             )
                         }
                     }
@@ -866,203 +994,6 @@ internal fun SwingScannersSignalsTab(
 }
 
 @Composable
-private fun SwingSignalCard(
-    fund: FundamentalScreenResult,
-    scan: SwingSetupScan?,
-    vcp: VcpEvaluation?,
-    livePx: Double?,
-    isTrackedOpen: Boolean,
-    horizonLabel: String,
-    onTrack: () -> Unit
-) {
-    val colors = LocalTradingColors.current
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(
-            modifier = Modifier.padding(13.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "${fund.symbol} • ${fund.capTier.label}" + (fund.amfiRank?.let { " (#$it)" }.orEmpty()),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        "${fund.companyName} • ${fund.sector}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    scan?.momentumScore?.let { mom ->
-                        ScorePill("M $mom", mom)
-                    }
-                    scan?.rsRating?.let { rs ->
-                        ScorePill("RS $rs", rs)
-                    }
-                    Text(
-                        text = livePx?.let(ScreenerFormatters::formatInrPrice) ?: "—",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            // 1W / 1M / 3M / 6M returns strip
-            scan?.returns?.let { r ->
-                if (r.w1Pct != null || r.m1Pct != null || r.m3Pct != null || r.m6Pct != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        ReturnMini("1W", r.w1Pct)
-                        ReturnMini("1M", r.m1Pct)
-                        ReturnMini("3M", r.m3Pct)
-                        ReturnMini("6M", r.m6Pct)
-                    }
-                }
-            }
-
-            if (vcp != null) {
-                val (bg, fg) = when (vcp.stage) {
-                    VcpStage.VCP_READY -> colors.bullishContainer to colors.bullish
-                    VcpStage.FORMING -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-                    VcpStage.WATCH -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-                    VcpStage.NO_PATTERN, VcpStage.INSUFFICIENT_DATA ->
-                        MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                val label = if (vcp.stage == VcpStage.INSUFFICIENT_DATA) {
-                    "VCP: ${vcp.stage.label}"
-                } else {
-                    "VCP ${vcp.score} · ${vcp.stage.label}"
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(shape = RoundedCornerShape(6.dp), color = bg) {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = fg,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    Text(
-                        vcp.summaryLine,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            // Combined matched setup pills + technical status tags
-            val matched = scan?.matchedResults.orEmpty()
-            val statusTags = scan?.statusTags.orEmpty()
-            if (matched.isNotEmpty() || statusTags.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    matched.forEach { res ->
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                res.tag.shortLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    statusTags.forEach { tag ->
-                        val isAlert = tag == "Below 21 EMA" || tag == "Extended"
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (isAlert) colors.bearishContainer else MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Text(
-                                tag,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isAlert) colors.bearish else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (matched.isNotEmpty()) {
-                val extraMeta = buildString {
-                    scan?.cupHandleMeta?.takeIf { scan.matches(SwingSetupTag.CUP_WITH_HANDLE) }?.let { c ->
-                        append("C&H ${c.matchScore}% · Cup ${String.format(Locale.ENGLISH, "%.1f%%", c.cupDepthPct)} · Handle ${String.format(Locale.ENGLISH, "%.1f%%", c.handleDepthPct)}")
-                    }
-                    scan?.darvasMeta?.takeIf { scan.matches(SwingSetupTag.DARVAS_BOX_BREAKOUT) }?.let { d ->
-                        if (isNotEmpty()) append(" • ")
-                        append("Box ${String.format(Locale.ENGLISH, "%.1f%%", d.boxHeightPct)} tall")
-                    }
-                }
-                Text(
-                    if (extraMeta.isNotEmpty()) extraMeta else matched.first().detail,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "${matched.size}/${SwingSetupTag.entries.size} scanners matched",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedButton(
-                    onClick = onTrack,
-                    modifier = Modifier.testTag("swing_track_btn_${fund.symbol}")
-                ) {
-                    Icon(Icons.Outlined.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        if (isTrackedOpen) "Track Again ($horizonLabel)" else "Track Signal ($horizonLabel)",
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun TickerRibbonPill(label: String, count: Int, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -1085,47 +1016,6 @@ private fun TickerRibbonPill(label: String, count: Int, onClick: () -> Unit) {
             )
         }
     }
-}
-
-@Composable
-private fun ScorePill(text: String, score: Int) {
-    val colors = LocalTradingColors.current
-    val (bg, fg) = when {
-        score >= 80 -> colors.bullishContainer to colors.bullish
-        score >= 55 -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Surface(shape = RoundedCornerShape(6.dp), color = bg) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
-            color = fg,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
-    }
-}
-
-@Composable
-private fun ReturnMini(label: String, pct: Double?) {
-    val colors = LocalTradingColors.current
-    val fg = when {
-        pct == null -> MaterialTheme.colorScheme.onSurfaceVariant
-        pct >= 0.0 -> colors.bullish
-        else -> colors.bearish
-    }
-    val txt = pct?.let {
-        val sign = if (it >= 0.0) "+" else ""
-        "$sign${String.format(Locale.ENGLISH, "%.0f%%", it)}"
-    } ?: "—"
-    Text(
-        "$label $txt",
-        style = MaterialTheme.typography.labelSmall,
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.SemiBold,
-        color = fg
-    )
 }
 
 @Composable

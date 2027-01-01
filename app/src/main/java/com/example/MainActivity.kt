@@ -652,6 +652,7 @@ fun PaperPulseApp(
     var showHotkeysDialog by rememberSaveable { mutableStateOf(false) }
     var showSentimentDialog by rememberSaveable { mutableStateOf(false) }
     var showTopOverflowSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingSignalsTabKey by rememberSaveable { mutableStateOf<String?>(null) }
     var showCloudSyncSheet by rememberSaveable { mutableStateOf(false) }
     var showGlobalSearchSheet by rememberSaveable { mutableStateOf(false) }
 
@@ -1415,7 +1416,11 @@ fun PaperPulseApp(
                             },
                             onShowMessage = { msg ->
                                 coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
-                            }
+                            },
+                            requestedTab = pendingSignalsTabKey?.let { key ->
+                                com.example.ui.screens.signals.SignalsTab.entries.find { it.name == key }
+                            },
+                            onRequestedTabConsumed = { pendingSignalsTabKey = null }
                         )
                     }
                     composable<InstrumentDetailRoute> {
@@ -1628,6 +1633,21 @@ fun PaperPulseApp(
                     showTopOverflowSheet = false
                     navController.navigate(ToolHubRoute())
                 },
+                onOpenZonex = {
+                    showTopOverflowSheet = false
+                    pendingSignalsTabKey = com.example.ui.screens.signals.SignalsTab.ZONEX.name
+                    navigateTopLevel(SignalsRoute, false)
+                },
+                onOpenLionStocks = {
+                    showTopOverflowSheet = false
+                    pendingSignalsTabKey = com.example.ui.screens.signals.SignalsTab.LION_STOCKS.name
+                    navigateTopLevel(SignalsRoute, false)
+                },
+                onOpenSwingSetups = {
+                    showTopOverflowSheet = false
+                    pendingSignalsTabKey = com.example.ui.screens.signals.SignalsTab.SWING_SCANNERS.name
+                    navigateTopLevel(SignalsRoute, false)
+                },
                 onOpenDualScalp = {
                     showTopOverflowSheet = false
                     navController.navigate(DualScalpChartRoute(activeSymbol))
@@ -1752,6 +1772,9 @@ private fun CategorizedToolsOverflowSheet(
     cloudUserEmail: String?,
     onDismiss: () -> Unit,
     onOpenToolHub: () -> Unit,
+    onOpenZonex: () -> Unit,
+    onOpenLionStocks: () -> Unit,
+    onOpenSwingSetups: () -> Unit,
     onOpenDualScalp: () -> Unit,
     onOpenGoCharting: () -> Unit,
     onOpenLipiScript: () -> Unit,
@@ -1793,6 +1816,27 @@ private fun CategorizedToolsOverflowSheet(
                 icon = Icons.Rounded.Apps,
                 onClick = onOpenToolHub,
                 testTag = "menu_tool_hub"
+            )
+            OverflowToolRow(
+                title = "Zonex Multi-Asset Scanners",
+                subtitle = "77 scanners · Entry/SL/T1–T3 · NSE, BSE, F&O, MCX, Crypto & FX",
+                icon = Icons.Rounded.AutoGraph,
+                onClick = onOpenZonex,
+                testTag = "menu_zonex"
+            )
+            OverflowToolRow(
+                title = "Lion Stocks Screener (Read-Only)",
+                subtitle = "AMFI cap-tier fundamentals, dividends, VCP & thesis tracker",
+                icon = Icons.Rounded.FilterList,
+                onClick = onOpenLionStocks,
+                testTag = "menu_lion_stocks"
+            )
+            OverflowToolRow(
+                title = "Swing Setups Screener (Read-Only)",
+                subtitle = "11 swing scanners, RS rating, Darvas, VCP, sector rotation & journal",
+                icon = Icons.Rounded.Insights,
+                onClick = onOpenSwingSetups,
+                testTag = "menu_swing_setups"
             )
 
             OverflowCategoryHeader("Charts & Execution")

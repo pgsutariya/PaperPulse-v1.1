@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,7 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
@@ -62,13 +62,11 @@ import com.example.domain.screener.InvestmentHorizon
 import com.example.domain.screener.LionResearchEntry
 import com.example.domain.screener.ScreenerFormatters
 import com.example.domain.screener.SwingSetupTag
-import com.example.domain.screener.VcpEvaluation
 import com.example.domain.screener.VcpStage
 import com.example.ui.components.SignalSubTabBar
 import com.example.ui.components.SignalSubTabItem
 import com.example.ui.components.resolveLiveInstrument
 import com.example.ui.screens.screener.ResearchScreenerViewModel
-import com.example.ui.theme.LocalTradingColors
 import java.util.Locale
 
 private enum class LionFilter(val label: String) {
@@ -91,17 +89,34 @@ internal fun LionStocksSignalsTab(
     contentPadding: PaddingValues,
     onOpenResearchScreener: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenChart: (symbol: String, timeframe: String) -> Unit = { _, _ -> },
     quotesBySymbol: Map<String, Instrument> = emptyMap(),
     screenerViewModel: ResearchScreenerViewModel = hiltViewModel()
 ) {
     val state by screenerViewModel.uiState.collectAsStateWithLifecycle()
     var activeSubTab by rememberSaveable { mutableStateOf(PatternSetupsSubTab.SIGNALS) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(LionFilter.ALL) }
     var selectedCapTier by rememberSaveable { mutableStateOf<CapTier?>(null) }
     var selectedSetup by rememberSaveable { mutableStateOf<SwingSetupTag?>(null) }
     var trackingTarget by remember { mutableStateOf<FundamentalScreenResult?>(null) }
     var trailTarget by remember { mutableStateOf<LionResearchEntry?>(null) }
     var closingTarget by remember { mutableStateOf<LionResearchEntry?>(null) }
+
+    val instrumentOptions = remember {
+        listOf("All Caps") + CapTier.entries.map { it.label }
+    }
+    val screenerOptions = remember {
+        listOf("All Filters") +
+            LionFilter.entries.filter { it != LionFilter.ALL }.map { it.label } +
+            SwingSetupTag.entries.map { it.shortLabel }
+    }
+    val selectedInstrumentLabel = selectedCapTier?.label ?: "All Caps"
+    val selectedScreenerLabel = when {
+        selectedSetup != null -> selectedSetup!!.shortLabel
+        filter != LionFilter.ALL -> filter.label
+        else -> "All Filters"
+    }
 
     val divBySymbol = remember(state.dividendResults) {
         state.dividendResults.associateBy { it.symbol.uppercase(Locale.ENGLISH) }
@@ -129,7 +144,8 @@ internal fun LionStocksSignalsTab(
             }
         }
     }
-    val rows = remember(state.fundamentalResults, divBySymbol, state.vcpBySymbol, state.swingScansBySymbol, filter, selectedCapTier, selectedSetup) {
+    val rows = remember(state.fundamentalResults, divBySymbol, state.vcpBySymbol, state.swingScansBySymbol, filter, selectedCapTier, selectedSetup, searchQuery) {
+        val q = searchQuery.trim()
         state.fundamentalResults.filter { f ->
             val key = f.symbol.uppercase(Locale.ENGLISH)
             val tierOk = selectedCapTier == null || f.capTier == selectedCapTier
@@ -145,14 +161,27 @@ internal fun LionStocksSignalsTab(
                 LionFilter.UNKNOWN -> f.overallStatus == FilterStatus.UNKNOWN || d?.overallStatus == FilterStatus.UNKNOWN
             }
             val setupOk = selectedSetup == null || scan?.matches(selectedSetup!!) == true
-            tierOk && statusOk && setupOk
+            val queryOk = q.isEmpty() ||
+                f.symbol.contains(q, ignoreCase = true) ||
+                f.companyName.contains(q, ignoreCase = true) ||
+                f.sector.contains(q, ignoreCase = true) ||
+                (scan?.matchedResults?.any { it.tag.shortLabel.contains(q, ignoreCase = true) } == true)
+            tierOk && statusOk && setupOk && queryOk
         }
     }
-    val filteredOpen = remember(state.lionOpenEntries, selectedCapTier) {
-        state.lionOpenEntries.filter { selectedCapTier == null || it.capTier == selectedCapTier }
+    val filteredOpen = remember(state.lionOpenEntries, selectedCapTier, searchQuery) {
+        val q = searchQuery.trim()
+        state.lionOpenEntries.filter {
+            (selectedCapTier == null || it.capTier == selectedCapTier) &&
+                (q.isEmpty() || it.symbol.contains(q, ignoreCase = true) || it.companyName.contains(q, ignoreCase = true) || it.thesisNote.contains(q, ignoreCase = true))
+        }
     }
-    val filteredJournal = remember(state.lionJournalEntries, selectedCapTier) {
-        state.lionJournalEntries.filter { selectedCapTier == null || it.capTier == selectedCapTier }
+    val filteredJournal = remember(state.lionJournalEntries, selectedCapTier, searchQuery) {
+        val q = searchQuery.trim()
+        state.lionJournalEntries.filter {
+            (selectedCapTier == null || it.capTier == selectedCapTier) &&
+                (q.isEmpty() || it.symbol.contains(q, ignoreCase = true) || it.companyName.contains(q, ignoreCase = true) || it.thesisNote.contains(q, ignoreCase = true))
+        }
     }
 
     val subTabItems = remember(
@@ -184,6 +213,40 @@ internal fun LionStocksSignalsTab(
             onSelect = { idx -> activeSubTab = PatternSetupsSubTab.entries[idx] },
             modifier = Modifier.testTag("lion_stocks_subtabs_bar")
         )
+
+        Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            UnifiedFilterSearchBar(
+                searchQuery = searchQuery,
+                onSearchChange = { searchQuery = it },
+                instrumentOptions = instrumentOptions,
+                selectedInstrument = selectedInstrumentLabel,
+                onSelectInstrument = { opt ->
+                    selectedCapTier = CapTier.entries.firstOrNull { it.label == opt }
+                },
+                screenerOptions = screenerOptions,
+                selectedScreener = selectedScreenerLabel,
+                onSelectScreener = { opt ->
+                    val matchedSetup = SwingSetupTag.entries.firstOrNull { it.shortLabel == opt }
+                    val matchedFilter = LionFilter.entries.firstOrNull { it.label == opt }
+                    when {
+                        opt == "All Filters" -> {
+                            filter = LionFilter.ALL
+                            selectedSetup = null
+                        }
+                        matchedSetup != null -> {
+                            selectedSetup = matchedSetup
+                            filter = LionFilter.ALL
+                        }
+                        matchedFilter != null -> {
+                            filter = matchedFilter
+                            selectedSetup = null
+                        }
+                    }
+                },
+                searchPlaceholder = "Search Lion stock, sector, setup…",
+                testTagPrefix = "lion"
+            )
+        }
 
         state.statusMessage?.let { msg ->
             Surface(
@@ -549,137 +612,82 @@ internal fun LionStocksSignalsTab(
                             val isTrackedOpen = state.lionOpenEntries.any {
                                 it.symbol.equals(fund.symbol, ignoreCase = true)
                             }
-                            Card(
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(13.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                "${fund.symbol} • ${fund.capTier.label}" + (fund.amfiRank?.let { " (#$it)" }.orEmpty()),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                "${fund.companyName} • ${fund.source}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Text(
-                                            text = livePx?.let(ScreenerFormatters::formatInrPrice) ?: "—",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        LionStatusChip("Fund: ${fund.overallStatus.label}", fund.overallStatus)
-                                        if (div != null) {
-                                            LionStatusChip("Div: ${div.overallStatus.label}", div.overallStatus)
-                                            Text(
-                                                "Reg ${div.regularDividend12mYieldPct?.let(ScreenerFormatters::formatPercent) ?: "—"} • ${div.consecutiveDividendYears}y",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    if (vcp != null) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            LionVcpChip(vcp)
-                                            Text(
-                                                vcp.summaryLine,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                    }
-                                    val matchedSetups = state.swingScansBySymbol[symbolKey]?.matchedResults.orEmpty()
-                                    if (matchedSetups.isNotEmpty()) {
-                                        Row(
-                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            matchedSetups.forEach { res ->
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = MaterialTheme.colorScheme.primaryContainer
-                                                ) {
-                                                    Text(
-                                                        res.tag.shortLabel,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    val special = div?.specialDividend12mDps
-                                    if (special != null && special > 0.0) {
-                                        Text(
-                                            "Special dividend (excluded): ${ScreenerFormatters.formatInrPrice(special)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (div != null && div.manualRiskNote.isNotBlank()) {
-                                        Text(
-                                            "Risk note: ${div.manualRiskNote}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            "${fund.passCount} pass • ${fund.failCount} fail • ${fund.unknownCount} unknown",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        OutlinedButton(
-                                            onClick = { trackingTarget = fund },
-                                            modifier = Modifier.testTag("lion_track_btn_${fund.symbol}")
-                                        ) {
-                                            Icon(Icons.Outlined.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(
-                                                if (isTrackedOpen) "Track Again (${state.selectedHorizon.shortLabel})"
-                                                else "Track Thesis (${state.selectedHorizon.shortLabel})",
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
+                            val matchedSetups = state.swingScansBySymbol[symbolKey]?.matchedResults.orEmpty()
+                            val entry = livePx ?: 0.0
+                            val risk = (entry * 0.07).coerceAtLeast(0.0)
+                            val sl = (entry - risk).coerceAtLeast(0.0)
+                            val t1 = entry + risk * 1.5
+                            val t2 = entry + risk * 2.5
+                            val t3 = entry + risk * 3.5
+                            val badges = buildList {
+                                add(("Fund: ${fund.overallStatus.label}") to (fund.overallStatus == FilterStatus.PASS))
+                                div?.let {
+                                    add(("Div: ${it.overallStatus.label}") to (it.overallStatus == FilterStatus.PASS))
+                                    it.regularDividend12mYieldPct?.let { y ->
+                                        add(("Yield ${ScreenerFormatters.formatPercent(y)} · ${it.consecutiveDividendYears}y") to (y >= 1.5))
                                     }
                                 }
+                                vcp?.let {
+                                    add(("VCP ${it.score} · ${it.stage.label}") to (it.stage == VcpStage.VCP_READY || it.score >= 55))
+                                }
+                                matchedSetups.forEach { res ->
+                                    add(res.tag.shortLabel to true)
+                                }
                             }
+                            val summaryParts = buildList {
+                                add("${fund.companyName} · ${fund.source}")
+                                add("${fund.passCount} pass / ${fund.failCount} fail / ${fund.unknownCount} unk")
+                                div?.specialDividend12mDps?.takeIf { it > 0.0 }?.let {
+                                    add("Excl. special div ${ScreenerFormatters.formatInrPrice(it)}")
+                                }
+                                div?.manualRiskNote?.takeIf { it.isNotBlank() }?.let {
+                                    add("Note: $it")
+                                }
+                            }
+                            val statusText = when {
+                                isTrackedOpen -> "TRACKED · OPEN"
+                                fund.overallStatus == FilterStatus.PASS && vcp?.stage == VcpStage.VCP_READY -> "READY · PASS"
+                                fund.overallStatus == FilterStatus.PASS -> "WATCH · PASS"
+                                fund.overallStatus == FilterStatus.FAIL -> "WATCH · FAIL"
+                                else -> "NEEDS CSV"
+                            }
+                            val cardData = UnifiedSignalCardData(
+                                id = "lion_${fund.symbol}",
+                                symbol = fund.symbol,
+                                marketBadge = fund.capTier.label + (fund.amfiRank?.let { " #$it" }.orEmpty()),
+                                isLong = true,
+                                tierLabel = fund.capTier.label,
+                                scoreText = "Pass ${fund.passCount}/${fund.passCount + fund.failCount + fund.unknownCount}",
+                                currencySymbol = "₹",
+                                currentReturnPct = 0.0,
+                                progressPct = if (fund.overallStatus == FilterStatus.PASS && vcp != null) vcp.score.toDouble() else 0.0,
+                                entryPrice = entry,
+                                origSl = sl,
+                                trailSl = sl,
+                                trailLabel = "Pos. SL (-7%)",
+                                t1 = t1,
+                                t2 = t2,
+                                t3 = t3,
+                                rrRatio = 1.5,
+                                summaryLine = summaryParts.joinToString(" • "),
+                                badgePills = badges,
+                                armedIst = "Daily EOD",
+                                triggeredIst = null,
+                                slToCostIst = null,
+                                closedIst = null,
+                                validTillIst = "Positional (${state.selectedHorizon.shortLabel})",
+                                statusLabel = statusText,
+                                isTriggered = isTrackedOpen || (fund.overallStatus == FilterStatus.PASS && vcp?.stage == VcpStage.VCP_READY),
+                                isTrailOrCost = isTrackedOpen,
+                                isClosed = false,
+                                screenerKey = fund.capTier.label
+                            )
+                            MmcStyleSignalCard(
+                                data = cardData,
+                                onOpenChart = { onOpenChart(fund.symbol, "1D") },
+                                onTrade = { trackingTarget = fund },
+                                tradeLabel = if (isTrackedOpen) "Tracked" else "Track"
+                            )
                         }
                     }
                     item { Spacer(Modifier.height(12.dp)) }
@@ -749,54 +757,6 @@ internal fun LionStocksSignalsTab(
                 closingTarget = null
             },
             onDismiss = { closingTarget = null }
-        )
-    }
-}
-
-@Composable
-private fun LionStatusChip(
-    label: String,
-    status: FilterStatus
-) {
-    val colors = LocalTradingColors.current
-    val (bg, fg) = when (status) {
-        FilterStatus.PASS -> colors.bullishContainer to colors.bullish
-        FilterStatus.FAIL -> colors.bearishContainer to colors.bearish
-        else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Surface(shape = RoundedCornerShape(6.dp), color = bg) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = fg,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
-    }
-}
-
-@Composable
-private fun LionVcpChip(vcp: VcpEvaluation) {
-    val colors = LocalTradingColors.current
-    val (bg, fg) = when (vcp.stage) {
-        VcpStage.VCP_READY -> colors.bullishContainer to colors.bullish
-        VcpStage.FORMING -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        VcpStage.WATCH -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-        VcpStage.NO_PATTERN, VcpStage.INSUFFICIENT_DATA ->
-            MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val label = if (vcp.stage == VcpStage.INSUFFICIENT_DATA) {
-        "VCP: ${vcp.stage.label}"
-    } else {
-        "VCP ${vcp.score} · ${vcp.stage.label}"
-    }
-    Surface(shape = RoundedCornerShape(6.dp), color = bg) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = fg,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
     }
 }

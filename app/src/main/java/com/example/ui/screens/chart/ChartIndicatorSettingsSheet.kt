@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -26,12 +27,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -88,6 +95,22 @@ fun ChartIndicatorSettingsSheetContent(
     modifier: Modifier = Modifier
 ) {
     val tradingColors = LocalTradingColors.current
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val normalizedQuery = searchQuery.trim()
+    val filteredByCategory = remember(normalizedQuery) {
+        ChartIndicatorCategory.entries.mapNotNull { category ->
+            val items = ChartIndicator.entries.filter { ind ->
+                ind.category == category && (
+                    normalizedQuery.isEmpty() ||
+                        ind.displayName.contains(normalizedQuery, ignoreCase = true) ||
+                        ind.subtitle.contains(normalizedQuery, ignoreCase = true) ||
+                        category.title.contains(normalizedQuery, ignoreCase = true)
+                    )
+            }
+            if (items.isEmpty()) null else category to items
+        }
+    }
+    val totalMatches = remember(filteredByCategory) { filteredByCategory.sumOf { it.second.size } }
     Scaffold(
         modifier = modifier
             .fillMaxWidth()
@@ -216,14 +239,55 @@ fun ChartIndicatorSettingsSheetContent(
                 }
             }
 
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search indicators (e.g. Zonex, VWAP, AI, SMC…)", maxLines = 1) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.testTag("chart_indicator_search_clear")
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear indicator search")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("chart_indicator_search_input")
+            )
+
             Text(
-                text = "Active: ${activeIndicators.size} • Saved default: ${savedDefaultPreset.enabled.size}",
+                text = if (normalizedQuery.isEmpty()) {
+                    "Active: ${activeIndicators.size} • Saved default: ${savedDefaultPreset.enabled.size}"
+                } else {
+                    "Showing $totalMatches of ${ChartIndicator.entries.size} • Active: ${activeIndicators.size}"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            ChartIndicatorCategory.entries.forEach { category ->
-                val items = ChartIndicator.entries.filter { it.category == category }
+            if (filteredByCategory.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, tradingColors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No indicators match \"$normalizedQuery\". Try searching \"Zonex\", \"MMC\", \"EMA\", \"VWAP\", or \"AI\".",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+
+            filteredByCategory.forEach { (category, items) ->
                 Text(
                     text = category.title.uppercase(Locale.US),
                     style = MaterialTheme.typography.labelSmall,

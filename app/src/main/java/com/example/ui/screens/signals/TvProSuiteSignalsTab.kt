@@ -646,8 +646,20 @@ private fun TvSuiteSignalCard(
             isLong = item.isLong
         )
     }
-    val closedAtMillis = remember(item.id, lifecycle.isClosed) {
-        if (lifecycle.isClosed) System.currentTimeMillis() else null
+    val closedAtMillis = remember(item.id, lifecycle.isClosed, stopState.triggeredAtMillis) {
+        SignalStopManager.resolveClosedAt(
+            key = "tv_suite:${item.id}",
+            isClosed = lifecycle.isClosed,
+            triggeredAtMillis = stopState.triggeredAtMillis
+        )
+    }
+    val validTillText = remember(item.id, liveInstrument?.segment, stopState.effectiveStop, item.isLong) {
+        com.example.ui.components.formatValidTillInstant(
+            expiresAtMillis = null,
+            segment = liveInstrument?.segment ?: com.example.domain.model.MarketSegment.NSE,
+            stopPrice = stopState.effectiveStop,
+            isLong = item.isLong
+        )
     }
     val currency = item.assetGroup.currencySymbol
 
@@ -735,7 +747,8 @@ private fun TvSuiteSignalCard(
                     armedAtMillis = armedAtMillis,
                     triggeredAtMillis = stopState.triggeredAtMillis,
                     breakEvenAtMillis = stopState.breakEvenAtMillis,
-                    closedAtMillis = closedAtMillis
+                    closedAtMillis = closedAtMillis,
+                    validTillText = validTillText
                 ),
                 statusLabel = lifecycle.statusLabel,
                 isClosed = lifecycle.isClosed,

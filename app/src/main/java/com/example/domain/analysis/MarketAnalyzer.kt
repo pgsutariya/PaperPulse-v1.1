@@ -82,7 +82,8 @@ data class ChartAnalysis(
     val doublePoc: DoublePocBalanceSnapshot = DoublePocBalanceSnapshot(),
     val multiTfVp: MultiTfProfileSnapshot = MultiTfProfileSnapshot(),
     val cvdVwapTrap: CvdVwapTrapSnapshot = CvdVwapTrapSnapshot(),
-    val mmcConcepts: MmcChartOverlaySnapshot = MmcChartOverlaySnapshot()
+    val mmcConcepts: MmcChartOverlaySnapshot = MmcChartOverlaySnapshot(),
+    val zonexOverlay: com.example.domain.zonex.ZonexChartOverlaySnapshot = com.example.domain.zonex.ZonexChartOverlaySnapshot()
 ) {
     val lastClose: Double get() = candles.lastOrNull()?.close ?: 0.0
     val volumeAboveMa: Boolean
@@ -215,6 +216,12 @@ object MarketAnalyzer {
         val multiTfVp = SmcPlaybookConfluenceEngine.computeMultiTfProfile(candles, htfCandles, htf, timeframe)
         val cvdVwapTrap = SmcPlaybookConfluenceEngine.computeCvdVwapTraps(candles, sessionCum, vwapSeries, tvFootprint)
         val mmcConcepts = MmcFrameworkEngine.analyzeForChart(candles, segment, timeframe, symbol)
+        val zonexOverlay = com.example.domain.zonex.ZonexMultiAssetEngine.analyzeForChart(
+            candles = candles,
+            segment = segment ?: MarketSegment.NSE,
+            timeframe = timeframe,
+            symbol = symbol
+        )
 
         return ChartAnalysis(
             candles = candles,
@@ -278,7 +285,8 @@ object MarketAnalyzer {
             doublePoc = doublePoc,
             multiTfVp = multiTfVp,
             cvdVwapTrap = cvdVwapTrap,
-            mmcConcepts = mmcConcepts
+            mmcConcepts = mmcConcepts,
+            zonexOverlay = zonexOverlay
         )
     }
 

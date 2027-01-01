@@ -794,8 +794,20 @@ private fun VwapProSignalCard(
                         isLong = tradeIsLong
                     )
                 }
-                val closedAtMillis = remember(row.symbol, tradeTag, armedAtMillis, lifecycle.isClosed) {
-                    if (lifecycle.isClosed) System.currentTimeMillis() else null
+                val closedAtMillis = remember(row.symbol, tradeTag, armedAtMillis, lifecycle.isClosed, stopState.triggeredAtMillis) {
+                    SignalStopManager.resolveClosedAt(
+                        key = "vwap_pro:${row.symbol}_${timeframe.name}_${tradeTag}_$armedAtMillis",
+                        isClosed = lifecycle.isClosed,
+                        triggeredAtMillis = stopState.triggeredAtMillis
+                    )
+                }
+                val validTillText = remember(row.symbol, row.segment, stopState.effectiveStop, tradeIsLong) {
+                    com.example.ui.components.formatValidTillInstant(
+                        expiresAtMillis = null,
+                        segment = row.segment,
+                        stopPrice = stopState.effectiveStop,
+                        isLong = tradeIsLong
+                    )
                 }
                 val secondaryNote = SignalLifecycleMath.formatSecondaryTargetsNote(
                     levels = levels,
@@ -821,7 +833,8 @@ private fun VwapProSignalCard(
                         armedAtMillis = armedAtMillis,
                         triggeredAtMillis = stopState.triggeredAtMillis,
                         breakEvenAtMillis = stopState.breakEvenAtMillis,
-                        closedAtMillis = closedAtMillis
+                        closedAtMillis = closedAtMillis,
+                        validTillText = validTillText
                     ),
                     statusLabel = lifecycle.statusLabel,
                     isClosed = lifecycle.isClosed,
