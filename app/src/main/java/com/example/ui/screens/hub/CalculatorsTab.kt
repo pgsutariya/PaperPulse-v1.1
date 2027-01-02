@@ -48,7 +48,7 @@ import java.util.Locale
 private fun num(s: String): Double? = s.trim().replace(",", "").toDoubleOrNull()
 private fun f2(v: Double) = String.format(Locale.US, "%.2f", v)
 private fun trimNum(v: Double): String =
-    java.math.BigDecimal(v).setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+    if (!v.isFinite()) "—" else java.math.BigDecimal.valueOf(v).setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
 private val money = TradingCalculators::money
 
 private enum class Calculator(val title: String, val blurb: String) {

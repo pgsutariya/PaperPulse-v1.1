@@ -408,13 +408,17 @@
        It runs first so a library that fails to load or parse is caught too. -->
   <script>
     window.__ppErrors = [];
+    function pushPpError(msg) {
+      window.__ppErrors.push(msg);
+      if (window.__ppErrors.length > 20) window.__ppErrors.shift();
+    }
     window.addEventListener("error", function (e) {
       var where = e && e.filename ? " @" + String(e.filename).split("/").pop() + ":" + e.lineno : "";
       var what = e && e.message ? e.message : (e && e.target && e.target.src ? "could not load " + String(e.target.src).split("/").pop() : "error");
-      window.__ppErrors.push(String(what) + where);
+      pushPpError(String(what) + where);
     }, true);
     window.addEventListener("unhandledrejection", function (e) {
-      window.__ppErrors.push("rejected: " + (e && e.reason && e.reason.message ? e.reason.message : String(e && e.reason)));
+      pushPpError("rejected: " + (e && e.reason && e.reason.message ? e.reason.message : String(e && e.reason)));
     });
   </script>
   <script src="lightweight-charts.standalone.production.js"></script>
@@ -1174,7 +1178,7 @@
               fillColor: hexToRgba(baseColour, 0.16),
               label: label || ""
             });
-            drawZoneBoxes();
+            redrawOverlays();
           });
         },
 

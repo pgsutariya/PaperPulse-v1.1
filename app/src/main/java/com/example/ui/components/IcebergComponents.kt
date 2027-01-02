@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -823,7 +824,7 @@ fun IcebergDomLadderSheet(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
-                items(snapshot.rows, key = { "${it.price}_${it.bidDisplayedQty}_${it.askDisplayedQty}" }) { row ->
+                itemsIndexed(snapshot.rows, key = { idx, it -> "${idx}_${it.price}_${it.bidDisplayedQty}_${it.askDisplayedQty}" }) { _, row ->
                     val isBidRow = row.bidDisplayedQty > 0L
                     val highlight = row.hasBidIceberg || row.hasAskIceberg || row.isUserIcebergLevel
                     val rowBg = when {

@@ -200,6 +200,8 @@ class MarketDataRepositoryImpl private constructor(
     @Volatile
     private var fallbackSimRunning = false
 
+    private val healthRefreshLock = Any()
+
     @Volatile
     private var lastHealthRefreshMillis = 0L
 
@@ -910,7 +912,7 @@ class MarketDataRepositoryImpl private constructor(
         activeInstances.values.forEach { instance ->
             instance.stop()
         }
-        syncFallbackSimulatorRunning()
+        refreshFeedHealthState()
         marketDepthRepository?.stopCryptoDepth()
         appScope.launch(Dispatchers.IO) {
             guarded("flushing instruments on background") {
@@ -951,8 +953,12 @@ class MarketDataRepositoryImpl private constructor(
                 }
             },
             onStatusUpdated = { seg, status, detail ->
-                segmentLiveStatuses[seg] = status to detail
-                refreshFeedHealthState()
+                val prev = segmentLiveStatuses.put(seg, status to detail)
+                if (prev?.first != status) {
+                    refreshFeedHealthState()
+                } else if (prev.second != detail) {
+                    healthRefreshDirty.set(true)
+                }
             }
         )
         if (cachedUniverse.isNotEmpty()) {
@@ -1022,18 +1028,20 @@ class MarketDataRepositoryImpl private constructor(
     }
 
     private fun syncFallbackSimulatorRunning() {
-        val needsFallback = !isAppInBackground && _segmentConfigs.value.values.any { cfg ->
-            if (cfg.feedType == FeedType.SIMULATED) return@any false
-            val status = segmentLiveStatuses[cfg.segment]?.first ?: LiveConnectionStatus.DISCONNECTED
-            val connectedLive = cfg.isEnabled && status == LiveConnectionStatus.CONNECTED
-            !connectedLive && cfg.segment !in _openPositionSegments.value
-        }
-        if (needsFallback && !fallbackSimRunning) {
-            fallbackSimRunning = true
-            simulatedFeed.start()
-        } else if (!needsFallback && fallbackSimRunning) {
-            fallbackSimRunning = false
-            simulatedFeed.stop()
+        synchronized(healthRefreshLock) {
+            val needsFallback = !isAppInBackground && _segmentConfigs.value.values.any { cfg ->
+                if (cfg.feedType == FeedType.SIMULATED) return@any false
+                val status = segmentLiveStatuses[cfg.segment]?.first ?: LiveConnectionStatus.DISCONNECTED
+                val connectedLive = cfg.isEnabled && status == LiveConnectionStatus.CONNECTED
+                !connectedLive && cfg.segment !in _openPositionSegments.value
+            }
+            if (needsFallback && !fallbackSimRunning) {
+                fallbackSimRunning = true
+                simulatedFeed.start()
+            } else if (!needsFallback && fallbackSimRunning) {
+                fallbackSimRunning = false
+                simulatedFeed.stop()
+            }
         }
     }
 
@@ -1151,7 +1159,7 @@ class MarketDataRepositoryImpl private constructor(
         _ticks.emit(enrichedTick)
     }
 
-    private fun refreshFeedHealthState() {
+    private fun refreshFeedHealthState() = synchronized(healthRefreshLock) {
         lastHealthRefreshMillis = System.currentTimeMillis()
         healthRefreshDirty.set(false)
         val configs = _segmentConfigs.value

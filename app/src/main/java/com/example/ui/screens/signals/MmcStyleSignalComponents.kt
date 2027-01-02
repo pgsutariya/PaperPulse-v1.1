@@ -760,8 +760,8 @@ fun LazyListScope.unifiedTierPerfJournalItems(
     onTrade: ((UnifiedSignalCardData) -> Unit)? = null,
     emptyHint: String = "Run a scan to populate signals, tiers, performance, and journal entries."
 ) {
-    val openItems = items.filter { !it.isClosed }
-    val closedItems = items.filter { it.isClosed }
+    val openItems = items.filter { !it.isClosed }.distinctBy { it.id }
+    val closedItems = items.filter { it.isClosed }.distinctBy { it.id }
     val tierGroups = items.groupBy { it.tierLabel.ifBlank { "Standard" } }.entries.sortedByDescending { it.value.size }
     val q = journalSearch.trim()
     val filteredJournal = closedItems.filter { item ->

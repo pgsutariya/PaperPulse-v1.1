@@ -78,7 +78,15 @@ class PatternSignalService @Inject constructor(
         }
         subscriptionJob = appScope.launch {
             closedStream.collect { batch ->
-                val outcome = engine.processClosedBatch(batch)
+                val outcome = runCatching { engine.processClosedBatch(batch) }
+                    .onFailure { err ->
+                        android.util.Log.w(
+                            "PatternSignalService",
+                            "Skipped batch ${batch.symbol}/${batch.timeframe}: ${err.message}",
+                            err
+                        )
+                    }
+                    .getOrNull() ?: return@collect
                 if (outcome.emittedSignals.isNotEmpty()) {
                     _emittedBatches.tryEmit(outcome.emittedSignals)
                 }

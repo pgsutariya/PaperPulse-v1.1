@@ -112,8 +112,9 @@ internal fun LionStocksSignalsTab(
             SwingSetupTag.entries.map { it.shortLabel }
     }
     val selectedInstrumentLabel = selectedCapTier?.label ?: "All Caps"
+    val activeSelectedSetup = selectedSetup
     val selectedScreenerLabel = when {
-        selectedSetup != null -> selectedSetup!!.shortLabel
+        activeSelectedSetup != null -> activeSelectedSetup.shortLabel
         filter != LionFilter.ALL -> filter.label
         else -> "All Filters"
     }
@@ -160,7 +161,7 @@ internal fun LionStocksSignalsTab(
                 LionFilter.VCP_READY -> vcp != null && vcp.stage == VcpStage.VCP_READY && vcp.score >= 75
                 LionFilter.UNKNOWN -> f.overallStatus == FilterStatus.UNKNOWN || d?.overallStatus == FilterStatus.UNKNOWN
             }
-            val setupOk = selectedSetup == null || scan?.matches(selectedSetup!!) == true
+            val setupOk = activeSelectedSetup == null || scan?.matches(activeSelectedSetup) == true
             val queryOk = q.isEmpty() ||
                 f.symbol.contains(q, ignoreCase = true) ||
                 f.companyName.contains(q, ignoreCase = true) ||

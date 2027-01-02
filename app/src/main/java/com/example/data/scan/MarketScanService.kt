@@ -17,6 +17,8 @@ import com.example.R
 import com.example.data.notifications.TradeNotificationManager
 import com.example.domain.scan.ScanSchedule
 import dagger.hilt.android.AndroidEntryPoint
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,7 +46,10 @@ class MarketScanService : Service() {
     @Inject
     lateinit var tradeNotificationManager: TradeNotificationManager
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("MarketScanService", "Uncaught coroutine exception in MarketScanService", throwable)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + exceptionHandler)
     private var loop: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null

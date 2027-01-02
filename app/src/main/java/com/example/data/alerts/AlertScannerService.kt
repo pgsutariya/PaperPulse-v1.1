@@ -117,15 +117,28 @@ class AlertScannerService @Inject constructor(
                     marketDataRepository.instruments.first().map { it.symbol }.toSet()
                 }.getOrDefault(emptySet())
 
-                val hits = engine.evaluateClosedCandle(
-                    symbol = completed.symbol,
-                    segment = segment,
-                    timeframe = completed.timeframe,
-                    closedCandles = closed,
-                    rules = activeRules,
-                    watchlistSymbols = watchlistSymbols
-                )
-                persistAndSurface(hits)
+                val hits = runCatching {
+                    engine.evaluateClosedCandle(
+                        symbol = completed.symbol,
+                        segment = segment,
+                        timeframe = completed.timeframe,
+                        closedCandles = closed,
+                        rules = activeRules,
+                        watchlistSymbols = watchlistSymbols
+                    )
+                }.onFailure { err ->
+                    android.util.Log.w(
+                        "AlertScannerService",
+                        "Skipped alert scan ${completed.symbol}/${completed.timeframe}: ${err.message}",
+                        err
+                    )
+                }.getOrDefault(emptyList())
+                if (hits.isNotEmpty()) {
+                    runCatching { persistAndSurface(hits) }
+                        .onFailure { err ->
+                            android.util.Log.w("AlertScannerService", "Failed to persist alert hits: ${err.message}", err)
+                        }
+                }
             }
         }
     }

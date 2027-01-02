@@ -3046,6 +3046,9 @@ class ChartViewModel @Inject constructor(
 
     private val recomputePending = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    @Volatile
+    private var lastRecomputeSignature: String? = null
+
     private fun recomputeSoon() {
         recomputePending.set(true)
         viewModelScope.launch { recompute() }
@@ -3136,6 +3139,22 @@ class ChartViewModel @Inject constructor(
         val fpCfg = _interactive.value.footprintConfig
         val liveTrades = orderflowTapeRepository.tradesFor(curSym).value
         val visibleLimit = _visibleBars.value
+        val lastBar = candles.lastOrNull()
+        val recomputeSig = buildString {
+            append(curSym).append('|').append(tf.name).append('|').append(htf?.name)
+            append('|').append(segment?.name).append('|').append(candles.size)
+            append('|').append(lastBar?.timestamp?.toEpochMilli()).append('|').append(lastBar?.close)
+            append('|').append(lastBar?.high).append('|').append(lastBar?.low).append('|').append(lastBar?.volume)
+            append('|').append(h1.size).append(':').append(h1.lastOrNull()?.close)
+            append('|').append(h4.size).append(':').append(h4.lastOrNull()?.close)
+            append('|').append(d1.size).append(':').append(d1.lastOrNull()?.close)
+            append('|').append(ltfs.values.sumOf { it.size })
+            append('|').append(liveTrades.size).append(':').append(liveTrades.firstOrNull()?.timestampMillis)
+            append('|').append(visibleLimit).append('|').append(replaySnap.isActive).append(':').append(replaySnap.currentIndex)
+            append('|').append(renkoCfg.hashCode()).append('|').append(vwapCfg.hashCode()).append('|').append(fpCfg.hashCode())
+        }
+        if (recomputeSig == lastRecomputeSignature) return
+        lastRecomputeSignature = recomputeSig
         val computed = withContext(Dispatchers.Default) {
             val analysis = runCatching {
                 if (candles.size >= 30) {

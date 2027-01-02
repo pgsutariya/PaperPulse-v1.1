@@ -194,8 +194,7 @@ internal fun SwingScannersSignalsTab(
                 val tierOk = selectedCapTier == null || f.capTier == selectedCapTier
                 val liqOk = !liquidOnly || scan?.isLiquid != false
                 val rsOk = minRsRating <= 0 || (scan?.rsRating ?: 0) >= minRsRating
-                val setupOk = when {
-                    selectedSetup != null -> scan?.matches(selectedSetup!!) == true
+                val setupOk = selectedSetup?.let { scan?.matches(it) == true } ?: when {
                     matchFilter == SwingMatchFilter.MATCHED_ONLY -> scan?.matchedResults?.isNotEmpty() == true
                     else -> true
                 }

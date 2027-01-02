@@ -1101,7 +1101,7 @@ private fun RebalancePane(
                 }
             }
 
-            items(plan.trades, key = { it.symbol + it.isBuy.toString() }) { trade ->
+            itemsIndexed(plan.trades, key = { idx, it -> "${idx}_${it.symbol}_${it.isBuy}" }) { _, trade ->
                 TradeRow(trade, onOpenTicket)
             }
         }

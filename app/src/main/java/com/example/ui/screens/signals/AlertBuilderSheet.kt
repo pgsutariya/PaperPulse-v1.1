@@ -481,9 +481,9 @@ fun AlertBuilderSheet(
                 }
             }
 
-            if (validationError != null) {
+            validationError?.let { errText ->
                 Text(
-                    text = validationError!!,
+                    text = errText,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.testTag("alert_builder_error_text")

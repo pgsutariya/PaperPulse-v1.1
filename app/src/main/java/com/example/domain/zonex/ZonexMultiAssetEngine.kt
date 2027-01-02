@@ -385,6 +385,28 @@ object ZonexMultiAssetEngine {
         1, 3, 5, 7, 9, 10, 11, 13, 15, 21, 23, 25, 27, 30, 33, 42, 43, 50, 58, 59, 60, 62, 65, 68, 74, 77
     )
 
+    private data class ChartCacheKey(
+        val symbol: String,
+        val segment: MarketSegment,
+        val timeframe: Timeframe,
+        val size: Int,
+        val firstTs: Long,
+        val lastTs: Long,
+        val lastClose: Double,
+        val lastHigh: Double,
+        val lastLow: Double
+    )
+
+    private val chartCacheLock = Any()
+    private val chartCache = object : LinkedHashMap<ChartCacheKey, ZonexChartOverlaySnapshot>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ChartCacheKey, ZonexChartOverlaySnapshot>?): Boolean =
+            size > 12
+    }
+
+    fun clearChartCache() {
+        synchronized(chartCacheLock) { chartCache.clear() }
+    }
+
     /**
      * Evaluates Zonex scanners across ANY instrument's chart candles (NSE, BSE, Index, Stocks,
      * Options, Futures, MCX, Crypto, Forex, US) and returns the strongest match + Entry / SL / T1–T3.
@@ -396,21 +418,34 @@ object ZonexMultiAssetEngine {
         symbol: String
     ): ZonexChartOverlaySnapshot {
         if (candles.size < 16) return ZonexChartOverlaySnapshot(hasData = false, symbol = symbol, segment = segment)
-        val zTf = toZonexTimeframe(timeframe)
-        val singleMap = mapOf(symbol to candles)
-        val matched = mutableListOf<ZonexPatternResult>()
-        for (id in CHART_CORE_SCANNER_IDS) {
-            val sc = ZonexScannerCatalog.byId(id)
-            val hits = ZonexEvaluationEngine.scanUniverse(
-                candlesBySymbol = singleMap,
-                scanner = sc,
-                timeframe = zTf,
-                rules = sc.moderateRules,
-                closedCandleOnly = false,
-                recentWindow = 6
-            )
-            matched.addAll(hits)
+        val lastBar = candles.last()
+        val cacheKey = ChartCacheKey(
+            symbol = symbol,
+            segment = segment,
+            timeframe = timeframe,
+            size = candles.size,
+            firstTs = candles.first().timestamp.toEpochMilli(),
+            lastTs = lastBar.timestamp.toEpochMilli(),
+            lastClose = lastBar.close,
+            lastHigh = lastBar.high,
+            lastLow = lastBar.low
+        )
+        synchronized(chartCacheLock) {
+            chartCache[cacheKey]?.let { return it }
         }
+        val zTf = toZonexTimeframe(timeframe)
+        val bars = ZonexEvaluationEngine.resampleNse(candles, zTf, closedCandleOnly = false)
+        val scannerPairs = CHART_CORE_SCANNER_IDS.map { id ->
+            val sc = ZonexScannerCatalog.byId(id)
+            sc to sc.moderateRules
+        }
+        val matched = ZonexEvaluationEngine.scanSymbolWithScanners(
+            symbol = symbol,
+            bars = bars,
+            scanners = scannerPairs,
+            timeframe = zTf,
+            recentWindow = 6
+        )
         val best = matched.maxWithOrNull(
             compareBy<ZonexPatternResult> { it.barIndex }
                 .thenBy { !it.isWideRange }
@@ -487,7 +522,7 @@ object ZonexMultiAssetEngine {
                 matchReason = "Watching ${if (isBull) "breakout above" else "breakdown below"} 12-bar box",
                 tradePlan = fallbackPlan
             )
-            return ZonexChartOverlaySnapshot(
+            val fallbackSnap = ZonexChartOverlaySnapshot(
                 hasData = true,
                 symbol = symbol,
                 segment = segment,
@@ -504,6 +539,8 @@ object ZonexMultiAssetEngine {
                 tradePlan = fallbackPlan,
                 setups = listOf(fallbackSetup)
             )
+            synchronized(chartCacheLock) { chartCache[cacheKey] = fallbackSnap }
+            return fallbackSnap
         }
 
         val ranked = matched
@@ -544,7 +581,7 @@ object ZonexMultiAssetEngine {
         }
 
         val topSetup = chartSetups.first()
-        return ZonexChartOverlaySnapshot(
+        val resultSnap = ZonexChartOverlaySnapshot(
             hasData = true,
             symbol = symbol,
             segment = segment,
@@ -561,6 +598,8 @@ object ZonexMultiAssetEngine {
             tradePlan = topSetup.tradePlan,
             setups = chartSetups
         )
+        synchronized(chartCacheLock) { chartCache[cacheKey] = resultSnap }
+        return resultSnap
     }
 
     /** Formats a price cleanly using [currencySymbol] and appropriate precision for Forex/Crypto/Equities. */

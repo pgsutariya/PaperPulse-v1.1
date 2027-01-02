@@ -317,6 +317,15 @@ object SignalStopManager {
             closedAtCache.remove(key)
             return null
         }
+        val existing = closedAtCache[key]
+        if (existing != null) return existing
+        if (closedAtCache.size >= MAX_MONOTONIC_CACHE_ENTRIES) {
+            val victims = closedAtCache.entries
+                .sortedBy { it.value }
+                .take(closedAtCache.size - MAX_MONOTONIC_CACHE_ENTRIES + 50)
+                .map { it.key }
+            victims.forEach { closedAtCache.remove(it) }
+        }
         return closedAtCache.computeIfAbsent(key) { nowMillis }
     }
 

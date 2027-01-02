@@ -583,6 +583,7 @@ private data class CachedPreviewLayouts(
 private fun fmtP(v: BigDecimal): String = v.setScale(2, RoundingMode.HALF_UP).toPlainString()
 
 private fun formatCompactPrice(value: Double): String {
-    val rounded = value.toBigDecimal().setScale(if (value >= 1000.0) 0 else 2, RoundingMode.HALF_UP)
+    if (!value.isFinite()) return "—"
+    val rounded = BigDecimal.valueOf(value).setScale(if (value >= 1000.0) 0 else 2, RoundingMode.HALF_UP)
     return rounded.toPlainString()
 }

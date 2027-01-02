@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -293,7 +294,7 @@ internal fun CprMomentumSignalsTab(
                     item(key = "cpr_bt_summary") {
                         CprPortfolioBacktestCard(filtered, allSimTrades)
                     }
-                    items(allSimTrades.take(25), key = { "${it.symbol}_${it.exitEpochMs}" }) { t ->
+                    itemsIndexed(allSimTrades.take(25), key = { idx, it -> "${idx}_${it.symbol}_${it.exitEpochMs}" }) { _, t ->
                         val colors = LocalTradingColors.current
                         val pos = t.netReturnPct >= 0.0
                         Card(

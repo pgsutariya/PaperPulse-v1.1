@@ -1,5 +1,7 @@
 package com.example.ui.screens.detail
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -671,6 +673,8 @@ class InstrumentDetailViewModel @Inject constructor(
         )
     }
 
+    private var lastChartSignature: String? = null
+
     private fun startChartRefreshLoop(loadHistoryFirst: Boolean) {
         chartRefreshJob?.cancel()
         chartRefreshJob = viewModelScope.launch {
@@ -679,7 +683,12 @@ class InstrumentDetailViewModel @Inject constructor(
                 runCatching { signalRepository.loadHistory(symbol, tf, force = false) }
             }
             while (isActive) {
-                refreshChartData(tf)
+                val appStarted = runCatching {
+                    ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                }.getOrDefault(true)
+                if (appStarted) {
+                    refreshChartData(tf)
+                }
                 delay(4_000L)
             }
         }
@@ -688,6 +697,10 @@ class InstrumentDetailViewModel @Inject constructor(
     private suspend fun refreshChartData(tf: Timeframe) {
         val candles = signalRepository.getRecentCandles(symbol, tf)
         val segment = signalRepository.getInstrumentSnapshot(symbol)?.segment
+        val last = candles.lastOrNull()
+        val sig = "$symbol|${tf.name}|${segment?.name}|${candles.size}|${last?.timestamp?.toEpochMilli()}|${last?.close}|${last?.high}|${last?.low}|${last?.volume}"
+        if (sig == lastChartSignature) return
+        lastChartSignature = sig
         val frame = withContext(Dispatchers.Default) {
             val closes = candles.map { it.close }
             val sma20 = TechnicalIndicators.sma(closes, 20)
@@ -697,7 +710,8 @@ class InstrumentDetailViewModel @Inject constructor(
                         candles = candles,
                         timeframe = tf,
                         segment = segment,
-                        higherTimeframe = null
+                        higherTimeframe = null,
+                        symbol = symbol
                     )
                 }.getOrNull()
             } else {

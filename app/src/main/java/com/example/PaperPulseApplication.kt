@@ -1,6 +1,8 @@
 package com.example
 
 import android.app.Application
+import android.content.ComponentCallbacks2
+import android.util.Log
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.example.data.alerts.AlertScannerService
@@ -99,6 +101,7 @@ class PaperPulseApplication : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        installCrashBreadcrumbLogger()
         // Keep Application.onCreate() non-blocking so MainActivity delivers its first rendered
         // frame well within Android's 1000ms SurfaceSyncGroup window. All background engines,
         // WorkManager scheduling, and WebAudio warm-up initialize asynchronously off the UI thread.
@@ -162,6 +165,35 @@ class PaperPulseApplication : Application(), Configuration.Provider {
                     PaperPulseWidgetProvider.pushUpdateToAllWidgets(this@PaperPulseApplication)
                 }
             }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            runCatching { com.example.domain.zonex.ZonexMultiAssetEngine.clearChartCache() }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { com.example.domain.zonex.ZonexMultiAssetEngine.clearChartCache() }
+    }
+
+    private fun installCrashBreadcrumbLogger() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val trace = Log.getStackTraceString(throwable).take(4_000)
+                Log.e("PaperPulseCrash", "Fatal uncaught exception on thread ${thread.name}: $trace")
+                getSharedPreferences("paperpulse_crash_log", MODE_PRIVATE)
+                    .edit()
+                    .putLong("last_crash_at_ms", System.currentTimeMillis())
+                    .putString("last_crash_thread", thread.name)
+                    .putString("last_crash_trace", trace)
+                    .commit()
+            }
+            previous?.uncaughtException(thread, throwable)
         }
     }
 }

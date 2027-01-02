@@ -370,7 +370,7 @@ fun VolatilityDashboardTab(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (scrubbedIndex != null) "Scrubbing bar ${scrubbedIndex!! + 1}/${snap.points.size} (tap to reset)" else "Drag or tap chart to inspect bar-level ATR & spread",
+                                text = scrubbedIndex?.let { "Scrubbing bar ${it + 1}/${snap.points.size} (tap to reset)" } ?: "Drag or tap chart to inspect bar-level ATR & spread",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

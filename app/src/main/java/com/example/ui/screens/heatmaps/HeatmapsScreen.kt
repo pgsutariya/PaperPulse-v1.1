@@ -466,25 +466,27 @@ fun HeatmapsScreen(
         }
 
         // Top Gainer & Top Loser Quick Highlight Row
-        if (state.topGainer != null && state.topLoser != null) {
+        val topGainer = state.topGainer
+        val topLoser = state.topLoser
+        if (topGainer != null && topLoser != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 ExtremeMoverTile(
                     title = "TOP GAINER",
-                    node = state.topGainer!!,
+                    node = topGainer,
                     accent = tradingColors.bullish,
                     container = tradingColors.bullishContainer,
-                    onClick = { viewModel.selectNode(state.topGainer!!) },
+                    onClick = { viewModel.selectNode(topGainer) },
                     modifier = Modifier.weight(1f)
                 )
                 ExtremeMoverTile(
                     title = "TOP LOSER",
-                    node = state.topLoser!!,
+                    node = topLoser,
                     accent = tradingColors.bearish,
                     container = tradingColors.bearishContainer,
-                    onClick = { viewModel.selectNode(state.topLoser!!) },
+                    onClick = { viewModel.selectNode(topLoser) },
                     modifier = Modifier.weight(1f)
                 )
             }

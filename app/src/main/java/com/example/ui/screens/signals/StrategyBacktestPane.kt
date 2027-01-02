@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -250,7 +251,7 @@ internal fun StrategyBacktestPane(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                items(res.trades.take(20), key = { "${it.symbol}_${it.entryEpochDay}_${it.exitEpochDay}" }) { t ->
+                itemsIndexed(res.trades.take(20), key = { idx, it -> "${idx}_${it.symbol}_${it.entryEpochDay}_${it.exitEpochDay}" }) { _, t ->
                     val colors = LocalTradingColors.current
                     val pos = t.netPnl >= 0.0
                     Card(

@@ -523,10 +523,19 @@ class SignalRepository @Inject constructor(
                     canTrigger = canTriggerNow
                 )
                 val scale = entity.entryPrice.scale().coerceAtLeast(2)
-                val nextStopBd = BigDecimal.valueOf(progress.effectiveStop).setScale(scale, java.math.RoundingMode.HALF_UP)
-                val nextBestBd = progress.bestPrice?.let {
-                    BigDecimal.valueOf(it).setScale(scale, java.math.RoundingMode.HALF_UP)
+                val safeStop = if (progress.effectiveStop.isFinite() && progress.effectiveStop > 0.0) {
+                    progress.effectiveStop
+                } else {
+                    stopD
                 }
+                val nextStopBd = if (safeStop.isFinite()) {
+                    BigDecimal.valueOf(safeStop).setScale(scale, java.math.RoundingMode.HALF_UP)
+                } else {
+                    entity.stopLoss
+                }
+                val nextBestBd = progress.bestPrice?.takeIf { it.isFinite() }?.let {
+                    BigDecimal.valueOf(it).setScale(scale, java.math.RoundingMode.HALF_UP)
+                } ?: entity.bestPrice
                 val updatedEntity = entity.copy(
                     stopLoss = nextStopBd,
                     initialStopLoss = entity.initialStopLoss ?: entity.stopLoss,
@@ -769,7 +778,7 @@ class SignalRepository @Inject constructor(
             return Result.success(candleAggregator.getCandles(symbol)[timeframe]?.size ?: 0)
         }
         val requestedAt = System.currentTimeMillis()
-        return historyLocks.getOrPut(key) { Mutex() }.withLock {
+        return historyLocks.computeIfAbsent(key) { Mutex() }.withLock {
             // Someone else fetched this while we waited for the lock.
             if ((historyFetchedAt[key] ?: 0L) >= requestedAt || (!force && fresh())) {
                 return@withLock Result.success(candleAggregator.getCandles(symbol)[timeframe]?.size ?: 0)

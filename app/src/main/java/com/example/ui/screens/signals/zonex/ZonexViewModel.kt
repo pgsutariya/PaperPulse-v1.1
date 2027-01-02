@@ -243,22 +243,18 @@ class ZonexViewModel @Inject constructor(
                         closedCandleOnly = s.closedCandleOnly
                     )
                     if (bars.size < 12) return@forEach
-                    val single = mapOf(sym to bars)
                     val scopes = ZonexMultiAssetEngine.classifyInstrumentScopes(inst)
-                    val hits = mutableListOf<ZonexPatternResult>()
-                    for (id in coreIds) {
+                    val scannerPairs = coreIds.map { id ->
                         val sc = ZonexScannerCatalog.byId(id)
-                        val rules = sc.rulesFor(s.selectedPreset, st.persisted.customRulesByScanner[id])
-                        val res = ZonexEvaluationEngine.scanUniverse(
-                            candlesBySymbol = single,
-                            scanner = sc,
-                            timeframe = s.selectedTimeframe,
-                            rules = rules,
-                            closedCandleOnly = false,
-                            recentWindow = 5
-                        )
-                        hits.addAll(res)
+                        sc to sc.rulesFor(s.selectedPreset, st.persisted.customRulesByScanner[id])
                     }
+                    val hits = ZonexEvaluationEngine.scanSymbolWithScanners(
+                        symbol = sym,
+                        bars = bars,
+                        scanners = scannerPairs,
+                        timeframe = s.selectedTimeframe,
+                        recentWindow = 5
+                    )
                     val best = hits.maxWithOrNull(
                         compareBy<ZonexPatternResult> { it.barIndex }
                             .thenBy { !it.isWideRange }

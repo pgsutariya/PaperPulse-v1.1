@@ -135,6 +135,12 @@ class AutoPaperTradeCoordinator @Inject constructor(
         if (todayIst != lastAutoDateIst) {
             lastAutoDateIst = todayIst
             autoTradesTodayCount = 0
+            processedSetupIds.clear()
+            val cutoff = nowMillis - 24 * 60 * 60 * 1_000L
+            lastAutoTradeBySymbol.entries.removeIf { it.value < cutoff }
+        }
+        if (processedSetupIds.size > 2_000) {
+            processedSetupIds.clear()
         }
 
         val instruments = runCatching { marketDataRepository.instruments.first() }.getOrDefault(emptyList())
@@ -399,6 +405,12 @@ class AutoPaperTradeCoordinator @Inject constructor(
                 continue
             }
 
+            if (!setup.entryPrice.isFinite() || !setup.stopLoss.isFinite() || !setup.target1.isFinite() ||
+                setup.stopLoss <= 0.0 || setup.target1 <= 0.0
+            ) {
+                processedSetupIds.add(setup.id)
+                continue
+            }
             val scale = if (setup.entryPrice < 10.0) 4 else 2
             val product = if (setup.timeframe.durationMillis >= Timeframe.H1.durationMillis && inst.supportsCarryForward) {
                 ProductType.CARRY_FORWARD
@@ -799,6 +811,12 @@ class AutoPaperTradeCoordinator @Inject constructor(
             return
         }
 
+        if (!entryPrice.isFinite() || !stopLoss.isFinite() || !target1.isFinite() ||
+            stopLoss <= 0.0 || target1 <= 0.0
+        ) {
+            processedSetupIds.add(candidateId)
+            return
+        }
         val scale = if (entryPrice < 10.0) 4 else 2
         val targetBook = PaperBook.fromId(config.targetBookId)
         val req = OrderPlacementRequest(

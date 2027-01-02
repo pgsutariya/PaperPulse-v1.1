@@ -7,6 +7,8 @@ import com.example.domain.zones.ScanStock
 import com.example.domain.zones.ZoneScanDocument
 import com.example.domain.zones.ZoneScanner
 import dagger.hilt.android.qualifiers.ApplicationContext
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,7 +53,11 @@ class ZoneScanRepository @Inject constructor(
 ) {
     private val http = okHttpClient.newBuilder().readTimeout(20, TimeUnit.SECONDS).build()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("ZoneScanRepository", "Unhandled zone scan error", throwable)
+        _state.update { it.copy(running = false, error = throwable.message ?: "Zone scan failed") }
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     private val file: File get() = File(context.filesDir, "zone-scan-latest.json")
     private val _state = MutableStateFlow(ZoneScanState())
     val state: StateFlow<ZoneScanState> = _state.asStateFlow()
@@ -85,7 +91,9 @@ class ZoneScanRepository @Inject constructor(
             val daily = LinkedHashMap<ScanStock, List<Candle>>()
             val failures = ArrayList<String>()
             for ((i, stock) in stocks.withIndex()) {
-                feed.fetchNseEquityCandles(stock.symbol, "ONE_DAY", from, now)
+                val res = runCatching { feed.fetchNseEquityCandles(stock.symbol, "ONE_DAY", from, now) }
+                    .getOrElse { Result.failure(it) }
+                res
                     .onSuccess { daily[stock] = it }
                     .onFailure { failures += "${stock.symbol}: ${it.message ?: it.javaClass.simpleName}" }
                 _state.update { it.copy(done = i + 1) }

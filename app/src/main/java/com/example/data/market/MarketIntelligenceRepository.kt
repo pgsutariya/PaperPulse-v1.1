@@ -547,7 +547,7 @@ class MarketIntelligenceRepository @Inject constructor(
                         isLive = true
                     )
                 }
-                meta != null && meta.price > 0.0 -> {
+                meta != null && meta.price.isFinite() && meta.price > 0.0 -> {
                     liveHits++
                     val localSpotSymbol = GLOBAL_TO_PRIMARY_LOCAL_SPOT[spec.symbol.uppercase(Locale.US)]
                     if (localSpotSymbol != null) {
@@ -555,9 +555,9 @@ class MarketIntelligenceRepository @Inject constructor(
                             symbol = localSpotSymbol,
                             ltp = BigDecimal.valueOf(meta.price),
                             timestampMillis = now,
-                            previousClose = meta.previousClose?.takeIf { it > 0.0 }?.let { BigDecimal.valueOf(it) },
-                            dayHigh = meta.dayHigh?.takeIf { it > 0.0 }?.let { BigDecimal.valueOf(it) },
-                            dayLow = meta.dayLow?.takeIf { it > 0.0 }?.let { BigDecimal.valueOf(it) },
+                            previousClose = meta.previousClose?.takeIf { it.isFinite() && it > 0.0 }?.let { BigDecimal.valueOf(it) },
+                            dayHigh = meta.dayHigh?.takeIf { it.isFinite() && it > 0.0 }?.let { BigDecimal.valueOf(it) },
+                            dayLow = meta.dayLow?.takeIf { it.isFinite() && it > 0.0 }?.let { BigDecimal.valueOf(it) },
                             volume = meta.volume
                         )
                     }

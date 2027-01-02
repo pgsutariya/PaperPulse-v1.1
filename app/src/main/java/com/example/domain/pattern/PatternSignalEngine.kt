@@ -154,6 +154,13 @@ class PatternSignalEngine(
             }
 
             lastSignalTimestampByKey[key] = candidate.signalTimestampMillis
+            if (lastSignalTimestampByKey.size > 2_000) {
+                val victims = lastSignalTimestampByKey.entries
+                    .sortedBy { it.value }
+                    .take(lastSignalTimestampByKey.size - 1_500)
+                    .map { it.key }
+                victims.forEach { lastSignalTimestampByKey.remove(it) }
+            }
             acceptedSignals += candidate
         }
 

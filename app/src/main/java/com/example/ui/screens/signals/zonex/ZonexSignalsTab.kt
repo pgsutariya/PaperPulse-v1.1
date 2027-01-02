@@ -218,7 +218,7 @@ fun ZonexSignalsTab(
                 isClosed = tp.isClosed,
                 screenerKey = "#${r.scannerId} ${r.scannerName}"
             )
-        }
+        }.distinctBy { it.id }
     }
     val openC = remember(unifiedList) { unifiedList.count { !it.isClosed } }
     val closedC = remember(unifiedList) { unifiedList.count { it.isClosed } }

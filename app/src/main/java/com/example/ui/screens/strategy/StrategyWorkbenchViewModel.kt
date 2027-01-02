@@ -1724,7 +1724,8 @@ class StrategyWorkbenchViewModel @Inject constructor(
 
     private fun today(): LocalDate = LocalDate.now(ZoneId.of("Asia/Kolkata"))
 
-    private fun fmt2(v: Double): String = BigDecimal(v).setScale(2, RoundingMode.HALF_UP).toPlainString()
+    private fun fmt2(v: Double): String =
+        if (!v.isFinite()) "—" else BigDecimal.valueOf(v).setScale(2, RoundingMode.HALF_UP).toPlainString()
 }
 
 private fun SavedTaxLot.toEngineLot(): TaxLotTracker.Lot = TaxLotTracker.Lot(

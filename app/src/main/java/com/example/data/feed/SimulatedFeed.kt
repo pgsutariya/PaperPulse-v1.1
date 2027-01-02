@@ -166,6 +166,7 @@ class SimulatedFeed private constructor(
                         ((anchored.toDouble() - current.toDouble()) / anchored.toDouble()) * 0.45
                     } else 0.0
                     val nextRaw = current.toDouble() * (1.0 + shock + meanRevert)
+                    if (!nextRaw.isFinite() || nextRaw <= 0.0) return@forEach
                     val rounded = RiskMath.roundToTick(
                         BigDecimal.valueOf(nextRaw).max(inst.tickSize),
                         inst.tickSize

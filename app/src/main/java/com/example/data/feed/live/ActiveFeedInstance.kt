@@ -11,8 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import java.math.BigDecimal
 
 /**
@@ -61,24 +60,26 @@ class ActiveFeedInstance(
         if (started) return
         started = true
 
-        ticksJob = feed.ticks
-            .filter { tick -> symbolToSegment(tick.symbol) == segment }
-            .onEach { tick ->
-                onTick(tick, feedType != FeedType.SIMULATED)
-            }
-            .launchIn(CoroutineScope(scope.coroutineContext + Dispatchers.Default))
+        ticksJob = scope.launch(Dispatchers.Default) {
+            feed.ticks
+                .filter { tick -> symbolToSegment(tick.symbol) == segment }
+                .collect { tick ->
+                    onTick(tick, feedType != FeedType.SIMULATED)
+                }
+        }
 
         if (liveStatusSource != null && statusDetailSource != null) {
-            statusJob = kotlinx.coroutines.flow.combine(
-                liveStatusSource,
-                statusDetailSource
-            ) { st, detail -> st to detail }
-                .onEach { (st, detail) ->
-                    _connectionStatus.value = st
-                    _statusDetail.value = detail
-                    onStatusUpdated(segment, st, detail)
-                }
-                .launchIn(CoroutineScope(scope.coroutineContext + Dispatchers.Default))
+            statusJob = scope.launch(Dispatchers.Default) {
+                kotlinx.coroutines.flow.combine(
+                    liveStatusSource,
+                    statusDetailSource
+                ) { st, detail -> st to detail }
+                    .collect { (st, detail) ->
+                        _connectionStatus.value = st
+                        _statusDetail.value = detail
+                        onStatusUpdated(segment, st, detail)
+                    }
+            }
         } else {
             val st = if (feedType == FeedType.SIMULATED) LiveConnectionStatus.CONNECTED else LiveConnectionStatus.DISCONNECTED
             val detail = if (feedType == FeedType.SIMULATED) "Simulated 1s feed active" else "Idle"

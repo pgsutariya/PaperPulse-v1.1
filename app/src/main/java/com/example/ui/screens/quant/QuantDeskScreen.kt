@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -226,7 +227,7 @@ private fun GrowthvistaTabContent(
                 }
             }
         }
-        items(signals, key = { "${it.symbol}_${it.side.name}" }) { sig ->
+        itemsIndexed(signals, key = { idx, it -> "${idx}_${it.symbol}_${it.side.name}" }) { _, sig ->
             GrowthvistaSignalCard(
                 signal = sig,
                 onSendToOrderTicket = {
@@ -406,7 +407,7 @@ private fun ThreeContinuationTabContent(
                 }
             }
         } else {
-            items(setups, key = { "${it.symbol}_${it.triggerBarIndex}" }) { setup ->
+            itemsIndexed(setups, key = { idx, it -> "${idx}_${it.symbol}_${it.triggerBarIndex}" }) { _, setup ->
                 val isBuy = setup.side == OrderSide.BUY
                 val accent = if (isBuy) tradingColors.bullish else tradingColors.bearish
                 Surface(

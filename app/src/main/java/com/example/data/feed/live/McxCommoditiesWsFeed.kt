@@ -250,6 +250,9 @@ class McxCommoditiesWsFeed @Inject constructor(
     private fun isAngelMcxFresh(): Boolean =
         lastAngelMcxTickMs > 0L && (System.currentTimeMillis() - lastAngelMcxTickMs) < 15_000L
 
+    @Volatile
+    private var lastTelemetryPublishMs: Long = 0L
+
     private fun publishStatus(
         status: LiveConnectionStatus,
         detail: String,
@@ -258,8 +261,14 @@ class McxCommoditiesWsFeed @Inject constructor(
         parityInr: Double?,
         count: Long
     ) {
-        _liveStatus.value = status
-        _statusDetail.value = detail
+        val statusChanged = _liveStatus.value != status || _statusDetail.value != detail
+        val now = System.currentTimeMillis()
+        if (!statusChanged && now - lastTelemetryPublishMs < 2_500L) {
+            return
+        }
+        lastTelemetryPublishMs = now
+        if (_liveStatus.value != status) _liveStatus.value = status
+        if (_statusDetail.value != detail) _statusDetail.value = detail
         _telemetry.value = McxStreamTelemetry(
             activeSource = detail,
             angelMcxLive = angelLive,
@@ -267,17 +276,19 @@ class McxCommoditiesWsFeed @Inject constructor(
             goldParityInr10g = parityInr,
             lastUsdInr = usdInrRate,
             tickCount = count,
-            lastUpdatedMillis = System.currentTimeMillis()
+            lastUpdatedMillis = now
         )
-        _connectionState.value = when (status) {
-            LiveConnectionStatus.CONNECTED -> FeedConnectionState.Connected(
-                if (angelLive) FeedSourceType.BROKER_ANGEL_ONE else FeedSourceType.SIMULATED,
-                detail
-            )
-            LiveConnectionStatus.CONNECTING, LiveConnectionStatus.RECONNECTING ->
-                FeedConnectionState.Connecting(FeedSourceType.SIMULATED)
-            LiveConnectionStatus.DISCONNECTED, LiveConnectionStatus.ERROR ->
-                FeedConnectionState.Disconnected(FeedSourceType.SIMULATED, detail)
+        if (statusChanged) {
+            _connectionState.value = when (status) {
+                LiveConnectionStatus.CONNECTED -> FeedConnectionState.Connected(
+                    if (angelLive) FeedSourceType.BROKER_ANGEL_ONE else FeedSourceType.SIMULATED,
+                    detail
+                )
+                LiveConnectionStatus.CONNECTING, LiveConnectionStatus.RECONNECTING ->
+                    FeedConnectionState.Connecting(FeedSourceType.SIMULATED)
+                LiveConnectionStatus.DISCONNECTED, LiveConnectionStatus.ERROR ->
+                    FeedConnectionState.Disconnected(FeedSourceType.SIMULATED, detail)
+            }
         }
     }
 
